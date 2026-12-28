@@ -1,54 +1,72 @@
-# SALF VCS 源码导览与审计
+# SALF VCS architecture and source guide
 
-2026-12-27，适用本机 SA 1.0 US x86、SALF 1.0.0、VCS PS2 美版 SLUS-21590 和独立测试副本。
+The development build targets 32-bit GTA San Andreas 1.0 US, SALF 1.0.0, and the US PS2 release of Vice City Stories (SLUS-21590). Run the game only in the [standalone sandbox](host.md).
 
-## 编译
+## Development environment
 
-在 `D:\dev\salf_ext` 运行 Ninja。工程只有一份手写的 `build.ninja`，可单独编译每个翻译单元，Clang 的 depfile 用于增量编译。链接通过响应文件传参。当前工具链和 ImGui 目录在文件开头的 `bin` 和 `gui` 中。安装脚本也从本机读取 ImGui 许可证。无需生成解决方案。
+Run commands in PowerShell from `D:\dev\salf_ext`. The launcher checks this path. The default Ninja target compiles the plugins and the offline SCM tool. Preparing the sandbox also requires local game files, reference data, and external converters.
 
-| 命令 | 产物或检查 |
+| Input | Configured location or requirement |
 |---|---|
-| `ninja` 或 `ninja all` | 编译 ASI、Mod Loader 插件和离线脚本工具 |
-| `ninja vcs` | `build/SALF.VCS.asi` |
+| Ninja and Python | Ninja 1.10 or later and Python 3 on PATH. Asset conversion also uses NumPy, Pillow, and FFmpeg. |
+| LLVM-MinGW | Set `bin` in [build.ninja](../build.ninja) to the directory containing the i686 Clang drivers. The development machine uses `D:\Game\vcs_recomp\build\build-tools\llvm-mingw-20261020-ucrt-x86_64\bin`. |
+| Dear ImGui | `gui` points to `D:\dev\roadwars_godot\platform\godot\third_party\imgui`. Keep the license path in [tasks.py](../tools/Build/tasks.py) in sync when changing it. |
+| Console | [imgui-console](../vendor/imgui-console) is based on upstream commit `7840945b5a20ea9f4e83f98d1ad3d9379aede3ed` and retains its MIT license. |
+| SA and SALF | `D:\Game\gtasa_clean` supplies the base installation. |
+| VCS disc | The development tools read `D:\ps2_game\Grand Theft Auto - Vice City Stories (USA).iso`. The [in-game installer](pc-assets.md) uses a separate input path. |
+| Command definitions | Sanny Builder's `D:\gta_tools\sanny_builder\data\vcs_psp\VCSSCM.INI` and the `vcs_ps2` mode supply decoding data and command names. |
+| Conversion dependencies | `D:\dev\MTA-VCS\tools`, `D:\dev\mta_map_tools`, and local SA skeleton references. See [player assets](player.md) and [cutscene data](cutscenes.md). |
+
+## Build targets
+
+The root Ninja file compiles each translation unit separately. Clang dependency files track incremental changes and response files carry linker arguments.
+
+| Command | Output or check |
+|---|---|
+| `ninja` or `ninja all` | Both ASI plugins, the Mod Loader plugin, and the SCM tool |
+| `ninja vcs` | `build/SALF.VCS.asi` and `build/VCSDisplay.asi` |
 | `ninja modloader` | `build/vcs.modloader.dll` |
 | `ninja scm` | `build/scm.exe` |
-| `ninja headers` | 分别对 50 个项目头文件进行语法检查 |
-| `ninja test` | 脚本、存档、安装数据和 Python 测试，需本机测试资源 |
-| `ninja verify-ifp` | 读取本机美版 ISO，在临时目录中重建并比较动画，详见下文 |
-| `ninja install` | 先检查沙盒目录，再把插件和许可安装到 `build/sandbox` |
-| `.\run.ps1 -Build -Test -NoLaunch` | 通过 Ninja 构建、部署及测试 |
-| `ninja -t compdb cxx cc` | 输出供编辑器使用的编译数据库 |
+| `ninja headers` | Compile each registered header independently for syntax checking |
+| `ninja test` | Script, save, installation, and Python tests using local fixtures |
+| `ninja verify-ifp` | Rebuild animations in a temporary directory and compare them with the sandbox |
+| `ninja install` | Check the sandbox and deploy plugins and licenses |
+| `.\run.ps1 -Build -Test -NoLaunch` | Build, deploy, and test without launching the game |
+| `ninja -t compdb cxx cc` | Print a compilation database for editors |
+| `ninja progress` | Refresh the [progress tracker](progress.md) |
 
-新建 .cpp 后要加到对应目标的编译和链接列表。新建 .h 后要加入 `headers`。格式规则见 `.clang-format`。工程的引擎接口依赖 32 位指针和指定可执行文件版本。原游戏、第三方依赖与本机转换产物在维护范围之外。
+Add each new `.cpp` to the relevant compilation and link targets and each new `.h` to `headers`. Follow `.clang-format`. The engine interfaces depend on 32-bit pointers and the specified executable versions.
 
-## 从功能找代码
+## Source map
 
-参考本机 `D:\dev\VCSPC\VCS PC` 的类名、文件名和职责划分。类使用 C 前缀，数据结构用 t 前缀，枚举用 e 前缀，方法用 PascalCase。实例成员以 `m_` 开头，类静态状态以 `ms_` 开头。磁盘布局、外部回调和脚本日志保留各自的接口约定。按功能分目录，可以从 .h 声明转到对应的 .cpp 实现。
+Write all project documentation in English, including generated reports. Keep the root README focused on the overview and build instructions. Put detailed technical and testing guides in `docs/`.
 
-| 原位置 | 新入口 | 职责 |
+The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classes, `t` for records, `e` for enums, PascalCase for methods, `m_` for instance members, and `ms_` for static class state. Preserve external callbacks, disk layouts, and script log conventions.
+
+| Previous location or feature | Entry points | Responsibilities |
 |---|---|---|
-| plugin/main.cpp | [Main.cpp](../src/Main.cpp)、[Game.cpp](../src/Core/Game.cpp) | 接入宿主，CGame 管理一局的脚本、世界和调试状态 |
-| plugin/host.cpp | [Host.cpp](../src/Platform/SA/Host.cpp)、[CdStream.cpp](../src/Platform/SA/CdStream.cpp)、[DLCManager.cpp](../src/Platform/SALF/DLCManager.cpp) | 版本检查、独立读盘队列、DLC 资源路径 |
-| scm/vm.hpp、runner.hpp | [ScriptImage.cpp](../src/Scripts/ScriptImage.cpp)、[Script.cpp](../src/Scripts/Script.cpp) | CScriptImage 按原任务表取段，CScriptVM 解码，CRunningScript 保存执行状态，CTheScripts 调度 |
-| bridge/stage.hpp、mission_ops.inl、world.inl | [ScriptCommands.cpp](../src/Scripts/ScriptCommands.cpp)、[World.h](../src/World/World.h) | CWorld 组合人物、车辆、物件、天气、镜头、出入口和过场。Commands*.cpp 按指令职责拆分 |
-| bridge/cinema.hpp、face.hpp | [CutsceneManager.cpp](../src/Cutscenes/CutsceneManager.cpp)、[FacialAnimation.cpp](../src/Animation/FacialAnimation.cpp) | CCutsceneMgr 负责场景、镜头和时间同步，CFacialAnimation 负责面部变形 |
-| bridge/radio.hpp、climate.hpp | [Audio.cpp](../src/Audio/Audio.cpp)、[Weather.cpp](../src/Renderer/Weather.cpp) | 电台、语音和 CTimeCycle 天气采样 |
+| plugin/main.cpp | [Main.cpp](../src/Main.cpp), [Game.cpp](../src/Core/Game.cpp) | Host entry points. CGame manages scripts, the world, and debug state for one session. |
+| plugin/host.cpp | [Host.cpp](../src/Platform/SA/Host.cpp), [CdStream.cpp](../src/Platform/SA/CdStream.cpp), [DLCManager.cpp](../src/Platform/SALF/DLCManager.cpp) | Version checks, a private streaming queue, and DLC paths. |
+| scm/vm.hpp, runner.hpp | [ScriptImage.cpp](../src/Scripts/ScriptImage.cpp), [Script.cpp](../src/Scripts/Script.cpp) | CScriptImage reads the mission table, CScriptVM decodes instructions, CRunningScript stores thread state, and CTheScripts schedules execution. |
+| bridge/stage.hpp, mission_ops.inl, world.inl | [ScriptCommands.cpp](../src/Scripts/ScriptCommands.cpp), [World.h](../src/World/World.h) | CWorld coordinates characters, vehicles, objects, weather, cameras, entrances, and cutscenes. Commands*.cpp files group handlers by function. |
+| bridge/cinema.hpp, face.hpp | [CutsceneManager.cpp](../src/Cutscenes/CutsceneManager.cpp), [FacialAnimation.cpp](../src/Animation/FacialAnimation.cpp) | CCutsceneMgr synchronizes scenes and cameras. CFacialAnimation deforms the face mesh. |
+| bridge/radio.hpp, climate.hpp | [Audio.cpp](../src/Audio/Audio.cpp), [Weather.cpp](../src/Renderer/Weather.cpp) | Radio, dialogue, and CTimeCycle weather sampling. |
 | VCS world rendering | [CustomBuildingRenderer.cpp](../src/Renderer/CustomBuildingRenderer.cpp), [CarFXRenderer.cpp](../src/Renderer/CarFXRenderer.cpp), [shaders](../src/Shader) | [Buildings, vehicles, water, player lighting and map coronas](world-rendering.md) |
 | VCS post effects | [PostEffects.cpp](../src/Renderer/PostEffects.cpp), [PostEffects.hlsl](../src/Shader/PostEffects.hlsl) | [GS radiosity, colour, trails and GPU tests](post-effects.md) |
-| plugin/setup.hpp、slot_pages.inl | [Frontend.cpp](../src/Frontend/Frontend.cpp)、[SavePages.cpp](../src/Frontend/SavePages.cpp)、[LoadingScreen.cpp](../src/Frontend/LoadingScreen.cpp) | 菜单、CMenuManager 存档页和安装进度，保留 SALF 原生槽位绘制 |
-| save.hpp、plugin/save_game.inl | [PcSave.cpp](../src/SaveGame/PcSave.cpp)、[GenericGameStorage.cpp](../src/SaveGame/GenericGameStorage.cpp)、[GameStorage.cpp](../src/SaveGame/GameStorage.cpp) | 文件编解码、存档事务和玩家恢复 |
-| install/*.hpp | [Installer.cpp](../src/Installer/Installer.cpp)、[IsoReader.cpp](../src/Installer/IsoReader.cpp)、[Overrides.cpp](../src/Installer/Overrides.cpp) | CGameInstaller 安装、校验和恢复，CISOReader 读取光盘，单独解析覆盖文件 |
-| plugin/live.hpp、console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp)、[Console.h](../src/Debug/Console.h) | F10 的 Console 与 SCM Opcodes，沿用 imgui-console |
-| plugin/*test.hpp、cli.cpp | [游戏内测试](../tests/InGame)、[离线工具](../tools/Build/Scm.cpp) | 场景驱动只在测试参数下运行。单元和集成测试分列 tests/Unit 与 tests/Integration |
+| plugin/setup.hpp, slot_pages.inl | [Frontend.cpp](../src/Frontend/Frontend.cpp), [SavePages.cpp](../src/Frontend/SavePages.cpp), [LoadingScreen.cpp](../src/Frontend/LoadingScreen.cpp) | Menus, CMenuManager save pages, and installation progress. SALF draws the slots. |
+| save.hpp, plugin/save_game.inl | [PcSave.cpp](../src/SaveGame/PcSave.cpp), [GenericGameStorage.cpp](../src/SaveGame/GenericGameStorage.cpp), [GameStorage.cpp](../src/SaveGame/GameStorage.cpp) | Save encoding, file transactions, and player restoration. |
+| install/*.hpp | [Installer.cpp](../src/Installer/Installer.cpp), [IsoReader.cpp](../src/Installer/IsoReader.cpp), [Overrides.cpp](../src/Installer/Overrides.cpp) | CGameInstaller handles installation, verification, and recovery. CISOReader reads the disc. Overrides resolve separately. |
+| plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.h](../src/Debug/Console.h) | The F10 Console and SCM Opcodes tabs use imgui-console. |
+| plugin/*test.hpp, cli.cpp | [In-game tests](../tests/InGame), [offline tool](../tools/Build/Scm.cpp) | In-game drivers require test flags. Offline tests live in tests/Unit and tests/Integration. |
 
-原先 37 个项目源码文件整理为 51 个 .cpp 和 50 个 .h。Python 资源工具、部署工具、验证脚本分别在 `tools/Assets`、`tools/Build`、`tools/Validation`，旧命令路径保留兼容入口。`vendor` 延用上游布局。
+The initial split reorganized 37 source files into 51 implementation files and 50 headers. Python tools live in `tools/Assets`, `tools/Build`, and `tools/Validation`. Legacy entry points remain available. Vendored code keeps its upstream layout.
 
-## 脚本和宿主的边界
+## Script and engine boundaries
 
-1. [VCS 指令](../src/Scripts/ScriptCommands.h)按美版原脚本编号命名。签名和参数读取独立于分发。MAIN.SCM 保留原字节和地址，运行时按任务索引读段。
-2. [SA 指令](../src/Platform/SA/ScriptOpcodes.h)使用单独命名空间和枚举类型。[CScriptEngine](../src/Platform/SA/ScriptEngine.h)只接受 SA 枚举，避免把 VCS 数值交给 SA 同号指令。新增指令时核对参数和返回变量，再把处理器挂到对应的 Commands 文件。
-3. SA 公用地址和 SALF 存档页偏移分别集中在 [Addresses.h](../src/Platform/SA/Addresses.h) 和 [Offsets.h](../src/Platform/SALF/Offsets.h)。具体调用点校验仍由平台适配器管理。
-4. 脚本持有的车辆、行人、物件、标记、球体和火焰按创建者登记。任务重开会分配新编号，嵌套工作线程继承所属任务。回收时只处理当前所有者的句柄。任务段号仍用于追踪和测试，不用于决定是否开放整组处理器。
+1. [VCS commands](../src/Scripts/ScriptCommands.h) retain US script IDs. Signature decoding and operand reads are separate from dispatch. The VM preserves byte offsets and reads segments from the original mission table.
+2. [SA commands](../src/Platform/SA/ScriptOpcodes.h) have a separate namespace and enum. [CScriptEngine](../src/Platform/SA/ScriptEngine.h) accepts only that enum. Check the SA operands and output variables before adding a handler to the appropriate command file.
+3. [Addresses.h](../src/Platform/SA/Addresses.h) and [Offsets.h](../src/Platform/SALF/Offsets.h) centralize SA addresses and SALF save page offsets. Platform adapters validate individual call sites.
+4. Scripts register vehicles, pedestrians, objects, markers, spheres, and fires under an owner. Restarting a mission allocates a new owner. Nested workers inherit the mission owner. Cleanup releases only that owner's handles. Mission numbers identify traces and tests and do not control handler availability.
 
 ## First installation of PS2 vehicle assets
 
@@ -69,28 +87,29 @@ The test requires the development converter and local model inputs. Temporary as
 afterwards. The report is `build/vehicle-audit/first-install.csv`. Use `ninja verify-vehicles`
 to check the installed sandbox separately. Neither command tests player input.
 
-## 动作数据实际覆盖范围
+## Animation coverage
 
-`ninja verify-ifp` 会使用配置的 ISO 路径并逐条验证当前沙盒。也可用 `python -B -m tools.Validation.check_ifp --iso "路径"` 选择本机美版镜像。复核只读取现有安装，临时生成文件位于 build 下。此检查用于未覆盖资源的开发副本，玩家主动替换的动作也会报告差异。
+Use `ninja verify-ifp` or `python -B -m tools.Validation.check_ifp --iso "path-to-us.iso"`. The verifier reads the installed sandbox and writes temporary files under `build`. Player overrides can produce differences.
 
-| 目标 | 转换与加载路径 | 本机复核 |
+| Asset | Conversion and playback | Recorded coverage |
 |---|---|---|
-| `anim/ped.ifp` | [roster.py](../tools/Assets/roster.py) 从 PS2 动画块生成 ANP3，再按同名条目替换。DLCManager 在 VCS 激活时将 SA 的动画文件打开请求指向该文件 | 顺序保持 SA 的 294 个槽位。24 条匹配 ISO 新转换结果，270 条保留原 SA 数据。上下载具、武器动作仍用宿主资源 |
-| `models/baxter.img → vcposes.ifp` | [cast.py](../tools/Assets/cast.py) 从 PS2 动画组提取任务所用的 12 条序列，数据表记录组、动作 ID 和标志。[CommandsAudio.cpp](../src/Scripts/CommandsAudio.cpp) 请求并检查动画块，调用 SA 的 BlendAnimation | 复核 12 条记录与 ID 绑定，jaw_test 仅含下颌标签 8 |
-| `models/baxter.img → vcoffice.ifp` | [sandbox.py](../tools/Build/sandbox.py) 根据 JERA1 角色缓存和实际 DFF 骨架选轨。CCutsceneMgr 调用 SA 任务播放，并按音频时钟同步时间 | 共 3 个 32 骨骼轨道集，分别为 csplr、csjerry 和 cs_swivchair。角色与道具的场景位姿另外读取，面部仍需 FAC1 权重 |
-| `anim/cuts.img` | [CutsceneData.cpp](../src/Cutscenes/CutsceneData.cpp) 读取过场资源，检查镜头、字幕和剪辑名 | JERA1 有 7 个场景对象、8,413 个镜头采样、34 条字幕。此对象数与 SA 播放的骨骼动画条数含义不同 |
+| `anim/ped.ifp` | [roster.py](../tools/Assets/roster.py) exports ANP3 and replaces matching names. DLCManager redirects animation reads while VCS is active. | All 294 SA slots keep their order. 24 match fresh PS2 conversions. The remaining 270 retain SA data, including vehicle entry, exit, and weapon actions. |
+| `models/baxter.img` → `vcposes.ifp` | [cast.py](../tools/Assets/cast.py) extracts mission poses with group, ID, and flags. [CommandsAudio.cpp](../src/Scripts/CommandsAudio.cpp) checks the block and calls SA's `BlendAnimation`. | All 12 bindings were checked. `jaw_test` uses only jaw tag 8. |
+| `models/baxter.img` → `vcoffice.ifp` | [sandbox.py](../tools/Build/sandbox.py) selects tracks for JERA1 from the cast cache and DFF skeletons. CCutsceneMgr synchronizes SA playback to audio. | Three 32-bone sets cover `csplr`, `csjerry`, and `cs_swivchair`. Scene transforms and FAC1 facial weights load separately. |
+| `anim/cuts.img` | [CutsceneData.cpp](../src/Cutscenes/CutsceneData.cpp) checks camera samples, subtitles, and clip names. | JERA1 has seven objects, 8,413 camera samples, and 34 subtitle cues. Only a subset of objects uses skeletal animation. |
 
-移动库共转换 28 条。`jog_maleb`、`skate_skate_idle`、`skate_skate_run`、`skate_skate_sprint` 无同名 SA 槽位，保留在开发缓存中。当前离线安装器仍依赖开发工具生成部分模型和动画。文件和骨骼验证无法证明每条动作的姿态、口型及游戏行为完全还原。
+Of 28 converted movement clips, `jog_maleb`, `skate_skate_idle`, `skate_skate_run`, and `skate_skate_sprint` have no matching SA slot and remain in the development cache. Some models and animations still require development tools. File checks alone cannot establish pose, speech, or gameplay fidelity.
 
-## 审计与实机回归
+## Historical audit, 27 December 2026
 
-- 修改前结构以 .hpp 和 .inl 拼接多段脚本、界面和世界实现。当前各头文件独立编译，脚本测试、离线工具和游戏共用同一套 VM 实现。旧代码存于本机 `build/before-ninja-20261227-203356`。
-- 初次拆分暴露了存档目录数组退化成指针的长度问题，CFileMgr 的档案路径保留数组长度。存档文件签名和持久变量顺序不变。存档和取消使用 `build/save-regression`，未写玩家槽位。
-- 机场对白期间有一次宿主崩溃，位置在 SA 的动画速度提取路径。可淡出的循环动作现在通过 [CAnimBlendAssociation](../src/Animation/AnimBlendAssociation.h) 保留基础动作。随后两次自动任务回归均通过该位置并结算。这是复测结果，尚不能排除偶发问题。
-- 任务测试走原版脚本的条件与奖励，测试代码负责跳过开场和辅助移动。[任务报告](../build/mission-test/report.json)记录 JER_A01 的 50 美元奖励和 ARMYH 室内外地面高度。实机存档并读回后取消保存，文件 SHA-256 保持不变。
-- [缺失指令](../build/mission-test/unbound.tsv) 分开记录任务段地址和共享例程地址。该轮任务段内有 21 种未完整处理的 opcode，算上共享例程，任务线程涉及 65 种、598 个调用位置。包括 015F 设置人物动作组和 042B 查询人物动作组。转换成功的 IFP 仍依赖相应运行时指令才能正确切组。
-- 任务全线程的状态表统计到 52 种 VM、181 种 HOST、142 种 MISSING，同一指令可能因参数不同进入多个分类。部分 HOST 处理为兼容性近似。指令缺失、未知签名和执行异常保持分开显示。
-- [控制台报告](../build/console-test/result.json) 记录 F10、两个标签页、12 次命令输入、冻结与实时更新、筛选和导出。匿名 CdStream 队列验证通过。测试没有操作其他游戏进程。
+These results describe the initial Ninja migration. Use fresh logs to assess a later build.
 
-- [办公室预览日志](../build/ninja-office.log) 从第 36 秒开始，在采样 8,412 到达末帧，SA 报告 3 个动作激活，Victor 与 Jerry 各有 6,251 次面部更新。该检查覆盖后半段，未逐帧对照 PS2 实机画面。
-- 本次 Ninja 构建及 [测试日志](../build/ninja-final.log) 包括 45 个 Python 测试、C++ 单元测试和已安装核心资源的 101 段验证。原目录的 2,233 个文件均与基线一致。用户目录有 5/6 项与旧基线一致，既有差异为 gta_sa.set，未覆盖或还原。
+- The migration replaced implementation fragments in `.hpp` and `.inl` files with independent translation units. Tests, tools, and the game share the VM. The original snapshot was stored under `build/before-ninja-20261227-203356`.
+- The split exposed array decay in the save path length calculation. CFileMgr now retains the array length. The file signature and persistent variable order stayed unchanged. Save and cancel checks used `build/save-regression` without touching player slots.
+- SA crashed once while extracting animation speed during airport dialogue. Fading loops now retain a base animation through [CAnimBlendAssociation](../src/Animation/AnimBlendAssociation.h). Two later assisted runs passed that point and completed the mission. Intermittent faults remain possible.
+- The test skipped the opening and assisted travel. The original script evaluated the objectives and reward. `build/mission-test/report.json` recorded the $50 JER_A01 award and ARMYH ground heights. Cancelling a save after reloading preserved its SHA-256 digest.
+- `build/mission-test/unbound.tsv` recorded 21 incomplete opcode types within the mission segment. Including shared routines yielded 65 types across 598 sites. Examples included movement group setter `015F` and query `042B`. Switching groups also requires working runtime handlers.
+- Across threads, the audit counted 52 VM, 181 HOST, and 142 MISSING opcode types. Different inputs can place a command in multiple categories. Some host handlers approximate the original behavior. Missing handlers, unknown signatures, and execution faults remain distinct.
+- `build/console-test/result.json` covered F10, both tabs, 12 command submissions, freeze and live updates, filtering, and export. The private CdStream queue passed without interacting with other game processes.
+- `build/ninja-office.log` covered the office from second 36 to sample 8,412. SA reported three active clips and 6,251 facial updates each for Victor and Jerry. No frame-by-frame PS2 comparison was performed.
+- `build/ninja-final.log` covered 45 Python tests, C++ unit tests, and 101 installed script segments. All 2,233 original game files matched the baseline. Five of six user files matched. The pre-existing difference in `gta_sa.set` was preserved.

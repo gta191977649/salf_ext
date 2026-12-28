@@ -1,47 +1,55 @@
-# VCS 单机资源与运行方式
+# VCS installation and PC assets
 
-当前加载根目录为 `D:\dev\salf_ext\build\sandbox\update\gtavcs`。`D:\Game\gtasa_clean\update\gtavc` 和本机 20 周年版仅用于对照目录和档案格式。游戏不从这两个参考目录加载 VCS 天气、任务或过场。开发版限定在独立副本内。
+The development build loads VCS from `D:\dev\salf_ext\build\sandbox\update\gtavcs`. The local VC installation at `D:\Game\gtasa_clean\update\gtavc` and the 20th Anniversary edition served as layout and archive references. VCS reads its own weather, mission, and cutscene files.
 
-## 安装与目录
+## Installation
 
-把美版 SLUS-21590 命名为 `gtavcs.iso` 放在加载根目录。在 SALF 中选择 Vice City Stories。ASI 校验版本、转换核心档案并显示进度。完成后显示新游戏确认界面。安装成功后可以移走镜像，检查失败或修复时再放回。取消保留已完成的暂存文件，再次选择时按文件重新校验。修复覆盖已存在的资源前会要求确认并备份。
+Prepare the [development sandbox](architecture.md#development-environment) first. The native installer handles core archives. A fresh sandbox still needs the development converters for the map, characters, vehicles, skeletons, and facial data.
 
-| 相对路径 | 数据与加载方式 |
+For in-game installation or repair, place the US PS2 image (SLUS-21590) at `build\sandbox\update\gtavcs\gtavcs.iso`. Select **Vice City Stories** in SALF. The ASI checks the disc, converts core archives, and displays progress. Confirm the new game when prompted. After a successful installation you can remove the image until a repair requires it. Cancelling preserves staged files for validation on the next attempt. Repair asks for confirmation and backs up existing resources before replacing them.
+
+| Relative path | Contents |
 |---|---|
-| `data/gta_vcs.dat`、`data/default.dat`、`data/maps` | 原生加载清单、模型和场景定义、室内与入口 |
-| `data/main.scm`、`data/script/missions.sha256` | 原版脚本和分段校验。通过原始任务表按需读取 101 个段 |
-| `data/timecyc.dat`、`data/weather.dat` | VCS 色表、天气顺序和风力 |
-| `models/gta3.img`、`models/gta3.dir` | 人物、车辆、武器和贴图。IMG 保留 SA 的 VER2 内置索引，外部 DIR 供按 VC 扇区格式读取的工具使用 |
-| `models/city.img`、`models/baxter.img`、`models/radar.img` | 城市、基地与过场模型、144 张雷达瓦片 |
-| `anim/ped.ifp`、`anim/cuts.dir`、`anim/cuts.img` | SA 兼容动作和 VC 格式过场档案。原版含 INTRO，共 49 组 CUT、DAT、IFP |
-| `audio/JERA1.wav`、`audio/*.wav`、`audio/streams` | 开场对白、首任务 32 段语音、9 个原版电台流 |
-| `text/american.gxt` | 原版文字、字幕和电台名的来源 |
-| `txd`、`movies` | 保留目录，目前没有额外安装前端贴图和影片 |
-| `.install`、`.mods` | 原始色表备份、安装暂存、宿主索引和骨架适配缓存，以及可重建的 Mod 覆盖档案 |
+| `data/gta_vcs.dat`, `data/default.dat`, `data/maps` | Load lists, models, placements, interiors, and entrances |
+| `data/main.scm`, `data/script/missions.sha256` | Original script and checksums for 101 segments loaded through the original mission table |
+| `data/timecyc.dat`, `data/weather.dat` | VCS colors, weather sequence, and wind |
+| `models/gta3.img`, `models/gta3.dir` | Characters, vehicles, weapons, and textures. The IMG has an SA VER2 index. The DIR supports tools that read VC sectors. |
+| `models/city.img`, `models/baxter.img`, `models/radar.img` | City, base, and cutscene models plus 144 radar tiles |
+| `anim/ped.ifp`, `anim/cuts.dir`, `anim/cuts.img` | SA-compatible animations and VC-style archives for 49 CUT, DAT, and IFP sets including INTRO |
+| `audio/JERA1.wav`, `audio/*.wav`, `audio/streams` | Opening dialogue, 32 first-mission voice clips, and nine station streams |
+| `text/american.gxt` | Original text, subtitles, and radio station names |
+| `txd`, `movies` | Reserved for frontend textures and video |
+| `.install`, `.mods` | Original color data, staged files, host indices, skeleton caches, and rebuildable mod archives |
 
-VCS 的 Mod 通过单机副本中的 Mod Loader 选择。示例路径为 `modloader/MyWeather/gtavcs/data/timecyc.dat`。更改后重新载入 VCS。使用 F10 的 `source timecyc.dat` 查看实际来源。避免直接覆盖基础档案。
+Put overrides in the sandbox's Mod Loader directory, for example `modloader/MyWeather/gtavcs/data/timecyc.dat`. Reload VCS and enter `source timecyc.dat` in F10 to inspect the active file. Keep the base archives intact.
 
-## 天气
+## Model coverage
 
-从 PS2/GAME.DTZ 提取 12,288 字节时间色表，原样保存在 `.install/source/timecyc.bin`。按天气分组生成 192 行、每行 56 列的 PC 文本，保留有符号雾距。`weather.dat` 包含连续 256 个小端 16 位天气 ID 和来自美版程序的 8 个单精度风力系数。转换不改原始文件。
+The development roster in `build/roster/roster.json` records sources, mappings, and gaps. The reference export mapped 159 character models, 109 vehicles, and 38 weapon models. It converted 85 vehicle bodies directly from the disc, including the Barracks truck. The other 24 used local compatibility models. SA supplies chassis behavior, driving and weapon animations, and vehicle names. The convoy uses scripted positions and speeds, with approximations for turns and camera interpolation.
 
-| VCS ID | 天气 |
+IDs 15 and 369 lack separate model streams. Records 143 and 365 need conversion support. Aircraft 279 and 280 need bindings. Weapons mapped to a different class of SA slot require individual behavior checks. See [animation coverage](architecture.md#animation-coverage) for the movement library.
+
+## Weather
+
+The converter copies the 12,288-byte timecycle table from `PS2/GAME.DTZ` unchanged to `.install/source/timecyc.bin`. It emits 192 rows of 56 fields grouped by weather, retaining signed fog distances. `weather.dat` contains 256 consecutive little-endian 16-bit weather IDs and eight single-precision wind coefficients from the US executable.
+
+| VCS ID | Weather |
 |---|---|
-| 0 | 晴 |
-| 1 | 多云 |
-| 2 | 雨 |
-| 3 | 雾 |
-| 4 | 强晴 |
-| 5 | 飓风 |
-| 6 | 特殊色表，供场景使用 |
-| 7 | 极晴 |
+| 0 | Sunny |
+| 1 | Cloudy |
+| 2 | Rain |
+| 3 | Fog |
+| 4 | Extra sunny |
+| 5 | Hurricane |
+| 6 | Special scene palette |
+| 7 | Ultra sunny |
 
-VCS 解释器响应强制天气、立即切换、释放、保存、恢复和额外色表指令。每帧按游戏时钟在相邻小时和相邻天气之间插值，将天空、灯光、阴影、云、水、雾和视距等数据传给 SA。雨、粒子和后处理仍由 SA 绘制，不能保证与 PS2 逐像素一致。
+The VM handles forced, immediate, released, saved, and restored weather as well as extra palettes. Each frame it interpolates between hours and weather states using the game clock. SA receives sky, lighting, shadows, clouds, water, fog, and draw distances. SA renders rain, particles, and post effects, so the image may differ from PS2 output.
 
-## 验收和限制
+## Verification and limitations
 
-- `.\run.ps1 -Test -NoLaunch` 检查已安装文件，离线测试需要保留开发者原始镜像和转换缓存。游戏运行不需要这两项。
-- `.\run.ps1 -MenuTest -WeatherTest` 从菜单进入，播放完整开场并在交接后测试 8 个天气和两个时段。使用 `python -B tools/check_weather.py` 检查 `build/runtime.log` 中的实际颜色和视距，测试画面位于 `build/sandbox/probe`。
-- `.\run.ps1 -MenuTest -MissionTest` 自动跳过开场，辅助移动至任务目标，由原版 SCM 判断是否通过。结束后用 `python -B tools/check_mission.py` 核对任务结算与营房出入。
-- ASI 目前负责脚本、GXT、天气、过场档案、雷达、电台和首任务语音。全新空目录还需要 `tools` 的开发转换步骤生成地图、角色、车辆、骨架与面部缓存。仅 JERA1 接上了实际过场播放。车辆物理沿用 SA，未验证全部任务或所有游戏之间的往返切换。
-- 测试机原生 D3D9 设备初始化失败时，独立副本可使用本机 `gtasa_carcer_city` 中的 32 位 DXVK 2.6.1。通过 `Start-VCS.cmd` 或 `run.ps1` 启动，脚本仅对该副本的这一版 DXVK 排除发生崩溃的 Bandicam Vulkan 层。系统与其他游戏的录制设置保持原样。
+- `.\run.ps1 -Test -NoLaunch` checks the installed files. Offline checks still require the development image and conversion cache. Ordinary play uses installed assets.
+- `.\run.ps1 -MenuTest -WeatherTest` plays the opening and checks eight weather IDs at two times of day. Run `python -B tools/check_weather.py` to inspect colors and draw distances in `build/runtime.log`. Captures go to `build/sandbox/probe`.
+- `.\run.ps1 -MenuTest -MissionTest` skips the opening and assists travel. The original SCM evaluates success. Run `python -B tools/check_mission.py` to check completion and barracks transitions.
+- Archive conversion alone does not verify playback. See the [opening scene checks](cutscenes.md). SA supplies vehicle physics. Full mission coverage and all title transitions remain unverified.
+- If native D3D9 initialization fails on the test machine, the sandbox can use 32-bit DXVK 2.6.1 from the local `gtasa_carcer_city` installation. For that version only, `Start-VCS.cmd` and `run.ps1` exclude the conflicting Bandicam Vulkan layer in the sandbox process. Other recording settings remain unchanged.

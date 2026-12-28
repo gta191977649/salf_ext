@@ -1,141 +1,125 @@
-# SALF 的 VCS 首次解包与 PC 目录布局
+# VCS installation from a PS2 disc image
 
-玩家把美版 PS2 镜像放入 `D:\Game\gtasa_clean\update\gtavcs\gtavcs.iso`，首次在 SALF 中选择 VCS 时，由 ASI 自动解包和转换。以后可以移走镜像，直接从 PC 风格的目录进入 VCS。Mod 沿用 SALF 的分游戏目录规则，与原版档案分开。
+This design describes the intended player experience and acceptance criteria. The [current development build](architecture.md#development-environment) still requires external converters for part of the asset pack. See [installed assets](pc-assets.md) for the current sandbox procedure.
 
-## 玩家看到的目录
+## Player directory layout
 
-下图以游戏根目录为起点。前三款游戏的 Mod 路径来自本机 SALF 1.0.0 的 `readme.txt` 第 42–50 行。`gtavcs` 是本次扩展需要接入的第四个目录。
+The proposed player installation uses `D:\Game\gtasa_clean\update\gtavcs\gtavcs.iso`. The player supplies the US PS2 image, selects VCS in SALF, and removes the image after successful conversion. The installed files follow the VC directory layout. Mods follow the per-title rules in lines 42–50 of the SALF 1.0.0 readme, extended with a fourth directory.
 
 ```text
 gtasa_clean\
 ├─ update\
-│  ├─ gtavc\                  VC 原版文件
-│  └─ gtavcs\                 VCS 镜像和转换后的原版文件
-│     ├─ gtavcs.iso           完成安装后可以移走
-│     ├─ data\main.scm        PS2 原始字节码和任务段
-│     └─ models\              原版 IMG 档案
+│  ├─ gtavc\                  Original VC files
+│  └─ gtavcs\                 VCS image and converted base files
+│     ├─ gtavcs.iso           Removable after installation
+│     ├─ data\main.scm        Original PS2 bytecode and mission segments
+│     └─ models\              Base IMG archives
 └─ modloader\
-   └─ My Mod\                 名称由玩家自定
-      ├─ gta3\                仅 GTA III
-      ├─ gtavc\               仅 VC
-      ├─ gtasa\               仅 SA
-      └─ gtavcs\              仅 VCS
+   └─ My Mod\                 Player-selected name
+      ├─ gta3\                GTA III only
+      ├─ gtavc\               VC only
+      ├─ gtasa\               SA only
+      └─ gtavcs\              VCS only
 ```
 
-只做 VCS 的 Mod 时，玩家只需在自己的 Mod 下创建 `gtavcs` 子目录。无需在其他三款游戏中放置文件。
+A VCS-only mod needs just its `gtavcs` subdirectory.
 
-## 已确定的范围
+## Requirements
 
-- 玩家只需提供 PS2 镜像。入口文件为 `D:\Game\gtasa_clean\update\gtavcs\gtavcs.iso`。
-- 首版优先支持 PS2 美版 `SLUS-21590 v1.00`，预留其他发行版本的适配入口。其他版本的兼容性留待分别验证。
-- 玩家首次在 SALF 菜单中选择 VCS 时才触发自动转换。启动 SALF 或选择其他游戏时跳过这一步。
-- 选择 VCS 后，当前 `gta_sa.exe` 进程直接挂载 VCS 资源，沿用当前窗口进入游戏。玩家无需重启，也不启动第二个游戏进程。独立副本继续用于开发和回归测试。
-- 镜像读取、资源转换、打包与校验全部集成到 32 位 ASI 插件，在 `gta_sa.exe` 内分批处理。安装过程不启动辅助程序或命令行工具。
-- 第一版支持通过“新游戏”在 SA、GTA III、VC、VCS 之间反复切换，始终保持同一游戏进程。切换时需释放上一款游戏的资源，隔离各自的地图、模型、动画、音频、脚本和存档路径。
-- 参考 `D:\Game\gtasa_clean\update\gtavc\` 的文件组织方式，重排开发副本 `D:\dev\salf_ext\build\sandbox\update\gtavcs\`。VC 和 VCS 目录各自独立。
-- 首次解包在当前游戏窗口中显示 SA 原生全屏加载界面。使用 VCS 背景图、SA 原生字体和进度条，显示当前转换阶段。
-- 从已经开始的游戏首次选择 VCS 时，原游戏在后台保持暂停。转换和校验全部成功后才可卸载原游戏。玩家取消或安装失败时，返回原暂停菜单，允许继续这一局，保留未保存的进度。
-- 从进行中的游戏首次选择 VCS 并完成安装后，显示 SA 原生新游戏确认界面。确认后才结束当前游戏并进入 VCS。取消则返回原暂停菜单，保留已完成的安装和原游戏进度。
-- 首次安装中断后，再次选择 VCS 时自动按阶段续转。校验镜像、转换器版本和已完成的文件，跳过有效阶段，重做未完成、损坏或受变更影响的部分。按可复用的工作量重新计算进度。
-- 安装完成后，玩家可以移走 `gtavcs.iso`。正常启动和游玩完全从本地安装目录读取所需资源，仅重新转换时需要镜像。
-- **原版与 Mod 分离。** 原版文件保留在 `update\gtavcs\`。VCS 的模型和贴图覆盖沿用 SALF 的 Mod Loader 规则，放入 `modloader\<Mod 名>\gtavcs\`。只对 VCS 生效，禁用后恢复原版。安装、续转、修复和升级均不写入玩家的 Mod 目录。
-- Mod Loader 与 SALF 一样是可选组件。未安装时，原版 VCS 仍可正常解包和游玩。使用 Mod 时沿用 Mod Loader 的启用、禁用和优先级设置。
-- 资源缺失或损坏、确需重新转换时，提示玩家把原版镜像放回 `update\gtavcs\gtavcs.iso`。只修复受影响的资源及其必要索引。安装后不额外保留整套恢复副本。
-- 运行时从解包目录读取原版 `MAIN.SCM` 及其任务段。独立 VCS 解释器在 SA 引擎内执行原始字节码，任务流程由原版 opcode 驱动，禁止改写脚本或硬编码任务流程。
+- Target `SLUS-21590 v1.00` first. Verify scripts, asset indices, and cache compatibility separately for each additional release.
+- Start conversion only when the player selects VCS. Keep startup and other titles independent of the VCS installer.
+- Run disc reads, conversion, packaging, and verification in batches inside the 32-bit ASI. Keep the same `gta_sa.exe` process and game window throughout. The player should need no external converter or command prompt.
+- Support repeated New Game transitions between SA, GTA III, VC, and VCS. Release the previous title's resources and isolate maps, models, animations, audio, scripts, and saves.
+- Keep the development copy at `D:\dev\salf_ext\build\sandbox\update\gtavcs\` separate from VC. Use `D:\Game\gtasa_clean\update\gtavc\` as the layout reference.
+- Show the conversion stage on SA's native full-screen loading screen with VCS artwork, SA fonts, and a progress bar. Keep input responsive while the game clock is paused.
+- Preserve the paused session until installation and preflight checks succeed and the player confirms a new game. On cancellation or failure, retain unsaved progress. Keep any completed installation if the player cancels at confirmation.
+- Resume automatically on the next selection. Validate the image, converter version, and completed outputs. Recompute progress from verified work and rebuild only affected stages.
+- Load installed data without the image. Request the image again only for reconversion. Repair affected files and required indices without keeping a full duplicate installation.
+- Keep base assets in `update\gtavcs\`. Use optional Mod Loader settings for enabling, disabling, and prioritizing overrides under `modloader\<mod name>\gtavcs\`. Installation, resume, repair, and upgrades must leave player mods intact.
+- Execute the original `MAIN.SCM` and its mission segments through the VCS VM. Preserve bytecode and let original opcodes determine mission flow.
 
-## 验收场景
+## Initial findings
 
-- 在只有游戏、SALF 和 VCS 扩展的环境中，用已验证的美版镜像完成首次安装。确认没有启动外部转换进程。玩家无需安装 Python、编译器、Sanny Builder 或 MTA-VCS，也无需手动运行脚本。
-- 从已有游戏暂停时开始转换，记录地图、载具和音频阶段的内存峰值。模拟可用内存不足，确认可安全停止转换并返回当前游戏，已校验的阶段仍可复用。
-- 在 SALF 的“新游戏”中选择 VCS，确认首次转换到进入可操作场景的游戏进程 ID 保持不变。分别启动 SA、GTA III 和 VC，确认仍读取各自的资源和存档。
-- 从启动主菜单和游戏暂停菜单分别进入首次安装，确认全屏加载界面都能显示阶段和进度，游戏暂停期间进度仍能刷新，取消操作有响应。
-- 在 VC 任务进行中暂停并首次选择 VCS，分别测试主动取消和磁盘空间不足。返回 VC 后可直接继续，角色位置、任务目标、地图标记和音频状态保持正常。另从启动主菜单测试首次安装，确认没有现有游戏时也能取消并返回菜单。
-- 从 VC 首次安装成功后，在 SA 原生新游戏确认界面选择取消。确认 VC 任务可继续，再次选择 VCS 时跳过解包。确认开始新游戏后，验证 VC 只退出一次，VCS 在同一进程中进入开场。
-- 在地图转换完成后中断安装，重新启动并选择 VCS，确认有效的地图文件得到复用。再模拟某个临时文件损坏，确认只重做相关部分，最终安装结果与一次完整转换一致。
-- 覆盖四款游戏之间全部 12 个有方向的切换组合。在同一进程中重复执行 VC → VCS → SA → GTA III → VCS，确认地图与人物动画正确，上一款游戏的电台和脚本已停止，存档列表归属正确。
-- 完成首次安装后，关闭游戏并移走 ISO。重新启动 SALF 并选择 VCS，确认游戏直接加载本地脚本和首个任务段，过场对白、电台及切台功能均可用，全程不打开镜像或要求重新解包。
-- 逐字节比对安装后的 `data\main.scm` 和镜像原文件，核对任务表与任务段。移走 ISO 后，分别测试完整播放与跳过开场，检查人物、载具、对白、面部动作和控制权恢复。用脚本模拟玩家操作完成首个任务，核对 F10 中的 opcode 记录及原脚本的成功分支。
-- 分别在没有 Mod Loader 和装有 Mod Loader 的测试副本中启动 VCS。启用 `modloader\My Mod\gtavcs\` 中一辆车的 DFF、TXD，检查模型和贴图均生效。给其他标题放置同名测试资源并反复切换，确认各自使用本标题文件。禁用 Mod 再进入 VCS，应恢复原版，原 IMG 的校验值始终不变。
-- 两个 Mod 覆盖同一资源时，更改 Mod Loader 优先级后重新加载，检查生效文件与调试日志。故意使用不兼容的资源，确认能定位问题 Mod 且不会触发 ISO 修复。
-- 保留车辆 Mod，将必需的原版地图档案移到测试备份目录。选择 VCS 时应提示缺失文件和 ISO 放置路径。分别测试取消、错误版本和正确镜像。前两种保留原游戏和现有文件，最后一种只重建缺失档案及必要索引。移走 ISO 后重新加载地图和车辆，确认 Mod 文件与无关的原版文件均未改动。
+These observations describe the system when the plan was drafted. They explain the checks required before removing development dependencies.
 
-## 已核实的现状
+- SALF 1.0.0 listed three titles. Its bundled files exposed no documented fourth-title registration interface. The original [host](../src/Platform/SA/Host.cpp) selected MPACK4 on frontend frame five and expected it before loading defaults or the world. The extension needs a point between menu selection and world loading to activate VCS.
+- The original [session](../src/Core/Game.cpp) initialized once per process. Packaging replaced `anim\ped.ifp` and `data\object.dat` in the sandbox. Repeated transitions require title-specific paths and complete teardown and initialization.
+- The SA reference draws the startup menu through `FrontendIdle` and the pause menu through `Idle → RenderMenus`. Starting a game resets audio, clears map targets, and initiates loading. Finish preflight before those actions and verify SALF's callback order.
+- VC used `anim`, `audio`, `data`, `models`, `movies`, `text`, and `txd`. Keep `data\main.scm` whole so the [VM](../src/Scripts/Script.cpp) can use the original mission table. The [disc reader](../tools/disc.py) verified the local US boot executable and script.
+- [Preparation](../run.ps1) runs nine Python stages before building. The [city converter](../tools/city.py) held about 581 MiB of source data before decompression, output buffers, or the paused world. [Cutscenes](../tools/cutscenes.py) also used an external audio tool. Measure peak memory for in-process batches.
+- Early [startup checks](../tools/mission_pack.py) and [radio playback](../src/Audio/Audio.cpp) accessed the ISO. The nine streams listed in `audio/radio.tsv` occupied about 1.01 GB in source encoding. Store them locally and rebuild the index.
+- [Vehicle conversion](../tools/roster.py) used MTA-VCS bodies, collision, shared textures, and part bindings. [Interior generation](../tools/world_index.py) also used external inputs. Trace each dependency before accepting an image-only build.
+- Both inspected installations contained `modloader\.data\plugins\salf\salf.modloader.dll` but lacked `modloader.asi`. The bundled instructions described three titles. Verify the fourth directory with a working Mod Loader installation.
+- DFF and TXD names can differ. In `data\vehicles.ide`, `landstal` uses `vcs200`. [Facial animation](../src/Animation/FacialAnimation.cpp) also depends on mesh vertex count and order.
+- [Player and base](../tools/player_assets.py), [cutscenes](../tools/cutscenes.py), and [city assets](../tools/city.py) already had staged reuse. Extend output validation to models and textures and avoid unnecessary indexing and repacking.
 
-- 本机 SALF 1.0.0 的标题菜单列出 SA、GTA III 和 VC，随附文件中尚未找到注册第四个标题的公开接口。[现有宿主](../src/Platform/SA/Host.cpp)在前端第 5 帧自动选中 MPACK4，加载默认数据和地图时要求这个包已选中。需先验证能否在菜单选择后、加载世界前按标题启用 VCS。
-- [现有会话](../src/Core/Game.cpp)按进程初始化一次，宿主还会拒绝重复初始化。当前打包工具会覆盖测试副本的 `anim\ped.ifp` 和 `data\object.dat`。同进程切换需要按游戏隔离这两个文件，并允许 VCS 会话完整退出和重新建立。
-- 本机 SA 参考源码中，启动主菜单和暂停菜单分别走 `FrontendIdle` 和 `Idle → RenderMenus`，都会绘制前端。开局动作会重置音频、清除地图目标并触发加载。需要在这之前完成安装校验，进度显示应独立于暂停的游戏时钟。SALF 实际调用顺序仍待验证。
-- 本机 VC 的顶层目录为 `anim`、`audio`、`data`、`models`、`movies`、`text`、`txd`。建议将 VCS 原版脚本完整保存为 `data\main.scm`，沿用[解释器](../src/Scripts/Script.cpp)按原任务表读取任务段的逻辑。
-- [镜像检查工具](../tools/disc.py)目前只接受已验证的 PS2 美版 `SLUS-21590 v1.00`，会核对启动程序和 `MAIN.SCM`。本机提供的镜像符合该版本。支持其他发行版前需分别核对脚本、资源索引和续转缓存的兼容性。
-- [开发启动脚本](../run.ps1)的准备流程依次运行九个 Python 工具并触发编译。[城市转换](../tools/city.py)现有流程会同时保留约 581 MiB 的美版源文件，尚未计入解压、输出与已暂停场景的内存。[过场转换](../tools/cutscenes.py)还会调用外部音频工具。这些步骤需要改为插件内分批处理，实际峰值仍需测量。
-- [启动检查](../tools/mission_pack.py)和[电台播放](../src/Audio/Audio.cpp)仍需 ISO。需将音频流保存到本地并更新索引，同时解除启动检查对镜像的依赖。[现有电台索引](../build/sandbox/update/gtavcs/audio/radio.tsv)中的 9 个音频流按源编码共约 1.01 GB。
-- [载具转换](../tools/roster.py)仍依赖开发机上 MTA-VCS 的车身、碰撞、共享贴图和部件绑定。[室内数据生成](../tools/world_index.py)也使用外部数据。仅提供 ISO 的安装测试需逐项核对这些资源的来源和可用性。
-- 本机安装目录与开发副本均有 SALF 的 `modloader\.data\plugins\salf\salf.modloader.dll`，均未找到 `modloader.asi`。随附说明只列出三个原有标题。现有 DLL 对第四个目录的识别和切换行为尚未验证，不能仅凭目录存在判定支持。
-- [当前打包逻辑](../tools/roster.py)中，部分车辆的 DFF 与 TXD 使用不同名称。开发副本的 `data\vehicles.ide` 中，模型 `landstal` 对应贴图字典 `vcs200`。覆盖时需分别匹配实际名称。[过场人物面部动画](../src/Animation/FacialAnimation.cpp)还依赖特定的网格顶点数和排列。
-- [角色和基地](../tools/player_assets.py)、[过场](../tools/cutscenes.py)和[城市基础资源](../tools/city.py)已有分阶段校验与复用机制。模型、纹理还需补充产物校验，索引和打包步骤目前会重做。
+## Proposed installer
 
-## 首次安装界面
-
-全屏加载画面以 VCS 图片为背景。下图仅示意信息层次，文字、数字、按键和布局细节可在实现时调整。
+Use a VCS background with the native loading screen. This example illustrates the information hierarchy.
 
 ```text
          VICE CITY STORIES
 
-           正在转换载具模型
+      Converting vehicle models
        ████████████░░░░░░░░  60%
 
-             Esc  取消
+             Esc  Cancel
 ```
 
-## PC 目录布局提议
+All paths below are relative to `update\gtavcs\`. Choose formats supported by SA and the VCS VM.
 
-下表中的路径均相对于 `update\gtavcs\`。目录风格参考 VC，文件格式以 SA 引擎和 VCS 解释器实际支持的版本为准。
-
-| 路径 | 用途 |
+| Path | Purpose |
 |---|---|
-| `gtavcs.iso` | 玩家提供的美版镜像，仅在安装、续转或重新转换时读取 |
-| `data\main.scm` | 从镜像完整提取的原版脚本，按内置任务表读取任务段 |
-| `data\gta_vcs.dat`、`data\maps\` | 加载清单、模型定义、摆放、室内和出入口数据 |
-| `models\` | 模型和贴图档案、索引及碰撞资源 |
-| `anim\`、`audio\` | 人物和过场动作、对白、音效与电台资源 |
-| `text\`、`txd\`、`movies\` | 文本、界面贴图和可用影片 |
+| `gtavcs.iso` | US image used during installation, resume, and reconversion |
+| `data\main.scm` | Original script and embedded mission table |
+| `data\gta_vcs.dat`, `data\maps\` | Load list, definitions, placements, interiors, and entrances |
+| `models\` | Models, textures, indices, and collision |
+| `anim\`, `audio\` | Character and scene animation, dialogue, effects, and radio |
+| `text\`, `txd\`, `movies\` | Text, frontend textures, and available video |
 
-## 首次安装流程提议
+An ASI worker should read the image on demand and stream regions, models, and audio blocks to disk. The main thread handles input, progress rendering, and the final switch. Write to a private staging directory and validate outputs before replacing mounted or shared resources. Load only published files during play.
 
-建议让 ASI 的工作线程按需读取 ISO，按地图分区、模型和音频块转换，边处理边写入磁盘，限制同时驻留内存的数据量。由游戏主线程处理菜单输入、绘制进度和最终资源切换。运行时只使用已发布的本地文件。
+Index region relationships first to preserve cross-region LODs. Convert individual vehicles or groups sharing textures. Stream one station at a time and rebuild the local index. Audit fatal converter exits so a damaged model can cancel installation safely.
 
-建议地图先建立跨区索引，再逐条转换，保留跨区 LOD 关联。载具按单个模型或共用贴图组处理，电台逐台分块写入并重建本地索引。嵌入转换代码前需排查会直接结束进程的错误处理，验证损坏的模型只会中止安装，玩家仍能返回原游戏。
+The US image contains `SPLASH\LOADSC0.XTX` through `LOADSC11.XTX`. Decode a background early, check aspect ratio, and provide a fallback on decode failure. Feed measured conversion progress to SA's drawing code independently of its fixed startup block count.
 
-美版镜像包含 `SPLASH\LOADSC0.XTX` 至 `LOADSC11.XTX`。建议先单独读取一张作为背景，验证画面比例和解码失败时的备用显示。SA 开局进度按预设加载块数计算，安装时建议由转换器单独提供实际进度，沿用原生绘制并保持前端响应输入。
+## Mod Loader and repair
 
-转换产物建议先写入 VCS 专用临时目录，校验完成前不改动当前挂载或共用资源。
+Test SALF's existing dispatch with Mod Loader enabled. If needed, add a separate adapter for `gtavcs` while preserving the three existing titles. Base installation and play must work without Mod Loader.
 
-## SALF 风格的 Mod 加载
+Resolve `landstal.dff` and `vcs200.txd` independently using the installed IDE and IMG indices. Fall back to the original for each absent override. Use the effective file selected by Mod Loader, preserve the IMG, and release overrides, caches, and handles on exit.
 
-**接入方式。** 建议先用安装了 Mod Loader 的测试副本验证 SALF 插件怎样分配现有三个游戏的资源。若现有插件不能识别 `gtavcs`，由 VCS 扩展补充对该目录的适配，保留原有三款游戏的加载行为。适配工作与 ASI 内置转换器分开，原版运行不依赖 Mod Loader。
+Expose the selected source through F10. Log the mod, file, and cause for incompatible skeletons, textures, or models. Fall back safely where possible. Check base integrity independently so a mod can neither hide a missing required file nor trigger ISO repair by failing.
 
-**以一辆车为例。** 按目前测试副本的定义，Mod 提供的 `landstal.dff` 和 `vcs200.txd` 分别覆盖模型和贴图。实际文件名以安装后的 IDE 与 IMG 索引为准。缺少其中一项时，继续使用该项的原版资源。加载时使用 Mod Loader 选出的有效文件，禁止回写原 IMG。离开 VCS 时释放覆盖关系、缓存和文件句柄。
+When the player restores the ISO, compare it with the installation record and reuse the progress screen. Stage only affected base files. Replace archives together with their indices after validation. Obtain confirmation and back up manually edited base files before replacement. Stop if backup fails. Preserve original files and reusable work after cancellation or failure. Rebuild indices locally when possible.
 
-**错误处理。** 建议在 F10 调试指令中允许查询资源来自哪个 Mod 或原版档案。检测到不兼容的模型、骨架或贴图时，记录 Mod 名称、文件和原因，能安全回退时加载原版。原版完整性校验仅检查转换器管理的文件。Mod 不能遮蔽缺失的必需原版文件，也不会因 Mod 错误触发重装。
+## Switching from a running game
 
-### 按需修复
+For a paused VC mission, complete installation and preflight before showing one native New Game prompt. Preserve the mission, audio, and map until confirmation.
 
-玩家放回镜像后，建议先核对镜像与安装记录是否匹配，再复用首次安装的转换和进度界面。只将受影响的原版文件写到临时目录。通过校验后，成组替换档案及其索引。遇到旧安装里被手动修改的原版文件，先提示并在玩家同意后备份，备份失败则停止替换。中途取消或失败时保留原文件和可复用的进度。若只需根据本地档案重建索引，建议直接使用本地文件。
-
-## 从进行中的游戏切换到 VCS
-
-以 VC 任务中暂停并首次选择 VCS 为例。先完成安装和挂载前检查，再显示 SA 原生新游戏确认界面。确认前保留 VC 的任务、音频和地图状态，避免重复触发新游戏提示。
-
-| 操作或结果 | 玩家接下来的状态 |
+| Event | Expected result |
 |---|---|
-| 安装中取消、失败或挂载前检查失败 | 返回 VC 暂停菜单，保留原进度 |
-| 安装成功，在原生确认界面取消 | 保留安装结果和 VC 原进度，下次选择 VCS 跳过解包 |
-| 确认开始新游戏 | 结束 VC 并在同一进程加载 VCS |
-| 已结束 VC 后，VCS 加载失败 | 建议清理已挂载的 VCS 资源并返回 SALF 标题菜单，提示失败原因。此时无法保证恢复 VC 未保存的进度 |
+| Installation cancelled, failed, or rejected at preflight | Return to the VC pause menu and resume the mission. |
+| Installation succeeds and the player declines the new game | Keep the installation and VC progress. Skip conversion next time. |
+| Player confirms | End VC once and load VCS in the same process. |
+| VCS fails after VC teardown | Release partial mounts, report the cause, and return to SALF. Unsaved VC progress may be lost. |
 
-从启动主菜单选择 VCS 时没有进行中的游戏，建议安装成功后直接进入 VCS。
+At the startup menu there is no running session. Enter VCS directly after successful installation.
 
-## 技术验证重点
+## Acceptance tests
 
-- **切换失败的处理。** 在测试副本中分别模拟确认前和卸载后的加载失败。确认前验证原游戏仍能继续。卸载后验证能否清理 VCS 挂载、恢复 SALF 标题菜单并再次进入其他游戏。这个恢复路径尚未实测。
-- **仅依赖玩家提供的镜像。** 建议先验证从 PS2 资源转换一辆完整载具，检查车轮、车门、碰撞和共享材质。再验证能从镜像数据或原版脚本得到一组双向出入口，对照室内编号和落点。保留原始坐标。现有外部项目仅供开发时对照。若源数据缺失或无法解码，记录受影响的资源和具体缺口，不能把有外部依赖的构建计为通过。
-
+1. Start with the game, SALF, the extension, and the verified US image. Check that installation runs without subprocesses, Python, compilers, Sanny Builder, MTA-VCS, or manual scripts.
+2. Measure peak memory during map, vehicle, and audio conversion with a game paused. Simulate low memory and verify safe cancellation and reuse of completed stages.
+3. Track the process ID through installation and the first playable frame. Start each other title and verify its assets and saves.
+4. Check stages, progress, and cancellation from both the startup and pause menus while the game clock is stopped.
+5. Cancel during a paused VC mission and repeat with insufficient disk space. Verify position, objectives, markers, and audio on return. Also cancel from startup.
+6. Decline confirmation after installation. Resume VC, select VCS again, and confirm. Check that conversion is skipped, VC ends once, and the opening runs in the same process.
+7. Interrupt after map conversion. Check reuse after restarting, corrupt one staged file, and compare repaired outputs with an uninterrupted installation.
+8. Cover all 12 directed title transitions. Repeat VC → VCS → SA → GTA III → VCS and check the map, character animation, radio shutdown, scripts, and save ownership.
+9. Remove the ISO and restart. Check local script loading, the first segment, dialogue, radio, and tuning without disc access or another installation prompt.
+10. Compare the installed script byte for byte with the disc and verify the table and segments. With the ISO removed, play and skip the opening in separate runs. Check actors, vehicles, dialogue, faces, and control. Simulate player input and verify the original success branch in F10.
+11. Test with and without Mod Loader. Override a vehicle DFF and TXD under `modloader\My Mod\gtavcs\`. Place same-named overrides in other titles, switch repeatedly, disable the mod, and verify the original IMG digest throughout.
+12. Change priority between competing mods and inspect the effective file and log. Identify an incompatible mod without initiating ISO repair.
+13. With a vehicle mod active, move a required base map archive to a test backup. Check the missing path and ISO prompt. Cancel, try an incorrect version, then supply the correct disc. Only the last case should rebuild the archive and required indices. Remove the image, reload, and check that unrelated base files and mods are unchanged.
+14. Inject failures before confirmation and after unloading the previous title. Verify continuation in the first case and cleanup, menu recovery, and a new title launch in the second.
+15. Convert a complete vehicle from disc and check wheels, doors, collision, and shared materials. Recover a two-way entrance from disc data or scripts and check original coordinates, area IDs, and landing points. Record missing or undecodable inputs. External reference data disqualifies an image-only result.

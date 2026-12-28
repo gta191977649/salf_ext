@@ -1,38 +1,38 @@
-# Victor 与巴克斯特堡资源
+# Victor and Fort Baxter assets
 
-在 `D:\dev\salf_ext` 运行以下命令。工具只读打开本机美版 PS2 镜像，输出到 `build/player/`。这些文件含本地游戏数据，只用于该用户的本机测试。
+Run these commands from `D:\dev\salf_ext`. The converter opens the local US PS2 image read-only and writes game data to `build/player/` for local testing.
 
 ```powershell
 python -B tools/player_assets.py --iso "D:\ps2_game\Grand Theft Auto - Vice City Stories (USA).iso"
 python -B -m unittest discover -s tests -p "test_player*.py" -v
 ```
 
-本机已在 Python 3.14.4、Pillow 11.3 和 LLVM-MinGW i686 环境下运行。默认读取 `D:\dev\MTA-VCS\tools` 的行人处理器和 `D:\dev\mta_map_tools` 的 PS2 区域转换库。可用 `--dev-root` 改变两个源码目录的共同父目录。首次运行从本机 librw 和 librwgta 源码编译 D3D9 版 `vcsconv.exe`，可用 `--compiler` 指向 i686-w64-mingw32-clang++.exe。修改原生转换器源码后使用 `--rebuild-converter`。
+The reference run used Python 3.14.4, Pillow 11.3, and LLVM-MinGW i686. The pedestrian tools come from `D:\dev\MTA-VCS\tools` and the PS2 region converter from `D:\dev\mta_map_tools`. Use `--dev-root` to change their common parent. The first run builds a D3D9 version of `vcsconv.exe` from local librw and librwgta sources. Use `--compiler` to specify `i686-w64-mingw32-clang++.exe` and `--rebuild-converter` after editing native code.
 
-## 输入、缓存和实测结果
+## Inputs and cache
 
-- `tools/disc.py` 的只读接口定位 `MAIN.SCM`、`PS2/GAME.DTZ`、`GTA3PS2.IMG`、`MAINLA.LVZ`、`MAINLA.IMG`。每个文件先比对完整 SHA-256。脚本从原任务表读取 `INITPLA`，定位 `CREATE_PLAYER` 参数来确定区域中心，仅用于资源选取和碰撞检测。执行任务和创建角色仍由插件负责。
-- 本机镜像的第 4 号任务文件偏移 260875 处给出坐标 `(-1709.46948, -306.71759, 14.86540)`，玩家写入全局变量 677。流式资源表指向公共库第 23 扇区的 `plr` 模型及第 0 扇区的纹理，均来自当前 ISO。
-- `player.json` 记录源摘要、位置、资源索引、转换数量和输出摘要。重复运行会检查镜像、Python 转换工具、原生转换器、参数、可用 ID 以及输出文件。重复转换得到相同的 DFF、TXD、IFP 和地图摘要。使用 `--force` 重新生成。
-- `--player-only` 只处理角色与动作，使用单独的 `player-only.json`，适合先准备过场工具。完整地形测试需先运行默认转换。
+- `tools/disc.py` locates `MAIN.SCM`, `PS2/GAME.DTZ`, `GTA3PS2.IMG`, `MAINLA.LVZ`, and `MAINLA.IMG` and verifies each full SHA-256 digest. The converter finds `CREATE_PLAYER` in `INITPLA` through the original mission table. Its arguments center asset selection and collision tests. The plugin executes the mission and creates the player.
+- On the reference disc, segment 4 at file offset 260875 specifies `(-1709.46948, -306.71759, 14.86540)` and stores the player in global 677. The streaming table locates `plr` in sector 23 of the shared archive and its textures in sector 0.
+- `player.json` records source digests, location, asset indices, counts, and output hashes. Cache validation checks the image, Python tools, native converter, arguments, available IDs, and outputs. Repeated conversions produced matching DFF, TXD, IFP, and map hashes. Use `--force` to regenerate.
+- `--player-only` prepares the character and animations for cutscene work using `player-only.json`. Run the default conversion before terrain tests.
 
-## 游戏接入
+## Engine inputs
 
-| 文件 | 内容 |
+| File | Contents |
 |---|---|
-| victor.dff、victor.txd | 军装行人模型。32 个 SA 骨骼节点，1149 个顶点全部带有合法蒙皮权重，8 张 D3D9 纹理。应使用行人模型加载方式，不能直接替换 CJ 的分件服装文件。 |
-| vcsvic.ifp | ANP3 动画块 `vcsvic`。源自动作组 30，包括 `ped_idle_stance`、`ped_walk_player`、`ped_run_player` 和 `ped_sprint_civi`。 |
-| baxter.img | SA VER2 格式。默认含 81 个 DFF、2 个 TXD 及 `bxbase.col`。碰撞库内有 8441 个三角形和 277 个盒子。 |
-| baxter.ide、baxter.ipl | 103 个地图摆放。默认从 19000 开始分配并跳过本机 SA 已声明的模型号。导出前扫描 `--sa` 下 data 目录的 IDE。 |
-| baxter.json | PS2 模型号、实体号、SA 模型号、位置、IPL 四元数、室内号、出生地面射线结果。 |
-| baxter.col | IMG 内 `bxbase.col` 的无填充副本，用于离线验证。运行时只加载一次。 |
+| `victor.dff`, `victor.txd` | Uniformed character with 32 SA bone nodes, valid skin weights for all 1,149 vertices, and eight D3D9 textures. Load as a pedestrian and leave CJ's clothing parts intact. |
+| `vcsvic.ifp` | ANP3 block `vcsvic` from group 30 with `ped_idle_stance`, `ped_walk_player`, `ped_run_player`, and `ped_sprint_civi`. |
+| `baxter.img` | SA VER2 archive containing 81 DFFs, two TXDs, and `bxbase.col` with 8,441 triangles and 277 boxes in the default export. |
+| `baxter.ide`, `baxter.ipl` | 103 placements. IDs start at 19000 and skip those declared in the IDE files under the specified `--sa` data directory. |
+| `baxter.json` | PS2 model and entity IDs, SA model IDs, positions, IPL quaternions, interior IDs, and spawn ray results. |
+| `baxter.col` | Unpadded copy of `bxbase.col` for offline tests. Load the collision library only once. |
 
-地图包只供隔离测试副本引用。分别在其数据清单的 IMG、IDE、IPL 区段加入相应文件，确保对象定义先于放置记录生效。清单中模型号仅避开已扫描的 IDE，若还有其他运行时插件分配相同 ID，可通过 `--first-id` 更改起点。工具不会修改任何游戏目录。
+Register IMG, IDE, and IPL entries in that order in the isolated sandbox so definitions precede placements. The scan cannot detect IDs allocated by other runtime plugins. Adjust `--first-id` if necessary. The converter leaves game directories untouched.
 
-地面区域以脚本角色初始位置为中心，默认半径 320 米。PS2 渲染网格和碰撞体的原点可能不同，模型选择同时检查两个范围。原位置缺少高精度外景网格的区域、过场车队、动态对象和整座城市均需另行处理。独立测试场景还须避免 SA 原生地图与 VCS 场景重叠。默认保持原坐标，若用 `--z-offset` 生成高空测试区域，游戏端须对玩家、镜头和道具施加相同偏移。
+The default search radius is 320 meters around the scripted spawn. Render meshes and collision bodies can have different origins, so selection checks both bounds. Areas without detailed exterior meshes, the convoy, dynamic objects, and the full city need separate processing. Keep the SA map out of the test scene. Coordinates stay unchanged by default. If an isolated test uses `--z-offset`, apply the same offset to the player, camera, and props.
 
-办公室采用 MAINLA 的场景替换记录 702504715，将源实体 5793 的室外 1518 和室内 6466 分别导出到测试副本的区域 0 和 2。这个区域编号是插件约定。游戏端须在镜头进入办公室时切换区域，回到室外时还原。办公室模型使用 6 个原生碰撞盒。
+MAINLA swap record 702504715 assigns source entity 5793 exterior model 1518 and office model 6466. The test export uses areas 0 and 2 respectively. Switch areas as the camera enters and leaves. The source office has six collision boxes. See [host packaging](host.md) for their treatment in the playable pack.
 
-## 验证边界
+## Validation limits
 
-八项离线测试检查了原始出生点、输出摘要、骨架与蒙皮、动画轨道时序、地图文件相互引用、四元数、损坏数据和地面。测试对生成的 COL3 进行世界坐标射线检测，出生地、办公室门外及车队路段的六个采样点均有向上地面。出生点地面高度为 13.58536，低于脚本位置约 1.28。离线通过只能证明文件结构和局部地面覆盖，游戏端仍需确认实际加载、光照、碰撞、移动和镜头切换。
+Eight offline tests examined the spawn, hashes, skin and skeleton, animation timing, map references, quaternions, malformed data, and ground coverage. World-space rays against the generated COL3 found upward-facing ground at six points around the spawn, office door, and convoy route. Spawn ground height was 13.58536, about 1.28 below the scripted position. Check loading, lighting, collision, movement, and camera transitions in the game separately.

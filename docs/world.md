@@ -1,32 +1,36 @@
-# VCS 地图和脚本回归
+# VCS world and script regression tests
 
-## 坐标和室内
+## Coordinates and interiors
 
-`tools/city.py` 读取本机美版 PS2 镜像中的模型、碰撞、地图实例、属性与建筑切换记录。`tools/world_index.py` 在生成 IPL 时逐项保留源位置。离线测试将四张已挂载 IPL 的每个 XYZ 与转换前的实例表逐一比较。没有高度平移表。任务段、原始坐标和存档目录互相独立。
+`tools/city.py` reads models, collision, placements, attributes, and building swaps from the US PS2 disc. `tools/world_index.py` preserves source positions in the IPLs. Offline tests compare every XYZ in the four mounted IPLs with the original instance table. No height translation table is needed. Mission segments, coordinates, and save paths remain independent.
 
-`src/Platform/SA/Host.cpp` 只在独立测试副本中跳过 SA 每帧调度的掉落行人和车辆处理。启动时校验两个调度点。主游戏和 MTA 的文件不改动。若角色从没有碰撞的地方掉出场景，SA 的自动救援也不再生效。读盘队列使用进程私有信号量，读盘完成通知与主线程等待登记由同一把锁保护。
+In the sandbox, `src/Platform/SA/Host.cpp` validates two scheduler sites at startup and bypasses SA's per-frame recovery of fallen pedestrians and vehicles. Missing collision can therefore let entities fall indefinitely. This leaves other installations and MTA untouched. Streaming uses private semaphores. A single lock protects completion notifications and registration of main-thread waits.
 
-SA 的普通放置函数可能把低于 −100 的目标改为室外地面高度。对于明确指定、位于 −1000 与 −100 之间的地下坐标，桥接层使用原生实体定位方法。行人与车辆使用引擎自身的模型底部距离，保留 −1000 的自动找地请求。读取角色坐标和查询地面时直接返回 SA 世界坐标。商场入口的地板约为 −200.866，角色中心约为 −199.866。两者相差的是角色站立高度。
+SA placement routines can replace Z values below −100 with outdoor ground height. For explicit coordinates between −1000 and −100 the adapter places the entity directly and uses the engine's model bottom distance. A Z value of −1000 retains automatic ground lookup. Position and ground queries return SA world coordinates. At the mall entrance the floor is near −200.866 and the character center near −199.866. The difference reflects standing height.
 
-131 个源分区含室外，117 条建筑替换记录。分配 SA area 时跳过 13，只有彼此相隔超过 1200 米的分区才可复用同一个编号。切换时停用其他室内分区的重叠碰撞，按原始建筑记录隐藏对应外壳，离开后恢复原标志。
+The source has 131 zones including the exterior and 117 building swaps. SA area allocation skips 13. Zones must be more than 1,200 meters apart to share an ID. On entry the runtime disables overlapping collision in other interiors and hides the shell specified by the original swap. It restores the flags on exit.
 
-58 对出入口使用本机 MTA-VCS 转换项目的 portals.xml 和 portal-coverage.json 补全配对、落脚点与商店家具信息。模型和目标空间来自镜像。未找到源空间的 MIATA 和 T2_01 至 T2_09 不挂载。共用内景的门记录来路。步行进入触发区时，若原任务正在检查相同的门，优先由脚本决定建筑切换。自动出入口会等待 200 毫秒，并在落脚点没有可靠地面时取消切换。成功切换后 1.5 秒内禁止再次自动传送。
+The 58 entrance pairs use `portals.xml` and `portal-coverage.json` from the local MTA-VCS conversion project to supply pairings, landing points, and shop furnishings. Models and destination areas come from the disc. Missing source spaces keep `MIATA` and `T2_01` through `T2_09` unmounted. Shared interiors remember the entry door.
 
-## 出入口标识
+When a pedestrian enters a trigger that the mission is checking, the original script takes priority. Automatic entry waits 200 ms and cancels if the landing point lacks reliable ground. Successful transitions block automatic re-entry for 1.5 seconds.
 
-插件在 SA 原生出入口管理器更新后、游戏激活 3D 标识前，按当前区域、镜头范围和门的来路选择目标。距离小于 40 米且落在镜头范围内的门使用 SA 原生黄色锥形标识。标识以入口地板上方 2 米为基准，坐标与触发体共用一条记录。室内和室外使用相同的筛选逻辑。共享室内的门只显示一处返回箭头。过场、禁止控制、隐藏 HUD 时不提交标识。
+## Entrance markers
 
-地图测试会把镜头分别放在远、近两个观察点，独立保存每一方向的画面。检查器同时匹配入口编号、区域、原生标识提交日志和画面中心黄色像素。该图像检查只用于固定机位。角色或建筑仍可能在其他镜头角度遮挡箭头。
+After SA updates its entrance manager and before it activates 3D markers, the plugin filters doors by area, camera, and entry route. Doors in view within 40 meters get a native yellow cone two meters above the floor. The marker and trigger share a position record. The same rules apply indoors and outdoors. Shared interiors show a single return arrow. Cutscenes, disabled control, and hidden HUD suppress the markers.
 
-## 地图和限额
+The world test captures near and far views for each direction. The checker matches the entrance ID, area, native submission log, and yellow pixels near the center. Other views may hide an arrow behind a character or building.
 
-按源物理档案、伤害、爆炸标志及碎片资源区分建筑、普通物件和可破坏物件。质量为 99999 的静态物件单独记录，通过建筑池加载。部分物件沿用匹配的 SA 物理档案，未逐个验证碎裂效果。按源模型关联、分区、时间和距离匹配 LOD，父子项写入同一 IPL，使用该文件的局部行号。每份最多 3500 项。
+## Objects, LOD, and limits
 
-实际源目录为 `D:\Game\gtasa_clean`，启动程序为 `D:\dev\salf_ext\build\sandbox\SALF-VCS.exe`。安装的 SALF.asi 内置限额处理，并提示与其他限额插件不兼容。未叠加独立插件。运行日志 WORLD 行按建筑、活动物件、占位实体的顺序记录加载时的池占用。渲染中的可见实体、LOD、SuperLOD 峰值单列记录，不能用它们推断整个地图所有视角的峰值。
+The recorded MAINLA, BEACH, and MALL export contained 10,809 instances across four IPLs, with 6,877 buildings, 1,534 static objects, 280 movable objects, 2,118 breakable objects, 1,150 LOD links, and 212 water surfaces. The radar base used 64 original map tiles.
 
-## 验收边界
+Physics records, damage, explosion flags, and debris distinguish buildings, ordinary objects, and breakables. Static objects with mass 99999 have separate records and use the building pool. Some objects reuse matching SA physics. Individual break effects still need verification. LOD matching considers model association, zone, time, and distance. Each parent and child shares an IPL with local row indices. Each file holds at most 3,500 entries. See [map definitions](map-definitions.md).
 
-- `-WorldTest` 在首次交出控制后暂停任务解释器，把玩家放到每个触发区，走实际的门判定与落脚代码。逐向记录区域、原始 SA 坐标和碰撞面。低于 −100 的点停留 1.6 秒。通过与任务共用的 0043、004D 处理函数读取玩家和地下测试车的坐标，再与 SA 原生读取结果比较。它不检查所有房间的每一处碰撞，也不证明所有门对应的剧情解锁条件已实现。
-- `-MissionTest` 通过按键请求跳过开场。测试辅助读取当前任务目标，自动上车、游泳，并缩短部分赶路过程。任务解释器照常运行。测试代码不写入任务变量、跳转地址、条件判定或奖励。真实操作的完整行驶路线和未跳过的开场不在本次验收范围。
-- `tools/check_mission.py` 重新读取 ISO，校验 MAIN.SCM 全文、常驻部分及本轮使用的任务段哈希，再检查阶段、过场资源、任务登记、奖励、营房内外落地和控制权。未绑定指令清单区分任务片段内部与同一线程调用的公共代码。计数是本轮实际触发的不同 opcode，不能推断没有触发的分支。
-- `tools/check_world.py --archived` 和 `tools/check_mission.py --archived` 复核已归档的运行结果。普通启动不会执行测试脚本。
+The source installation is `D:\Game\gtasa_clean`. The sandbox runs `D:\dev\salf_ext\build\sandbox\SALF-VCS.exe`. Its SALF.asi handles limits internally and warns against stacking another adjuster. `WORLD` log entries list building, active object, and dummy pool usage at load time. Separate visible entity, LOD, and SuperLOD peaks describe only the observed views.
+
+## Test coverage
+
+- `.\run.ps1 -WorldTest` pauses the VM after control returns. It places the player at each trigger and exercises actual door and landing checks, recording area, SA position, and collision in both directions. It waits 1.6 seconds at points below −100 and compares script handlers `0043` and `004D` with SA positions for the player and an underground vehicle. It cannot verify every floor or story unlock. After `WORLD_TEST end` run `python -B tools/check_world.py`. Results go to `build/world-test`.
+- `.\run.ps1 -MissionTest` requests an opening skip, boards vehicles, assists swimming, and shortens travel using current objectives. The VM keeps running. The driver leaves mission variables, branches, comparisons, and rewards to the script. Full manual travel and uninterrupted opening playback require separate runs.
+- `python -B tools/check_mission.py` reads the ISO again and checks hashes for MAIN.SCM, its resident section, and the segments used. It checks phases, cutscene assets, mission registration, reward, barracks ground inside and outside, and player control. The missing command list separates mission code from shared routines on the same thread. Counts cover only executed branches.
+- Use `python -B tools/check_world.py --archived` or `python -B tools/check_mission.py --archived` to recheck archived runs. Ordinary launches leave test drivers disabled.

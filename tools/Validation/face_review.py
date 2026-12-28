@@ -9,12 +9,12 @@ BUILD=Path(__file__).resolve().parents[2]/'build'
 CAPTURES=BUILD/'sandbox'/'probe'
 FACE=BUILD/'face'
 TARGETS=[
-    (39000,'Jerry','下巴轮廓',429,264,133),
-    (40400,'Jerry','嘴角与下唇',252,235,136),
-    (30300,'Jerry','起身后的侧脸',594,231,132),
-    (87100,'Jerry','转头时的下颌',602,284,199),
-    (94900,'Jerry','张口说话',416,225,189),
-    (130000,'Victor','回答时的嘴型',366,239,166),
+    (39000,'Jerry','Chin contour',429,264,133),
+    (40400,'Jerry','Mouth corners and lower lip',252,235,136),
+    (30300,'Jerry','Profile after standing up',594,231,132),
+    (87100,'Jerry','Jaw during the head turn',602,284,199),
+    (94900,'Jerry','Open mouth during speech',416,225,189),
+    (130000,'Victor','Mouth shape during the reply',366,239,166),
 ]
 def samples(text):
     return {int(ms):int(frame) for ms,frame in
@@ -46,8 +46,8 @@ def build():
     return rows
 
 PAGE="""<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VCS · 开场面部动画对照</title>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VCS · Opening scene facial animation comparison</title>
 <style>
 *{box-sizing:border-box}body{background:#10151a;color:#eff3f5;font:16px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;margin:0}
 main{max-width:1130px;margin:auto;padding:clamp(16px,4vw,56px)}
@@ -65,15 +65,15 @@ img{position:absolute;transform:translate(calc(-1 * var(--x)),calc(-1 * var(--y)
 p{font-size:14px}a{color:#89e4d0}
 @media(max-width:620px){.grid{gap:6px}figcaption{font-size:12px;display:block;padding:6px}figcaption span{display:block}nav{gap:4px}button{padding:6px 9px}}
 </style><main>
-<header><div><small>VICE CITY STORIES　/　JERA1</small><h1>开场面部动画对照</h1></div>
-<button id="zoom" aria-pressed="false">查看全景</button></header>
-<nav id="shots" aria-label="对白时间"></nav>
+<header><div><small>VICE CITY STORIES / JERA1</small><h1>Opening scene facial animation comparison</h1></div>
+<button id="zoom" aria-pressed="false">Show full frame</button></header>
+<nav id="shots" aria-label="Dialogue timestamps"></nav>
 <div class="row"><h2 id="title"></h2><strong id="time"></strong></div>
 <div class="grid" id="frames">
-<figure><figcaption>修正前<span id="old"></span></figcaption><div class="crop"><img id="before" alt="旧版游戏截图"></div></figure>
-<figure><figcaption>修正后<span id="new"></span></figcaption><div class="crop"><img id="after" alt="新版游戏截图"></div></figure>
+<figure><figcaption>Before<span id="old"></span></figcaption><div class="crop"><img id="before" alt="Game frame before the fix"></div></figure>
+<figure><figcaption>After<span id="new"></span></figcaption><div class="crop"><img id="after" alt="Game frame after the fix"></div></figure>
 </div>
-<p>两次完整开场的游戏原始画面。左右方向键切换时间点，点击图片可切换全景。字幕与对白共用时间轴，画面按 60 Hz 采样序号标记。两次渲染的取样时刻可能略有差别。</p>
+<p>These frames come from two full runs of the opening. Use the left and right arrow keys to change timestamps. Click a frame to toggle the full view. Dialogue and subtitles share a timeline. Frame numbers refer to 60 Hz samples. Capture times may differ slightly between runs.</p>
 </main><script>
 const data=/*FRAMES*/;
 const get=id=>document.getElementById(id);
@@ -84,13 +84,13 @@ function show(i){
  g.style.setProperty('--x',f.x/8+'%');g.style.setProperty('--y',f.y/6+'%');
  g.style.setProperty('--width',80000/f.width+'%');
  get('before').src='before/'+f.file;get('after').src='after/'+f.file;
- get('title').textContent=f.name+' · '+f.detail;get('time').textContent=(f.ms/1000).toFixed(1)+' 秒';
- for(const id of ['old','new'])get(id).textContent='采样 '+f[id];
+ get('title').textContent=f.name+' · '+f.detail;get('time').textContent=(f.ms/1000).toFixed(1)+' s';
+ for(const id of ['old','new'])get(id).textContent='Sample '+f[id];
  [...get('shots').children].forEach((e,j)=>e.setAttribute('aria-pressed',j===selected));
 }
 data.forEach((f,i)=>{let b=document.createElement('button');b.textContent=(f.ms/1000).toFixed(1)+'s　'+f.name;b.onclick=()=>show(i);get('shots').append(b)});
 get('zoom').onclick=get('frames').onclick=()=>{
- const on=get('frames').classList.toggle('wide');get('zoom').textContent=on?'查看面部':'查看全景';get('zoom').setAttribute('aria-pressed',on);
+ const on=get('frames').classList.toggle('wide');get('zoom').textContent=on?'Show face':'Show full frame';get('zoom').setAttribute('aria-pressed',on);
 };
 document.addEventListener('keydown',e=>{if(e.key==='ArrowLeft')show(selected-1);if(e.key==='ArrowRight')show(selected+1)});
 show(0);

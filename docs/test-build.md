@@ -13,6 +13,46 @@ Startup logo cards and movies are skipped by default. The story still runs. Use 
 
 Close the sandbox before rebuilding. Use `.\run.ps1 -Build -Test -NoLaunch` to build with Ninja, install the plugin to the sandbox, and run offline tests.
 
+## Playing the demo
+
+Press Space or Enter to skip the current part of the opening, or Backspace to request a skip through the handoff. Use WASD after the third-person camera returns. Walk under yellow arrows to use [entrances](world.md). See [manual saves](saves.md) for the barracks disk and VCS slots.
+
+In a vehicle, use the bracket keys or mouse wheel to tune the radio. Station names come from `AMERICAN.GXT`. The sandbox mutes the host music bus and uses the game's music volume for VCS radio. The [pager](pager.md) uses the original PS2 HUD and font textures.
+
+## F10 console
+
+Both launchers start with F10 closed. The [imgui-console](https://github.com/rmxbalanque/imgui-console) window opens on Console for serious errors and command replies. Press Enter to submit, Tab to complete, and Up or Down for history. Click SCM Opcodes or press F7 to switch tabs. Filter by text and select a row for details. F6 pauses table updates while the game and statistics continue. F8 exports `build/opcodes.tsv`.
+
+| Command | Action |
+|---|---|
+| `help`, `clear` | List commands or clear output. |
+| `stats`, `threads`, `pos` | Inspect counts, threads, or player position. |
+| `op 028E` | Show the first call, latest address, and hit count. |
+| `handled`, `missing`, `unknown`, `faults` | List handled calls, missing handlers, unknown signatures, or execution faults. |
+| `watch 0377`, `watch MISSING` | Filter the live table by hexadecimal ID or status. |
+| `freeze`, `live`, `dump` | Pause the table, resume and clear filters, or export statistics. |
+| `model 252` | Look up a VCS model's SA slot. |
+| `radio`, `tune 8` | Inspect or change stations in a vehicle. Stations use 0–8. Select 9 for silence. |
+| `timecyc`, `weather 4`, `weather -1` | Inspect weather, force a VCS ID, or resume natural changes. |
+| `skip` | Request a skip of the current opening sequence. |
+
+The table records ID, status, command, hit count, thread, mission, and latest script offset. Totals group calls by opcode and status. VM identifies interpreter execution. HOST identifies engine handlers, including approximations. MISSING indicates a decoded call without an implementation. See [script errors](#script-errors-during-play).
+
+## Opening regression commands
+
+Run one session at a time. Normal launches do not automate input or capture frames. Probe frames go to `build\sandbox\probe`. A preview cannot qualify as a full opening run.
+
+| Command | Scope |
+|---|---|
+| `.\run.ps1 -Probe` | Play the full opening, capture frames, and simulate 780 ms of forward movement two seconds after control returns. |
+| `.\run.ps1 -MissionTail` | Start the office at second 138 and check the handoff and movement. |
+| `.\tools\verify_opening.ps1` | Wait for player control and write `build\opening-verification.json` without closing the game. |
+| `python -B tools/check_run.py` | Check event order. Add `--require-input` for movement and ground checks after a full run. |
+| `python -B tools/sandbox.py --verify` | Compare original game and save snapshots, including later user changes. |
+| `build\scm.exe scan build/disc 7` | Scan the segments and print the disassembly of segment 7. |
+
+See the [host guide](host.md) for streaming isolation and logs, [weather checks](pc-assets.md) for timecycle tests, and [world checks](world.md) for entrance coverage.
+
 ## Switch to VCS in a running game
 
 Run `./run.ps1 -SwitchTest VC` from PowerShell. Use `III` or `SA` to test another starting title.
@@ -174,7 +214,7 @@ The development build reads the Sanny Builder `vcs_ps2` mode and the common defi
 
 ## Gameplay NPC checks
 
-Run `.\\run.ps1 -DebugConsole -PedTest` in a separate lab session. Once `PED_TEST end` appears in `build/runtime.log`, run `python -B -m tools.Validation.check_peds`. The probe compares the head-relative jaw transform for three models during idle, speech, a VCS gesture and walking. The converter changes the gameplay jaw frame and inverse bind together, and maps animation keys to the native SA idle pose. Cutscene rigs keep their own animation path.
+Run `.\run.ps1 -DebugConsole -PedTest` in a separate lab session. Once `PED_TEST end` appears in `build/runtime.log`, run `python -B -m tools.Validation.check_peds`. The probe compares the head-relative jaw transform for three models during idle, speech, a VCS gesture and walking. The converter changes the gameplay jaw frame and inverse bind together, and maps animation keys to the native SA idle pose. Cutscene rigs keep their own animation path.
 
 ## Script errors during play
 
