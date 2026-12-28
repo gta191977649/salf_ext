@@ -1,0 +1,367 @@
+#include "Platform/SA/Addresses.h"
+#include "Core/Game.h"
+#include "Debug/Probe.h"
+namespace vcs
+{
+    // Identify the loaded build, even when Ninja has already linked a newer copy.
+    static void LogBuild(std::ostream& output)
+    {
+        try
+        {
+            wchar_t path[MAX_PATH];
+            const auto module = GetModuleHandleW(L"SALF.VCS.asi");
+            const auto length = module ? GetModuleFileNameW(module, path, MAX_PATH) : 0;
+            if (!length || length >= MAX_PATH)
+                return;
+            const auto digest = [](const fs::path& file)
+            {
+                Bytes data(fs::file_size(file));
+                std::ifstream stream(file, std::ios::binary);
+                Require(bool(stream.read(reinterpret_cast<char*>(data.data()), data.size())), "build identity");
+                return Hash256(data);
+            };
+            const auto plugin = digest(path);
+            const auto script = digest(fs::path(rootDir) / "data/main.scm");
+            output << "BUILD asi=" << plugin << " scm=" << script << "\n";
+        }
+        catch (const std::exception&)
+        {
+            output << "BUILD unavailable\n";
+        }
+    }
+
+    void CGame::ProcessKey(unsigned k)
+    {
+        if (m_View.ProcessKey(k))
+            return;
+        if (m_pWorld && (k == VK_OEM_4 || k == VK_OEM_6))
+        {
+            m_pWorld->m_Radio.Rotate(k == VK_OEM_4 ? -1 : 1);
+            return;
+        }
+        if (!m_pScripts || !m_pWorld || !m_pWorld->m_Player.m_bSpawned || m_nOfficeAt >= 0 ||
+            (m_pWorld->m_bHandedOff && !m_pWorld->m_CutsceneMgr.m_bPlaying && !m_pWorld->m_bHudHidden))
+            return;
+        if (k == VK_SPACE || k == VK_RETURN)
+            m_bSkipOnce = true;
+        if (k == VK_BACK)
+            m_bSkipAll = true;
+    }
+
+    void CGame::Input()
+    {
+        if (m_bTestMission)
+            MissionTest();
+        if (m_bTestConsole)
+            ConsoleTest();
+        if (m_bTestPager)
+            PagerTest();
+        auto& b = *m_pWorld;
+        if (m_bSmoke)
+            SmokeTest();
+        if (m_View.m_nSelectRadio >= 0)
+        {
+            if (b.m_Radio.m_bInCar)
+                b.m_Radio.Tune(m_View.m_nSelectRadio, -1, false);
+            m_View.m_nSelectRadio = -1;
+        }
+        if (m_View.m_bSkipRequested)
+        {
+            m_bSkipOnce = true;
+            m_View.m_bSkipRequested = false;
+        }
+        if (m_bSkipOnce || m_bSkipAll)
+        {
+            b.SkipCutscene();
+            m_bSkipOnce = false;
+        }
+        if (b.m_bHandedOff)
+            m_bSkipAll = false;
+    }
+
+    void CGame::UpdateCutscene()
+    {
+        auto& scene = m_pWorld->m_CutsceneMgr;
+        if (m_bCutsceneUpdated || !scene.m_bPlaying || scene.m_bSkipped || scene.m_bPaused)
+            return;
+        if (host::probe::enabled)
+            host::probe::TraceAnimation(scene);
+        scene.UpdateCutscene();
+        m_bCutsceneUpdated = true;
+    }
+
+    void CGame::Process(unsigned ms)
+    {
+        if (m_bStopped)
+            return;
+        try
+        {
+            if (!m_pScripts)
+            {
+                Require(GetModuleHandleA("SALF.asi") != nullptr, "missing SALF");
+                auto opt = strstr(GetCommandLineA(), " -vcs-office=");
+                if (opt && strstr(GetCommandLineA(), " -vcs-probe"))
+                {
+                    m_nOfficeAt = atoi(opt + 13);
+                    Require(m_nOfficeAt >= 0 && m_nOfficeAt <= 139, "office seek range");
+                    m_Output << "PREVIEW JERA1 at=" << m_nOfficeAt << "s (isolated animation test)\n";
+                }
+                PrepareSceneTest();
+                m_bTestMission =
+                    strstr(GetCommandLineA(), " -vcs-mission-test") && strstr(GetCommandLineA(), " -vcs-probe");
+                m_bTestWorld =
+                    strstr(GetCommandLineA(), " -vcs-world-test") && strstr(GetCommandLineA(), " -vcs-probe");
+                if (m_bTestMission)
+                    m_Missing.open(fs::path(CFileMgr::Build) / "mission7-missing.tsv");
+                m_bTestPager = CGenericGameStorage::Probe(" -vcs-pager-test");
+                m_bTestConsole =
+                    strstr(GetCommandLineA(), " -vcs-console-test") && strstr(GetCommandLineA(), " -vcs-probe");
+                m_bSmoke = strstr(GetCommandLineA(), " -vcs-smoke") && strstr(GetCommandLineA(), " -vcs-probe");
+                m_View.m_pLogger = &m_Output;
+                m_View.Initialise(fs::path(rootDir) / "data", CFileMgr::Build);
+                m_Image.Load(fs::path(rootDir) / "data", true);
+                LogBuild(m_Output);
+                m_Output << "PACK MPACK4 VCS4 main=" << m_Image.m_Bytes.size()
+                         << " archive=PS2.MAIN.SCM file=data/main.scm\n";
+                m_Image.m_OnSegment = [this](u32 id, u32 offset, u32 size, const std::string& hash)
+                {
+                    m_Output << "SEGMENT id=" << id << " offset=" << offset << " size=" << size
+                             << " sha256=" << hash << "\n"
+                             << std::flush;
+                    if (m_Resumed && !m_bRestored)
+                        m_pWorld->m_Garages.RestoreDefinitions(m_pScripts->m_VM, id, m_Output);
+                };
+                auto mode = eScriptMode::Gameplay;
+                if (CFileMgr::HasArgument(" -vcs-exploration"))
+                    mode = eScriptMode::Exploration;
+                else if (CFileMgr::HasArgument(" -vcs-strict") || CFileMgr::HasArgument(" -vcs-probe"))
+                    mode = eScriptMode::Strict;
+                m_pScripts = std::make_unique<CTheScripts>(m_Image, m_Output, mode);
+                m_pScripts->m_CanSuspendWorker = [this]()
+                {
+                    return m_pWorld && m_pWorld->m_bHandedOff && !m_pWorld->m_CutsceneMgr.m_bPlaying &&
+                           (!m_Resumed || m_bRestored);
+                };
+                m_pScripts->m_Observe = [this](auto& t, auto& d, auto status)
+                {
+                    m_View.Record(t, d, status, m_pScripts->m_Severity);
+                    if (m_bTestMission)
+                        AuditMission(t, d, status);
+                };
+                m_pWorld = std::make_unique<CWorld>(*m_pScripts);
+                m_WaterRender.Initialise();
+                constexpr const char* clouds[] = {"cloud1", "cloud2", "cloud3", "cloudhilit", "cloudmasked"};
+                for (unsigned i = 0; i < std::size(clouds); ++i)
+                    m_Clouds.m_apRasters[i] = m_WaterRender.ParticleRaster(clouds[i]);
+                m_pSunRaster = m_WaterRender.ParticleRaster("coronastar");
+                m_Output << "SUN coronastar=" << (m_pSunRaster ? "vcparticle" : "SA fallback") << '\n';
+                m_View.m_pWorld = m_pWorld.get();
+                m_pWorld->m_Radar.m_OnError = [this](const std::string& line)
+                {
+                    if (m_View.m_Ui)
+                        m_View.m_Ui->Line(csys::ERROR, line);
+                    else
+                        m_View.m_Error += line + "\n";
+                };
+                if (m_bTestMission && CFileMgr::HasArgument(" -vcs-campaign-resume"))
+                {
+                    Require(CGenericGameStorage::ms_PendingLoad.empty(), "unexpected second load request");
+                    CGenericGameStorage::ms_PendingLoad = save::Read(save::Path(
+                        fs::path(CFileMgr::Build) / "campaign-lab", 1));
+                    m_Output << "TEST campaign resume\n" << std::flush;
+                }
+                if (!CGenericGameStorage::ms_PendingLoad.empty())
+                {
+                    m_Resumed = save::Unpack(std::move(CGenericGameStorage::ms_PendingLoad), &m_pScripts->m_VM);
+                    CGenericGameStorage::ms_PendingLoad.clear();
+                    // A loaded game skips the intro's hide/show HUD pair. Start
+                    // visible so normal entrance markers and travel work too.
+                    m_pWorld->m_bHudHidden = false;
+                    m_pWorld->UpdateRadar();
+                    m_Output << "SAVE read globals=" << m_Image.Read<u32>(m_Image.m_nModelTable + 8)
+                             << " restart=MAIN\n"
+                             << std::flush;
+                }
+                if (strstr(GetCommandLineA(), " -vcs-tail") && strstr(GetCommandLineA(), " -vcs-probe"))
+                {
+                    m_Output << "PREVIEW mission tail, office seek 138s\n";
+                    m_pWorld->m_CutsceneMgr.m_nPreviewOffset = 138000;
+                }
+                m_pScripts->m_Dispatch = [this](CRunningScript& t, const tScriptCommand& d)
+                {
+                    if (m_Resumed && !m_bRestored && d.op == 0x107 && t.m_nMissionId < 0 &&
+                        d.args.at(1).AsInt() == 1)
+                        m_pWorld->m_bControlReady = true;
+                    return m_pWorld->ProcessScriptCommand(t, d);
+                };
+                m_nPrevious = ms;
+                // Drain the init segments that do not wait; never unlock input here.
+                for (int i = 0; i < 7 && !m_pWorld->m_Player.m_bSpawned; i++)
+                    m_pScripts->Process(0);
+            }
+            m_pWorld->m_CutsceneMgr.Synchronise(*reinterpret_cast<bool*>(sa::addr::MenuActive));
+            if (!*reinterpret_cast<bool*>(sa::addr::MenuActive))
+            {
+                unsigned dt = std::min(100u, ms - m_nPrevious);
+                if (m_bTestWorld && (m_bWorldStarted || m_pWorld->m_bHandedOff))
+                {
+                    WorldTest(ms);
+                }
+                else if (!m_SceneQueue.empty())
+                    SceneTest();
+                else if (m_nOfficeAt < 0)
+                {
+                    if ((m_bTestWorld || (host::probe::enabled && strstr(GetCommandLineA(), " -vcs-switch="))) &&
+                        m_pScripts->GetMissionRequests(7) && m_pScripts->m_VM.m_nClock >= 2700 &&
+                        !m_bRequestedSkip)
+                    {
+                        ProcessKey(VK_BACK);
+                        m_bRequestedSkip = true;
+                    }
+                    Input();
+                    m_pWorld->BeginPadFrame();
+                    m_pWorld->m_CutsceneMgr.SampleAudio();
+                    m_pWorld->CheckDeathArrest();
+                    m_pScripts->Process(dt);
+                    ProcessStorage();
+                    RestorePlayer(ms);
+                    m_pWorld->Process(dt);
+                    if (m_pWorld->m_bHandedOff)
+                        m_pWorld->m_EntryExitMgr.Travel();
+                    if ((CGenericGameStorage::Probe(" -vcs-save-resume") && m_bRestored) ||
+                        CGenericGameStorage::Probe(" -vcs-save-reload"))
+                        SaveProbe(ms);
+                }
+                else if (m_nSample >= 6 && !m_pWorld->m_CutsceneMgr.m_bPlaying)
+                {
+                    auto& sa = m_pWorld->m_ScriptEngine;
+                    sa.ExecuteCommand(sa::COMMAND_SET_PLAYER_CONTROL, m_pWorld->m_Player.m_nPlayer, 0);
+                    sa.ExecuteCommand(sa::COMMAND_SWITCH_WIDESCREEN, 1);
+                    sa.ExecuteCommand(sa::COMMAND_DISPLAY_HUD, 0);
+                    sa.ExecuteCommand(sa::COMMAND_DISPLAY_RADAR, 0);
+                    m_pWorld->m_CutsceneMgr.LoadCutsceneData("JERA1");
+                    m_pWorld->m_CutsceneMgr.StartCutscene(unsigned(m_nOfficeAt) * 1000u);
+                    sa.ExecuteCommand(sa::COMMAND_SET_FADING_COLOUR, 0, 0, 0);
+                    sa.ExecuteCommand(sa::COMMAND_DO_FADE, 250, 1);
+                }
+                // A scene can also start here, or the optional early hook may
+                // be unavailable on this host. Never advance twice in a tick.
+                UpdateCutscene();
+                m_pWorld->m_CutsceneMgr.UpdateOffscreenActors();
+                if (!m_bTestWorld && !m_bTestConsole && !m_bTestPager && !m_bTestMission && !m_bSmoke &&
+                    m_pScripts->GetMissionRequests(7) && !m_pWorld->m_bControlReady &&
+                    !m_pWorld->m_CutsceneMgr.m_bPlaying && strstr(GetCommandLineA(), " -vcs-probe") &&
+                    !strstr(GetCommandLineA(), " -vcs-trace-only"))
+                {
+                    for (const auto& [handle, route] : m_pWorld->m_Vehicles.m_Routes)
+                        if (route.moving && m_pWorld->IsVehicleValid(handle))
+                            host::probe::TraceWheels(handle, ms);
+                    unsigned second = m_pScripts->m_VM.m_nClock / 1000;
+                    if (second > m_nConvoyFrame && second <= 60)
+                    {
+                        m_nConvoyFrame = second;
+                        for (auto& [h, path] : m_pWorld->m_Vehicles.m_Routes)
+                            if (m_pWorld->IsVehicleValid(h))
+                            {
+                                auto p = m_pWorld->GetPosition(h, true);
+                                m_Output << "ROUTE second=" << second << " at=" << p.x << "," << p.y << "," << p.z
+                                         << " reference=" << path.here.x << "," << path.here.y << ","
+                                         << path.here.z << "\n"
+                                         << std::flush;
+                            }
+                        VcsSnapshot(620000 + second);
+                    }
+                }
+            }
+            m_bCutsceneUpdated = false;
+            m_pWorld->m_Radio.Update(m_pWorld->m_ScriptEngine, m_pWorld->m_Player.m_nActor, m_pWorld->m_bHandedOff,
+                                     *reinterpret_cast<bool*>(sa::addr::MenuActive));
+            if ((m_View.m_bConsole || m_View.m_bQuick) && m_pWorld->m_Player.m_bSpawned)
+                m_View.m_PlayerPos = m_pWorld->GetPosition(m_pWorld->m_Player.m_nActor);
+            if (m_nSample == 10 || m_nSample % 125 == 124 || (m_pWorld->m_bHandedOff && !m_nControlFrames))
+                m_View.Dump();
+            if (!m_bTestWorld && !m_bTestConsole && !m_bTestPager && !m_bTestMission && m_SceneQueue.empty())
+                VcsProbe(m_pWorld->m_CutsceneMgr.m_nIndex, m_pWorld->m_CutsceneMgr.m_bPlaying,
+                         m_pWorld->m_bHandedOff, ms);
+            if (strstr(GetCommandLineA(), " -vcs-weather-test") && strstr(GetCommandLineA(), " -vcs-probe"))
+                ClimateProbe(ms);
+            m_nPrevious = ms;
+            // Suppress only the host game's own help popups during the intro.
+            if (m_pWorld->m_CutsceneMgr.m_bPlaying)
+                m_pWorld->m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_HELP);
+            if (m_pWorld->m_bHandedOff)
+            {
+                if (m_nControlFrames++ < 180 && m_nControlFrames % 6 == 1)
+                    m_pWorld->Ground(m_pWorld->GetPosition(m_pWorld->m_Player.m_nActor), "handoff");
+                auto pad = reinterpret_cast<const short*>(sa::addr::PadState);
+                if (pad[0] != m_nPreviousX || pad[1] != m_nPreviousY)
+                {
+                    m_nPreviousX = pad[0];
+                    m_nPreviousY = pad[1];
+                    auto p = m_pWorld->GetPosition(m_pWorld->m_Player.m_nActor);
+                    m_Output << "MOVE x=" << m_nPreviousX << " y=" << m_nPreviousY << " lock=" << pad[0x10e / 2]
+                             << " player=" << p.x << "," << p.y << "," << p.z << "\n"
+                             << std::flush;
+                }
+            }
+            if (++m_nSample < 10 || m_nSample % 150 == 0)
+            {
+                m_Output << "TICK ms=" << ms << " threads=" << m_pScripts->m_VM.m_Active.size()
+                         << " step=" << m_pScripts->m_VM.m_nSteps
+                         << " padlock=" << *reinterpret_cast<const unsigned short*>(sa::addr::ControlsDisabled);
+                if (m_pWorld->m_Player.m_bSpawned)
+                {
+                    auto& s = m_pWorld->m_ScriptEngine;
+                    s.ExecuteCommand(sa::COMMAND_GET_CHAR_COORDINATES, m_pWorld->m_Player.m_nActor,
+                                     tScriptOutput{0}, tScriptOutput{1}, tScriptOutput{2});
+                    m_Output << " pos=" << s.GetFloatResult(0) << "," << s.GetFloatResult(1) << ","
+                             << s.GetFloatResult(2);
+                    s.ExecuteCommand(sa::COMMAND_STORE_WANTED_LEVEL, m_pWorld->m_Player.m_nPlayer,
+                                     tScriptOutput{0});
+                    m_Output << " wanted=" << s.GetResult();
+                }
+                m_Output << "\n" << std::flush;
+            }
+        }
+        catch (const std::exception& e)
+        {
+            m_Output << "HALT " << e.what() << '\n' << std::flush;
+            if (m_pScripts && !m_pScripts->m_Failure.empty())
+            {
+                auto& scripts = *m_pScripts;
+                auto commandName = [this](unsigned raw)
+                {
+                    auto it = m_View.m_Names.find(raw & 0x7fff);
+                    return it == m_View.m_Names.end() ? std::string{} : " " + it->second;
+                };
+                const auto& last = scripts.m_Recent[(scripts.m_nTrace - 1) % scripts.m_Recent.size()];
+                m_View.m_Assertion = std::string(CDebugMenu::tag[int(scripts.m_Status)]) + " " +
+                                     scripts.m_Failure + commandName(last.opcode) + "\n" + e.what();
+                std::ofstream report(fs::path(CFileMgr::Build) / "assertion.txt");
+                report << m_View.m_Assertion << "\nRecent instructions (mission, pc, opcode, status, severity, command)\n";
+                for (unsigned n = std::min<unsigned>(scripts.m_nTrace, scripts.m_Recent.size()); n; --n)
+                {
+                    auto& row = scripts.m_Recent[(scripts.m_nTrace - n) % scripts.m_Recent.size()];
+                    report << std::dec << row.mission << " 0x" << std::hex << row.pc << " 0x" << row.opcode
+                           << " " << CDebugMenu::tag[int(row.status)] << " " << CScriptOpcodePolicy::Name(row.severity)
+                           << commandName(row.opcode) << "\n";
+                }
+                m_Output << "ASSERT " << m_View.m_Assertion << "\n" << std::flush;
+                if (m_pWorld)
+                {
+                    m_pWorld->m_CutsceneMgr.Synchronise(true);
+                    if (auto radio = m_pWorld->m_Radio.m_Device)
+                        waveOutPause(radio);
+                }
+            }
+            else if (m_pWorld)
+                m_pWorld->m_Radio.Stop();
+            swimTest = false;
+            testForkAxis = 0;
+            m_bStopped = true;
+            m_View.m_Error = m_View.m_Assertion.empty() ? e.what() : m_View.m_Assertion;
+            m_View.m_bConsole = true;
+            m_View.Dump();
+        }
+    }
+} // namespace vcs

@@ -1,0 +1,353 @@
+#include "Platform/SA/Addresses.h"
+#include "Frontend/Frontend.h"
+#include "Frontend/DisplaySettings.h"
+#include "Platform/SA/Callbacks.h"
+#include "Frontend/SavePages.h"
+#include "Frontend/LoadingScreen.h"
+#include "Debug/Probe.h"
+namespace vcs::host::setup
+{
+    MenuCallback startProcess, pauseProcess, startDraw, pauseDraw;
+    using Option = void(__thiscall*)(void*, int, bool*, int);
+    using List = void(__thiscall*)(void*, bool);
+    Option originalOption;
+    List originalList;
+    bool confirming = false, fromPause = false;
+    int vcsRow = -1;
+    unsigned mapProbe = 0;
+    bool reloadProbe = false;
+    void AppendTitle()
+    {
+        if (screen != 7)
+            return;
+        auto* slot = menu + 0x161;
+        for (int i = 0; i < 10; i++, slot += 261)
+        {
+            if (slot[0] && slot[0] != vcsPack)
+                continue;
+            auto item = reinterpret_cast<unsigned char*>(sa::addr::MenuScreens + 226 * 7 + 10 + (i + 2) * 18);
+            if (item[9] != 9 || memcmp(item + 1, "FEN_MPX", 7))
+                return;
+            slot[0] = vcsPack;
+            memcpy(slot + 1, "Grand Theft Auto: Vice City Stories", 36);
+            item[0] = 11;
+            vcsRow = i + 2;
+            return;
+        }
+    }
+    void __fastcall Titles(void* self, void*, bool title)
+    {
+        AppendTitle();
+        originalList(self, title);
+        if (screen == 7 && probe::enabled && strstr(GetCommandLineA(), " -vcs-menu-test"))
+        {
+            static int frames = 0;
+            if (++frames == 6)
+            {
+                auto dev = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
+                IDirect3DSurface9* target = nullptr;
+                if (dev && SUCCEEDED(dev->GetRenderTarget(0, &target)))
+                {
+                    reinterpret_cast<void(__cdecl*)()>(sa::addr::DrawFonts)();
+                    probe::requested = 610000;
+                    probe::Capture(target, dev);
+                    target->Release();
+                    probe::requested = 0;
+                }
+            }
+        }
+    }
+    void Start()
+    {
+        confirming = false;
+        // SA retains the current IPLs on an in-game restart, but opens SCR.SCM again.
+        const bool reuseWorld = booted && selected && worldOpened && packId == vcsPack;
+        if (!reuseWorld && *reinterpret_cast<int*>(sa::addr::GameState) != 7 && !RequestVcsWorld())
+        {
+            LogLine("MENU SALF refused world switch, keeping current game");
+            CGenericGameStorage::ms_PendingLoad.clear();
+            GetLoadingScreen().m_NextMods.clear();
+            reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 7);
+            return;
+        }
+        if (booted)
+        {
+            VcsSessionEnd(reuseWorld);
+            booted = false;
+        }
+        scrOpened = false;
+        worldOpened = reuseWorld;
+        activeMods = std::move(GetLoadingScreen().m_NextMods);
+        selected = true;
+        packId = vcsPack;
+        if (!CGenericGameStorage::ms_PendingLoad.empty())
+        {
+            screen = 7;
+            row = 1;
+        }
+        LogLine("FRONTEND select MPACK%u Vice City Stories", packId);
+        reinterpret_cast<MenuCallback>(sa::addr::DoSettingsBeforeStartingAGame)(menu);
+    }
+    void __fastcall OnOption(void* self, void*, int lr, bool* cancel, int accept)
+    {
+        if (screen == 7 && row == vcsRow && row >= 2 && menu[0x161 + 261 * (row - 2)] == vcsPack)
+        {
+            LogLine("MENU select VCS screen=%u row=%d accept=%d", screen, row, accept);
+            if (!lr)
+            {
+                fromPause = *reinterpret_cast<int*>(sa::addr::GameState) != 7;
+                GetLoadingScreen().Begin();
+            }
+            return;
+        }
+        if (confirming && screen == 6 && row == 2)
+        {
+            Start();
+            return;
+        }
+        confirming = false;
+        originalOption(self, lr, cancel, accept);
+    }
+    bool Down(int key)
+    {
+        DWORD pid = 0;
+        return GetWindowThreadProcessId(GetForegroundWindow(), &pid) && pid == GetCurrentProcessId() &&
+               (GetAsyncKeyState(key) & 0x8000);
+    }
+
+    void OnProcess(MenuCallback original, void* self)
+    {
+        auto& j = GetLoadingScreen();
+        auto phase = j.m_Phase.load();
+        if (phase == Idle)
+        {
+            AppendTitle();
+            if (Slots().Process())
+                return;
+            original(self);
+            if (reloadProbe && menu[0x5c] && original == pauseProcess)
+            {
+                reloadProbe = false;
+                reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 9);
+                LogLine("TEST pause load screen=%u", screen);
+            }
+            if (mapProbe == 1 && menu[0x5c] && original == pauseProcess)
+            {
+                reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 5);
+                mapProbe = 2;
+            }
+            if (screen != 6)
+                confirming = false;
+            AppendTitle();
+            if (probe::enabled && menu[0x5c])
+                probe::TestTitleSwitch(*reinterpret_cast<int*>(sa::addr::GameState) != 7);
+            return;
+        }
+        bool esc = Down(VK_ESCAPE), enter = Down(VK_RETURN);
+        if (!enter && !esc)
+            j.m_bHeld = false;
+        if (phase == Working)
+        {
+            if (!j.m_bHeld && esc)
+                j.m_Cancel = true;
+            return;
+        }
+        if (j.m_aThread.joinable())
+            j.m_aThread.join();
+        if (phase == Error && (j.m_bHeld || (!esc && !enter)))
+            return;
+        j.Release();
+        j.m_Phase = Idle;
+        if (phase == Error && j.m_bNeedsConsent && enter)
+        {
+            j.Begin(true);
+            return;
+        }
+        if (phase == Complete)
+        {
+            if (fromPause)
+            {
+                confirming = true;
+                reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 6);
+                LogLine("MENU confirm VCS screen=%u", screen);
+            }
+            else
+                Start();
+            return;
+        }
+        CGenericGameStorage::ms_PendingLoad.clear();
+        LogLine("INSTALL return to menu");
+    }
+    void __fastcall FrontendProcess(void* self)
+    {
+        OnProcess(startProcess, self);
+    }
+    void __fastcall IngameProcess(void* self)
+    {
+        if (!VcsPauseDisabled() || *reinterpret_cast<bool*>(sa::addr::MenuActive))
+            OnProcess(pauseProcess, self);
+        // DoSettingsBeforeStartingAGame sets m_bStartGameLoading only on commit.
+        // Browsing a native save page or cancelling a title must keep VCS alive.
+        if (booted && menu[0x5d] && packId != vcsPack)
+            LeaveVcsWorld();
+    }
+    void SnapMenu(unsigned id)
+    {
+        auto dev = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
+        IDirect3DSurface9* target = nullptr;
+        if (dev && SUCCEEDED(dev->GetRenderTarget(0, &target)))
+        {
+            reinterpret_cast<void(__cdecl*)()>(sa::addr::DrawFonts)();
+            probe::requested = id;
+            probe::Capture(target, dev);
+            target->Release();
+            probe::requested = 0;
+        }
+    }
+    void Draw(MenuCallback original, void* self)
+    {
+        auto& j = GetLoadingScreen();
+        auto phase = j.m_Phase.load();
+        if (phase == Idle)
+        {
+            auto& page = Slots();
+            if (page.m_nPage)
+                page.Native(original, self);
+            else
+                original(self);
+            if (probe::enabled && (screen == 27 || screen == 33) && probe::requested >= 660000 &&
+                probe::requested <= 660003)
+                SnapMenu(probe::requested);
+            if (mapProbe >= 2 && original == pauseDraw && probe::enabled)
+            {
+                if (++mapProbe == 32)
+                {
+                    SnapMenu(419994);
+                    LogLine("TEST pause map screen=%u", unsigned(screen));
+                    menu[0x32] = 1;
+                    mapProbe = 0;
+                }
+            }
+            if (page.m_nPage && probe::enabled)
+            {
+                if (page.m_nFrames == 5)
+                    SnapMenu(650000 + page.m_nPage);
+                if (page.m_nFrames == 30)
+                    SnapMenu(650100 + page.m_nPage);
+                if (page.m_nFrames == 50)
+                    SnapMenu(650200 + page.m_nPage);
+            }
+            return;
+        }
+        float w = float(*reinterpret_cast<int*>(sa::addr::ScreenWidth)),
+              h = float(*reinterpret_cast<int*>(sa::addr::ScreenHeight));
+        auto dev = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
+        if (!dev)
+            return;
+        dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xff000000, 1, 0);
+        j.Backdrop(dev, w, h);
+        D3DRECT band{0, LONG(h * (phase == Error ? .77f : .885f)), LONG(w), LONG(h)};
+        dev->Clear(1, &band, D3DCLEAR_TARGET, 0xff000000, 1, 0);
+        std::string label;
+        int progress;
+        {
+            std::lock_guard guard(j.m_Lock);
+            label = j.m_Label;
+            progress = j.m_nPercent;
+        }
+        auto flag = [](uintptr_t fn, int n) { reinterpret_cast<void(__cdecl*)(int)>(fn)(n); };
+        flag(sa::addr::SetFontStyle, 2);
+        flag(sa::addr::SetJustify, 0);
+        reinterpret_cast<void(__cdecl*)(int, int)>(sa::addr::SetBackground)(0, 0);
+        flag(sa::addr::SetProportional, 1);
+        flag(sa::addr::SetOrientation, 0);
+        flag(sa::addr::SetRightJustifyWrap, 0);
+        flag(sa::addr::SetEdge, 1);
+        flag(sa::addr::SetDropColor, 0xff000000);
+        flag(sa::addr::SetFontColor, 0xffffffff);
+        auto line = [&](float y, float size, const char* text)
+        {
+            reinterpret_cast<void(__cdecl*)(float, float)>(sa::addr::SetFontScale)(w / 640 * size,
+                                                                                   h / 448 * size * 1.65f);
+            reinterpret_cast<void(__cdecl*)(float, float, const char*)>(sa::addr::PrintString)(w / 2, h * y, text);
+        };
+        if (phase != Error)
+        {
+            auto status = label + "    " + std::to_string(progress) + "%    ESC - Cancel";
+            line(.897f, .33f, status.c_str());
+            reinterpret_cast<void(__cdecl*)(float, float, int, int, float, int, int, int, unsigned, unsigned)>(
+                sa::addr::DrawBarChart)(w * .23f, h * .957f, int(w * .54f), int(h * .016f), float(progress), 0, 0,
+                                        1, 0xffdedede, 0);
+        }
+        else
+        {
+            line(.796f, .35f, label.c_str());
+            line(.90f, .36f, j.m_bNeedsConsent ? "Enter - Back up and repair    ESC - Back" : "ESC - Back");
+        }
+        reinterpret_cast<void(__cdecl*)()>(sa::addr::DrawFonts)();
+        if (probe::enabled && strstr(GetCommandLineA(), " -vcs-menu-test") && j.m_pTexture && progress >= 1)
+        {
+            static bool recorded = false;
+            if (!recorded)
+            {
+                IDirect3DSurface9* target = nullptr;
+                if (SUCCEEDED(dev->GetRenderTarget(0, &target)))
+                {
+                    probe::requested = 610001;
+                    probe::Capture(target, dev);
+                    target->Release();
+                    probe::requested = 0;
+                    recorded = true;
+                }
+            }
+        }
+    }
+    void __fastcall FrontendDraw(void* self)
+    {
+        Draw(startDraw, self);
+    }
+    void __fastcall IngameDraw(void* self)
+    {
+        Draw(pauseDraw, self);
+    }
+    void Hook()
+    {
+        BindNativeSlots();
+        CDisplaySettings::Install();
+        for (auto site : {sa::addr::FrontEndProcessCall, sa::addr::InGameProcessCall, sa::addr::FrontEndDrawCall,
+                          sa::addr::InGameDrawCall, sa::addr::ProcessOptionCall, sa::addr::ProcessMenuBranch,
+                          sa::addr::FrontEndStartCall})
+        {
+            LogLine("MENU site=%x op=%x target=%x", site, *reinterpret_cast<BYTE*>(site),
+                    site + 5 + *reinterpret_cast<unsigned*>(site + 1));
+        }
+        originalOption =
+            reinterpret_cast<Option>(OriginalCall(sa::addr::ProcessOptionCall, sa::addr::ProcessMenuOptions));
+        originalList = reinterpret_cast<List>(OriginalCall(sa::addr::DrawMenusCall, sa::addr::DrawStandardMenus));
+        Branch(sa::addr::ProcessOptionCall, uintptr_t(&OnOption), 0xe8);
+        Branch(sa::addr::DrawMenusCall, uintptr_t(&Titles), 0xe8);
+        startProcess =
+            reinterpret_cast<MenuCallback>(OriginalCall(sa::addr::FrontEndProcessCall, sa::addr::ProcessMenu));
+        pauseProcess =
+            reinterpret_cast<MenuCallback>(OriginalCall(sa::addr::InGameProcessCall, sa::addr::ProcessMenu));
+        startDraw =
+            reinterpret_cast<MenuCallback>(OriginalCall(sa::addr::FrontEndDrawCall, sa::addr::DrawFrontEnd));
+        pauseDraw = reinterpret_cast<MenuCallback>(OriginalCall(sa::addr::InGameDrawCall, sa::addr::DrawFrontEnd));
+        Branch(sa::addr::FrontEndProcessCall, uintptr_t(&FrontendProcess), 0xe8);
+        Branch(sa::addr::InGameProcessCall, uintptr_t(&IngameProcess), 0xe8);
+        Branch(sa::addr::FrontEndDrawCall, uintptr_t(&FrontendDraw), 0xe8);
+        Branch(sa::addr::InGameDrawCall, uintptr_t(&IngameDraw), 0xe8);
+    }
+    void Inspect()
+    {
+        LogLine("MENU screen=%u row=%d pack=%d", screen, row, packId);
+        for (unsigned i = 0; i < 6; i++)
+        {
+            auto item = reinterpret_cast<BYTE*>(sa::addr::MenuScreens + 226 * screen + 10 + i * 18);
+            auto pack = menu + 0x161 + 261 * i;
+            LogLine("MENU %u action=%u key=%.8s type=%u target=%u pack=%u %.36s", i, item[0], item + 1, item[9],
+                    item[10], pack[0], pack + 1);
+        }
+    }
+
+} // namespace vcs::host::setup

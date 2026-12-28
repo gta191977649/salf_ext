@@ -1,0 +1,40 @@
+#pragma once
+#include "Core/General.h"
+#include "Installer/UsDisc.h"
+#include <string_view>
+#include <span>
+#include <windows.h>
+#include <bcrypt.h>
+namespace vcs::install
+{
+    using Size = uint64_t;
+    using View = std::span<const u8>;
+    u32 Word(View src, size_t at);
+    std::string NameAt(View src, size_t at, size_t n);
+    struct tDiscExtent
+    {
+        Size at;
+        u32 size;
+    };
+    class CISOReader
+    {
+        std::ifstream m_File;
+        Size m_Length;
+        tDiscExtent m_Root{};
+        static tDiscExtent ReadExtent(View dir, size_t pos);
+
+    public:
+        explicit CISOReader(const fs::path& path);
+        void Fetch(Size offset, u8* data, u32 bytes);
+        Bytes Read(tDiscExtent ext);
+        tDiscExtent Find(const std::string& path);
+    };
+    Bytes RawDigest(View data);
+    Bytes MissionDigests(View src);
+    using Text = std::map<std::string, std::string>;
+    Text GxtTable(View src, const std::string& table);
+    std::string StationNames(const Text& main);
+    std::string ScriptText(Text main, const Text& extra);
+    Bytes AsBytes(const std::string& s);
+
+} // namespace vcs::install

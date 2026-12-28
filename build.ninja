@@ -1,0 +1,576 @@
+# Windows x86, LLVM-MinGW. Keep build products and Ninja's database in build/.
+ninja_required_version = 1.10
+builddir = build
+bin = D:/Game/vcs_recomp/build/build-tools/llvm-mingw-20261020-ucrt-x86_64/bin
+cc = $bin/i686-w64-mingw32-clang.exe
+cxx = $bin/i686-w64-mingw32-clang++.exe
+gui = D:/dev/roadwars_godot/platform/godot/third_party/imgui
+flags = -std=c++20 -O1 -DNOMINMAX -Isrc -Ivendor/modloader/include -Ivendor/imgui-console/include -Ivendor/imgui-console/include/imgui_console -I$gui -DIMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS -DIMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS -Wno-nontrivial-memcall
+pool compiler
+  depth = 5
+rule cxx
+  command = "$cxx" $flags -MD -MF $out.d -c $in -o $out
+  depfile = $out.d
+  deps = gcc
+  pool = compiler
+  description = CXX $in
+rule cc
+  command = "$cc" -O2 -MD -MF $out.d -c $in -o $out
+  depfile = $out.d
+  deps = gcc
+  description = CC $in
+rule link
+  command = "$cxx" -static @$out.rsp -o $out
+  rspfile = $out.rsp
+  rspfile_content = $in $libs
+  description = LINK $out
+rule check_header
+  command = cmd /c $cxx $flags -x c++ -Wno-pragma-once-outside-header -MD -MF $out.d -fsyntax-only $in && type nul > $out
+  depfile = $out.d
+  deps = gcc
+  pool = compiler
+  description = HEADER $in
+rule verify
+  command = python -B tools/Build/tasks.py $action
+  pool = console
+
+build build/obj/vendor/puff.o: cc vendor/puff/puff.c
+build build/obj/imgui/imgui.o: cxx $gui/imgui.cpp
+build build/obj/imgui/imgui_draw.o: cxx $gui/imgui_draw.cpp
+build build/obj/imgui/imgui_widgets.o: cxx $gui/imgui_widgets.cpp
+build build/obj/imgui/imgui_tables.o: cxx $gui/imgui_tables.cpp
+build build/obj/imgui/backends/imgui_impl_dx9.o: cxx $gui/backends/imgui_impl_dx9.cpp
+build build/obj/vendor/imgui-console/src/imgui_console.o: cxx vendor/imgui-console/src/imgui_console.cpp
+build build/obj/src/Animation/FacialAnimation.o: cxx src/Animation/FacialAnimation.cpp
+build build/obj/src/Audio/Adpcm.o: cxx src/Audio/Adpcm.cpp
+build build/obj/src/Audio/Audio.o: cxx src/Audio/Audio.cpp
+build build/obj/src/Core/FileMgr.o: cxx src/Core/FileMgr.cpp
+build build/obj/src/Core/Game.o: cxx src/Core/Game.cpp
+build build/obj/src/Core/General.o: cxx src/Core/General.cpp
+build build/obj/src/Core/Vector.o: cxx src/Core/Vector.cpp
+build build/obj/src/Cutscenes/CutsceneAssets.o: cxx src/Cutscenes/CutsceneAssets.cpp
+build build/obj/src/Cutscenes/CutsceneClock.o: cxx src/Cutscenes/CutsceneClock.cpp
+build build/obj/src/Cutscenes/CutsceneData.o: cxx src/Cutscenes/CutsceneData.cpp
+build build/obj/src/Cutscenes/CutsceneManager.o: cxx src/Cutscenes/CutsceneManager.cpp
+build build/obj/src/Debug/DebugFeed.o: cxx src/Debug/DebugFeed.cpp
+build build/obj/src/Debug/DebugLog.o: cxx src/Debug/DebugLog.cpp
+build build/obj/src/Debug/FrameCounter.o: cxx src/Debug/FrameCounter.cpp
+build build/obj/src/Debug/Console.o: cxx src/Debug/Console.cpp
+build build/obj/src/Debug/DebugMenu.o: cxx src/Debug/DebugMenu.cpp
+build build/obj/src/Entities/Object.o: cxx src/Entities/Object.cpp
+build build/obj/src/Entities/Ped.o: cxx src/Entities/Ped.cpp
+build build/obj/src/Entities/Vehicle.o: cxx src/Entities/Vehicle.cpp
+build build/obj/src/Entities/Weapon.o: cxx src/Entities/Weapon.cpp
+build build/obj/src/Frontend/Frontend.o: cxx src/Frontend/Frontend.cpp
+build build/obj/src/Frontend/LoadingScreen.o: cxx src/Frontend/LoadingScreen.cpp
+build build/obj/src/Frontend/DisplaySettings.o: cxx src/Frontend/DisplaySettings.cpp
+build build/obj/src/Platform/SALF/Settings.o: cxx src/Platform/SALF/Settings.cpp
+build build/obj/src/Frontend/SavePageInput.o: cxx src/Frontend/SavePageInput.cpp
+build build/obj/src/Frontend/SavePages.o: cxx src/Frontend/SavePages.cpp
+build build/obj/src/Installer/CutsceneConverter.o: cxx src/Installer/CutsceneConverter.cpp
+build build/obj/src/Installer/Installer.o: cxx src/Installer/Installer.cpp
+build build/obj/src/Installer/IsoReader.o: cxx src/Installer/IsoReader.cpp
+build build/obj/src/Installer/Overrides.o: cxx src/Installer/Overrides.cpp
+build build/obj/src/Installer/SpeechBank.o: cxx src/Installer/SpeechBank.cpp
+build build/obj/src/Installer/TextureConverter.o: cxx src/Installer/TextureConverter.cpp
+build build/obj/src/Installer/BuildingConverter.o: cxx src/Installer/BuildingConverter.cpp
+build build/obj/src/Installer/TimeCycleConverter.o: cxx src/Installer/TimeCycleConverter.cpp
+build build/obj/src/Installer/VehicleConverter.o: cxx src/Installer/VehicleConverter.cpp
+build build/obj/src/Main.o: cxx src/Main.cpp
+build build/obj/src/ModLoader/ModLoader.o: cxx src/ModLoader/ModLoader.cpp
+build build/obj/src/Platform/SA/Callbacks.o: cxx src/Platform/SA/Callbacks.cpp
+build build/obj/src/Platform/SA/CdStream.o: cxx src/Platform/SA/CdStream.cpp
+build build/obj/src/Platform/SA/TxdStore.o: cxx src/Platform/SA/TxdStore.cpp
+build build/obj/src/Platform/SA/Host.o: cxx src/Platform/SA/Host.cpp
+build build/obj/src/Platform/SALF/DLCManager.o: cxx src/Platform/SALF/DLCManager.cpp
+build build/obj/src/Renderer/Radar.o: cxx src/Renderer/Radar.cpp
+build build/obj/src/Renderer/UserDisplay.o: cxx src/Renderer/UserDisplay.cpp
+build build/obj/src/Renderer/Hud.o: cxx src/Renderer/Hud.cpp
+build build/obj/src/Renderer/Camera.o: cxx src/Renderer/Camera.cpp
+build build/obj/tools/Build/CompileShaders.o: cxx tools/Build/CompileShaders.cpp
+build build/compile_shaders.exe: link build/obj/tools/Build/CompileShaders.o
+  libs = -ld3dcompiler_47
+rule hlsl
+  command = build/compile_shaders.exe $in $out $entries
+  description = HLSL $in
+build build/generated/Shader/PostEffectsShaders.h: hlsl src/Shader/PostEffects.hlsl | build/compile_shaders.exe
+  entries = ps_3_0 Threshold ps_3_0 FilterLight ps_3_0 AddLight ps_3_0 CopyColour ps_3_0 ApplyColour ps_3_0 Copy ps_3_0 GradeDisplay
+build build/generated/Shader/VehicleShaders.h: hlsl src/Shader/Vehicle.hlsl | src/Shader/PipelineCommon.hlsli build/compile_shaders.exe
+  entries = vs_3_0 VehicleVS ps_3_0 VehiclePS
+build build/generated/Shader/BuildingShaders.h: hlsl src/Shader/Building.hlsl | src/Shader/PipelineCommon.hlsli build/compile_shaders.exe
+  entries = vs_3_0 BuildingVS ps_3_0 BuildingPS
+build shaders: phony build/generated/Shader/BuildingShaders.h build/generated/Shader/PostEffectsShaders.h build/generated/Shader/VehicleShaders.h
+build build/obj/src/Renderer/WaterLevel.o: cxx src/Renderer/WaterLevel.cpp
+build build/obj/src/Platform/SA/EntityLights.o: cxx src/Platform/SA/EntityLights.cpp
+build build/obj/src/Renderer/EntityLights.o: cxx src/Renderer/EntityLights.cpp
+build build/obj/src/Platform/SA/WaterRender.o: cxx src/Platform/SA/WaterRender.cpp
+build build/obj/src/Renderer/PedLighting.o: cxx src/Renderer/PedLighting.cpp
+build build/obj/src/Platform/SA/PedDamage.o: cxx src/Platform/SA/PedDamage.cpp
+build build/obj/src/Platform/SA/PedRender.o: cxx src/Platform/SA/PedRender.cpp
+build build/obj/src/Renderer/PipelineCommon.o: cxx src/Renderer/PipelineCommon.cpp
+build build/obj/src/Renderer/CustomBuildingRenderer.o: cxx src/Renderer/CustomBuildingRenderer.cpp | build/generated/Shader/BuildingShaders.h
+  flags = $flags -Ibuild/generated
+build build/obj/src/Platform/SA/MeshRender.o: cxx src/Platform/SA/MeshRender.cpp
+build build/obj/src/Platform/SA/BuildingRender.o: cxx src/Platform/SA/BuildingRender.cpp
+build build/obj/src/Renderer/CarFXRenderer.o: cxx src/Renderer/CarFXRenderer.cpp | build/generated/Shader/VehicleShaders.h
+  flags = $flags -Ibuild/generated
+build build/obj/src/Platform/SA/VehicleRender.o: cxx src/Platform/SA/VehicleRender.cpp
+build build/obj/src/Renderer/Clouds.o: cxx src/Renderer/Clouds.cpp
+build build/obj/src/Renderer/Coronas.o: cxx src/Renderer/Coronas.cpp
+build build/obj/src/Renderer/PostEffects.o: cxx src/Renderer/PostEffects.cpp | build/generated/Shader/PostEffectsShaders.h
+  flags = $flags -Ibuild/generated
+build build/obj/src/Renderer/TimeCycle.o: cxx src/Renderer/TimeCycle.cpp
+build build/obj/src/Renderer/Weather.o: cxx src/Renderer/Weather.cpp
+build build/obj/src/SaveGame/GameStorage.o: cxx src/SaveGame/GameStorage.cpp
+build build/obj/src/SaveGame/GenericGameStorage.o: cxx src/SaveGame/GenericGameStorage.cpp
+build build/obj/src/SaveGame/PcSave.o: cxx src/SaveGame/PcSave.cpp
+build build/obj/src/Scripts/CommandsAudio.o: cxx src/Scripts/CommandsAudio.cpp
+build build/obj/src/Scripts/CommandsCamera.o: cxx src/Scripts/CommandsCamera.cpp
+build build/obj/src/Scripts/CommandsLocate.o: cxx src/Scripts/CommandsLocate.cpp
+build build/obj/src/Scripts/CommandsMission.o: cxx src/Scripts/CommandsMission.cpp
+build build/obj/src/Scripts/CommandsObject.o: cxx src/Scripts/CommandsObject.cpp
+build build/obj/src/Scripts/CommandsPed.o: cxx src/Scripts/CommandsPed.cpp
+build build/obj/src/Scripts/CommandsPlayer.o: cxx src/Scripts/CommandsPlayer.cpp
+build build/obj/src/Scripts/CommandsVehicle.o: cxx src/Scripts/CommandsVehicle.cpp
+build build/obj/src/Scripts/CommandsWorld.o: cxx src/Scripts/CommandsWorld.cpp
+build build/obj/src/Scripts/Script.o: cxx src/Scripts/Script.cpp
+build build/obj/src/Scripts/ScriptOpcodePolicy.o: cxx src/Scripts/ScriptOpcodePolicy.cpp | build/generated/ScriptOpcodeRules.h
+  flags = $flags -Ibuild/generated
+build build/obj/src/Scripts/ScriptCommands.o: cxx src/Scripts/ScriptCommands.cpp
+build build/obj/src/Scripts/ScriptImage.o: cxx src/Scripts/ScriptImage.cpp
+build build/obj/src/Scripts/ScriptMarkers.o: cxx src/Scripts/ScriptMarkers.cpp
+build build/obj/src/Streaming/ModelInfo.o: cxx src/Streaming/ModelInfo.cpp
+build build/obj/src/Streaming/Streaming.o: cxx src/Streaming/Streaming.cpp
+build build/obj/src/World/EntryExitMgr.o: cxx src/World/EntryExitMgr.cpp
+build build/obj/src/World/Garages.o: cxx src/World/Garages.cpp
+build build/obj/src/World/Rubbish.o: cxx src/World/Rubbish.cpp
+build build/obj/src/World/Building.o: cxx src/World/Building.cpp
+build build/obj/src/World/PathFind.o: cxx src/World/PathFind.cpp
+build build/obj/src/World/TheZones.o: cxx src/World/TheZones.cpp
+build build/obj/src/World/World.o: cxx src/World/World.cpp
+build build/obj/tests/InGame/ConsoleTest.o: cxx tests/InGame/ConsoleTest.cpp
+build build/obj/tests/InGame/MissionTest.o: cxx tests/InGame/MissionTest.cpp
+build build/obj/tests/InGame/PedTest.o: cxx tests/InGame/PedTest.cpp
+build build/obj/tests/InGame/SceneTest.o: cxx tests/InGame/SceneTest.cpp
+build build/obj/tests/InGame/Probe.o: cxx tests/InGame/Probe.cpp
+build build/obj/tests/InGame/SaveTest.o: cxx tests/InGame/SaveTest.cpp
+build build/obj/tests/InGame/SmokeTest.o: cxx tests/InGame/SmokeTest.cpp
+build build/obj/tests/InGame/WeatherTest.o: cxx tests/InGame/WeatherTest.cpp
+build build/obj/tests/InGame/WorldTest.o: cxx tests/InGame/WorldTest.cpp
+build build/obj/tests/InGame/ModelInfoTest.o: cxx tests/InGame/ModelInfoTest.cpp
+build build/obj/tests/Integration/InstallerTest.o: cxx tests/Integration/InstallerTest.cpp
+build build/obj/tests/Integration/PostEffectsTest.o: cxx tests/Integration/PostEffectsTest.cpp
+build build/obj/tests/Integration/MeshRenderTest.o: cxx tests/Integration/MeshRenderTest.cpp
+build build/post_effects_test.exe: link build/obj/tests/Integration/PostEffectsTest.o $
+    build/obj/tests/Integration/MeshRenderTest.o build/obj/src/Renderer/PipelineCommon.o $
+    build/obj/src/Renderer/CarFXRenderer.o build/obj/src/Renderer/CustomBuildingRenderer.o $
+    build/obj/src/Renderer/PostEffects.o build/obj/src/Renderer/Clouds.o build/obj/src/Renderer/Coronas.o $
+    build/obj/src/Renderer/TimeCycle.o build/obj/src/Core/General.o
+  libs = -ld3d9 -lbcrypt
+rule test_post_effects
+  command = build/post_effects_test.exe
+  description = Check VCS meshes and post effects on D3D9
+build test-post-effects: test_post_effects build/post_effects_test.exe
+build build/obj/tests/Unit/CallTest.o: cxx tests/Unit/CallTest.cpp
+build build/obj/tests/Unit/SaveTest.o: cxx tests/Unit/SaveTest.cpp
+build build/obj/tests/Unit/ConsoleTest.o: cxx tests/Unit/ConsoleTest.cpp
+build build/console_test.exe: link build/obj/tests/Unit/ConsoleTest.o $
+    build/obj/src/Debug/Console.o $
+    build/obj/src/Debug/FrameCounter.o $
+    build/obj/imgui/imgui.o $
+    build/obj/imgui/imgui_draw.o $
+    build/obj/imgui/imgui_widgets.o $
+    build/obj/imgui/imgui_tables.o $
+    build/obj/vendor/imgui-console/src/imgui_console.o
+build build/obj/tests/Unit/RenderTest.o: cxx tests/Unit/RenderTest.cpp
+build build/obj/tests/Unit/PedLightingTest.o: cxx tests/Unit/PedLightingTest.cpp
+build build/render_test.exe: link build/obj/tests/Unit/RenderTest.o build/obj/tests/Unit/PedLightingTest.o $
+    build/obj/src/Renderer/WaterLevel.o build/obj/src/Renderer/PedLighting.o
+build build/obj/tools/Build/Scm.o: cxx tools/Build/Scm.cpp
+
+build build/SALF.VCS.asi: link build/obj/src/Animation/FacialAnimation.o $
+    build/obj/src/Core/Vector.o $
+    build/obj/src/Audio/Adpcm.o $
+    build/obj/src/Audio/Audio.o $
+    build/obj/src/Core/FileMgr.o $
+    build/obj/src/Core/Game.o $
+    build/obj/src/Core/General.o $
+    build/obj/src/Cutscenes/CutsceneAssets.o $
+    build/obj/src/Cutscenes/CutsceneClock.o $
+    build/obj/src/Cutscenes/CutsceneData.o $
+    build/obj/src/Cutscenes/CutsceneManager.o $
+    build/obj/src/Debug/DebugFeed.o $
+    build/obj/src/Debug/DebugLog.o $
+    build/obj/src/Debug/FrameCounter.o $
+    build/obj/src/Debug/Console.o $
+    build/obj/src/Debug/DebugMenu.o $
+    build/obj/src/Entities/Object.o $
+    build/obj/src/Entities/Ped.o $
+    build/obj/src/Entities/Vehicle.o $
+    build/obj/src/Entities/Weapon.o $
+    build/obj/src/Frontend/Frontend.o $
+    build/obj/src/Frontend/LoadingScreen.o $
+    build/obj/src/Frontend/DisplaySettings.o $
+    build/obj/src/Platform/SALF/Settings.o $
+    build/obj/src/Frontend/SavePageInput.o $
+    build/obj/src/Frontend/SavePages.o $
+    build/obj/src/Installer/CutsceneConverter.o $
+    build/obj/src/Installer/Installer.o $
+    build/obj/src/Installer/IsoReader.o $
+    build/obj/src/Installer/Overrides.o $
+    build/obj/src/Installer/SpeechBank.o $
+    build/obj/src/Installer/TextureConverter.o $
+    build/obj/src/Installer/BuildingConverter.o $
+    build/obj/src/Installer/TimeCycleConverter.o $
+    build/obj/src/Installer/VehicleConverter.o $
+    build/obj/src/Main.o $
+    build/obj/src/Platform/SA/Callbacks.o $
+    build/obj/src/Platform/SA/CdStream.o $
+    build/obj/src/Platform/SA/TxdStore.o $
+    build/obj/src/Platform/SA/Host.o $
+    build/obj/src/Platform/SALF/DLCManager.o $
+    build/obj/src/Renderer/Radar.o $
+    build/obj/src/Renderer/UserDisplay.o $
+    build/obj/src/Renderer/Hud.o $
+    build/obj/src/Renderer/Camera.o $
+    build/obj/src/Renderer/PostEffects.o $
+    build/obj/src/Renderer/WaterLevel.o $
+    build/obj/src/Platform/SA/EntityLights.o $
+    build/obj/src/Renderer/EntityLights.o $
+    build/obj/src/Platform/SA/WaterRender.o $
+    build/obj/src/Renderer/PedLighting.o $
+    build/obj/src/Platform/SA/PedDamage.o $
+    build/obj/src/Platform/SA/PedRender.o $
+    build/obj/src/Renderer/PipelineCommon.o $
+    build/obj/src/Renderer/CustomBuildingRenderer.o $
+    build/obj/src/Platform/SA/MeshRender.o $
+    build/obj/src/Platform/SA/BuildingRender.o $
+    build/obj/src/Renderer/CarFXRenderer.o $
+    build/obj/src/Platform/SA/VehicleRender.o $
+    build/obj/src/Renderer/Clouds.o $
+    build/obj/src/Renderer/Coronas.o $
+    build/obj/src/Renderer/TimeCycle.o $
+    build/obj/src/Renderer/Weather.o $
+    build/obj/src/SaveGame/GameStorage.o $
+    build/obj/src/SaveGame/GenericGameStorage.o $
+    build/obj/src/SaveGame/PcSave.o $
+    build/obj/src/Scripts/CommandsAudio.o $
+    build/obj/src/Scripts/CommandsCamera.o $
+    build/obj/src/Scripts/CommandsLocate.o $
+    build/obj/src/Scripts/CommandsMission.o $
+    build/obj/src/Scripts/CommandsObject.o $
+    build/obj/src/Scripts/CommandsPed.o $
+    build/obj/src/Scripts/CommandsPlayer.o $
+    build/obj/src/Scripts/CommandsVehicle.o $
+    build/obj/src/Scripts/CommandsWorld.o $
+    build/obj/src/Scripts/Script.o $
+    build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Scripts/ScriptCommands.o $
+    build/obj/src/Scripts/ScriptImage.o $
+    build/obj/src/Scripts/ScriptMarkers.o $
+    build/obj/src/Streaming/ModelInfo.o $
+    build/obj/src/Streaming/Streaming.o $
+    build/obj/src/World/EntryExitMgr.o $
+    build/obj/src/World/Garages.o $
+    build/obj/src/World/Rubbish.o $
+    build/obj/src/World/Building.o $
+    build/obj/src/World/PathFind.o $
+    build/obj/src/World/TheZones.o $
+    build/obj/src/World/World.o $
+    build/obj/tests/InGame/ConsoleTest.o $
+    build/obj/tests/InGame/MissionTest.o $
+    build/obj/tests/InGame/PedTest.o $
+    build/obj/tests/InGame/SceneTest.o $
+    build/obj/tests/InGame/Probe.o $
+    build/obj/tests/InGame/SaveTest.o $
+    build/obj/tests/InGame/SmokeTest.o $
+    build/obj/tests/InGame/WeatherTest.o $
+    build/obj/tests/InGame/WorldTest.o $
+    build/obj/tests/InGame/ModelInfoTest.o $
+    build/obj/imgui/imgui.o $
+    build/obj/imgui/imgui_draw.o $
+    build/obj/imgui/imgui_widgets.o $
+    build/obj/imgui/imgui_tables.o $
+    build/obj/imgui/backends/imgui_impl_dx9.o $
+    build/obj/vendor/imgui-console/src/imgui_console.o $
+    build/obj/vendor/puff.o
+  libs = -shared -lbcrypt -lwinmm -lcomctl32 -ld3d9
+build build/obj/src/Platform/SALF/DisplayConfig.o: cxx src/Platform/SALF/DisplayConfig.cpp
+build build/VCSDisplay.asi: link build/obj/src/Platform/SALF/DisplayConfig.o
+  libs = -shared
+build vcs: phony build/SALF.VCS.asi build/VCSDisplay.asi
+
+build build/vcs.modloader.dll: link build/obj/src/ModLoader/ModLoader.o
+  libs = -shared
+build modloader: phony build/vcs.modloader.dll
+
+build build/scm.exe: link build/obj/tools/Build/Scm.o $
+    build/obj/src/Core/FileMgr.o $
+    build/obj/src/Core/General.o $
+    build/obj/src/Scripts/Script.o $
+    build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Scripts/ScriptImage.o
+  libs = -lbcrypt
+build scm: phony build/scm.exe
+
+build build/check_assets.exe: link build/obj/tests/Integration/InstallerTest.o $
+    build/obj/src/Cutscenes/CutsceneAssets.o $
+    build/obj/src/Cutscenes/CutsceneData.o $
+    build/obj/src/Core/FileMgr.o $
+    build/obj/src/Core/General.o $
+    build/obj/src/Scripts/Script.o $
+    build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Scripts/ScriptImage.o $
+    build/obj/src/Installer/CutsceneConverter.o $
+    build/obj/src/Installer/Installer.o $
+    build/obj/src/Installer/IsoReader.o $
+    build/obj/src/Installer/SpeechBank.o $
+    build/obj/src/Installer/TextureConverter.o $
+    build/obj/src/Installer/BuildingConverter.o $
+    build/obj/src/Installer/TimeCycleConverter.o $
+    build/obj/src/Installer/VehicleConverter.o $
+    build/obj/vendor/puff.o $
+    build/obj/src/Audio/Adpcm.o
+  libs = -lbcrypt
+
+build build/call_test.exe: link build/obj/tests/Unit/CallTest.o $
+    build/obj/src/Renderer/EntityLights.o $
+    build/obj/src/World/PathFind.o $
+    build/obj/src/Debug/DebugFeed.o $
+    build/obj/src/Debug/DebugLog.o $
+    build/obj/src/Renderer/UserDisplay.o $
+    build/obj/src/Core/Vector.o $
+    build/obj/src/Scripts/ScriptMarkers.o $
+    build/obj/src/Cutscenes/CutsceneClock.o $
+    build/obj/src/Core/FileMgr.o $
+    build/obj/src/Core/General.o $
+    build/obj/src/Scripts/Script.o $
+    build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Scripts/ScriptImage.o $
+    build/obj/src/Cutscenes/CutsceneData.o $
+    build/obj/src/Audio/Adpcm.o $
+    build/obj/src/Renderer/TimeCycle.o
+  libs = -lbcrypt
+
+build build/save_test.exe: link build/obj/tests/Unit/SaveTest.o $
+    build/obj/src/Frontend/SavePageInput.o $
+    build/obj/src/Core/FileMgr.o $
+    build/obj/src/Core/General.o $
+    build/obj/src/Scripts/Script.o $
+    build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Scripts/ScriptImage.o $
+    build/obj/src/SaveGame/PcSave.o
+  libs = -lbcrypt
+build build/headers/Animation/AnimBlendAssociation.h.ok: check_header src/Animation/AnimBlendAssociation.h
+build build/headers/Animation/FacialAnimation.h.ok: check_header src/Animation/FacialAnimation.h
+build build/headers/Audio/Adpcm.h.ok: check_header src/Audio/Adpcm.h
+build build/headers/Audio/Audio.h.ok: check_header src/Audio/Audio.h
+build build/headers/Core/FileMgr.h.ok: check_header src/Core/FileMgr.h
+build build/headers/Core/Game.h.ok: check_header src/Core/Game.h
+build build/headers/Core/General.h.ok: check_header src/Core/General.h
+build build/headers/Core/Vector.h.ok: check_header src/Core/Vector.h
+build build/headers/Cutscenes/CutsceneAssets.h.ok: check_header src/Cutscenes/CutsceneAssets.h
+build build/headers/Cutscenes/CutsceneClock.h.ok: check_header src/Cutscenes/CutsceneClock.h
+build build/headers/Cutscenes/CutsceneData.h.ok: check_header src/Cutscenes/CutsceneData.h
+build build/headers/Cutscenes/CutsceneManager.h.ok: check_header src/Cutscenes/CutsceneManager.h
+build build/headers/Debug/Console.h.ok: check_header src/Debug/Console.h
+build build/headers/Debug/DebugFeed.h.ok: check_header src/Debug/DebugFeed.h
+build build/headers/Debug/DebugLog.h.ok: check_header src/Debug/DebugLog.h
+build build/headers/Debug/FrameCounter.h.ok: check_header src/Debug/FrameCounter.h
+build build/headers/Debug/DebugMenu.h.ok: check_header src/Debug/DebugMenu.h
+build build/headers/Debug/Probe.h.ok: check_header src/Debug/Probe.h
+build build/headers/Entities/Object.h.ok: check_header src/Entities/Object.h
+build build/headers/Entities/Ped.h.ok: check_header src/Entities/Ped.h
+build build/headers/Entities/PlayerInfo.h.ok: check_header src/Entities/PlayerInfo.h
+build build/headers/Entities/Vehicle.h.ok: check_header src/Entities/Vehicle.h
+build build/headers/Entities/Weapon.h.ok: check_header src/Entities/Weapon.h
+build build/headers/Frontend/Frontend.h.ok: check_header src/Frontend/Frontend.h
+build build/headers/Frontend/LoadingScreen.h.ok: check_header src/Frontend/LoadingScreen.h
+build build/headers/Frontend/DisplaySettings.h.ok: check_header src/Frontend/DisplaySettings.h
+build build/headers/Platform/SALF/Settings.h.ok: check_header src/Platform/SALF/Settings.h
+build build/headers/Frontend/SavePageInput.h.ok: check_header src/Frontend/SavePageInput.h
+build build/headers/Frontend/SavePages.h.ok: check_header src/Frontend/SavePages.h
+build build/headers/Installer/CutsceneConverter.h.ok: check_header src/Installer/CutsceneConverter.h
+build build/headers/Installer/Installer.h.ok: check_header src/Installer/Installer.h
+build build/headers/Installer/IsoReader.h.ok: check_header src/Installer/IsoReader.h
+build build/headers/Installer/Overrides.h.ok: check_header src/Installer/Overrides.h
+build build/headers/Installer/SpeechBank.h.ok: check_header src/Installer/SpeechBank.h
+build build/headers/Installer/TextureConverter.h.ok: check_header src/Installer/TextureConverter.h
+build build/headers/Installer/BuildingConverter.h.ok: check_header src/Installer/BuildingConverter.h
+build build/headers/Installer/TimeCycleConverter.h.ok: check_header src/Installer/TimeCycleConverter.h
+build build/headers/Installer/VehicleConverter.h.ok: check_header src/Installer/VehicleConverter.h
+build build/headers/Installer/UsDisc.h.ok: check_header src/Installer/UsDisc.h
+build build/headers/Platform/SA/Addresses.h.ok: check_header src/Platform/SA/Addresses.h
+build build/headers/Platform/SA/Callbacks.h.ok: check_header src/Platform/SA/Callbacks.h
+build build/headers/Platform/SA/Host.h.ok: check_header src/Platform/SA/Host.h
+build build/headers/Platform/SA/TxdStore.h.ok: check_header src/Platform/SA/TxdStore.h
+build build/headers/Platform/SA/ScriptEngine.h.ok: check_header src/Platform/SA/ScriptEngine.h
+build build/headers/Platform/SA/ScriptOpcodes.h.ok: check_header src/Platform/SA/ScriptOpcodes.h
+build build/headers/Platform/SALF/Offsets.h.ok: check_header src/Platform/SALF/Offsets.h
+build build/headers/Renderer/Radar.h.ok: check_header src/Renderer/Radar.h
+build build/headers/Renderer/UserDisplay.h.ok: check_header src/Renderer/UserDisplay.h
+build build/headers/Renderer/Hud.h.ok: check_header src/Renderer/Hud.h
+build build/headers/Renderer/Camera.h.ok: check_header src/Renderer/Camera.h
+build build/headers/Renderer/PostEffects.h.ok: check_header src/Renderer/PostEffects.h
+build build/headers/Shader/VehicleShaders.h.ok: check_header build/generated/Shader/VehicleShaders.h
+build build/headers/Renderer/WaterLevel.h.ok: check_header src/Renderer/WaterLevel.h
+build build/headers/Platform/SA/WaterRender.h.ok: check_header src/Platform/SA/WaterRender.h
+build build/headers/Renderer/PedLighting.h.ok: check_header src/Renderer/PedLighting.h
+build build/headers/Platform/SA/PedDamage.h.ok: check_header src/Platform/SA/PedDamage.h
+build build/headers/Platform/SA/PedRender.h.ok: check_header src/Platform/SA/PedRender.h
+build build/headers/Renderer/PipelineCommon.h.ok: check_header src/Renderer/PipelineCommon.h
+build build/headers/Renderer/CustomBuildingRenderer.h.ok: check_header src/Renderer/CustomBuildingRenderer.h
+build build/headers/Platform/SA/FxSystem.h.ok: check_header src/Platform/SA/FxSystem.h
+build build/headers/Platform/SA/MeshRender.h.ok: check_header src/Platform/SA/MeshRender.h
+build build/headers/Platform/SA/BuildingRender.h.ok: check_header src/Platform/SA/BuildingRender.h
+build build/headers/Shader/BuildingShaders.h.ok: check_header build/generated/Shader/BuildingShaders.h
+build build/headers/Renderer/CarFXRenderer.h.ok: check_header src/Renderer/CarFXRenderer.h
+build build/headers/Platform/SA/VehicleRender.h.ok: check_header src/Platform/SA/VehicleRender.h
+build build/headers/Renderer/Clouds.h.ok: check_header src/Renderer/Clouds.h
+build build/headers/Renderer/Coronas.h.ok: check_header src/Renderer/Coronas.h
+build build/headers/Shader/PostEffectsShaders.h.ok: check_header build/generated/Shader/PostEffectsShaders.h
+build build/headers/Renderer/EntityLights.h.ok: check_header src/Renderer/EntityLights.h
+build build/headers/Renderer/TimeCycle.h.ok: check_header src/Renderer/TimeCycle.h
+build build/headers/Renderer/Weather.h.ok: check_header src/Renderer/Weather.h
+build build/headers/SaveGame/GenericGameStorage.h.ok: check_header src/SaveGame/GenericGameStorage.h
+build build/headers/SaveGame/PcSave.h.ok: check_header src/SaveGame/PcSave.h
+build build/headers/Scripts/Script.h.ok: check_header src/Scripts/Script.h
+build build/headers/Scripts/ScriptOpcodePolicy.h.ok: check_header src/Scripts/ScriptOpcodePolicy.h
+build build/headers/Scripts/ScriptCommands.h.ok: check_header src/Scripts/ScriptCommands.h
+build build/headers/Scripts/ScriptImage.h.ok: check_header src/Scripts/ScriptImage.h
+build build/headers/Scripts/ScriptMarkers.h.ok: check_header src/Scripts/ScriptMarkers.h
+build build/headers/Scripts/ScriptResources.h.ok: check_header src/Scripts/ScriptResources.h
+build build/headers/Scripts/ScriptSignatures.h.ok: check_header src/Scripts/ScriptSignatures.h
+build build/headers/Streaming/ModelInfo.h.ok: check_header src/Streaming/ModelInfo.h
+build build/headers/Streaming/Streaming.h.ok: check_header src/Streaming/Streaming.h
+build build/headers/World/EntryExitMgr.h.ok: check_header src/World/EntryExitMgr.h
+build build/headers/World/Garages.h.ok: check_header src/World/Garages.h
+build build/headers/World/Rubbish.h.ok: check_header src/World/Rubbish.h
+build build/headers/World/Building.h.ok: check_header src/World/Building.h
+build build/headers/World/PathFind.h.ok: check_header src/World/PathFind.h
+build build/headers/World/TheZones.h.ok: check_header src/World/TheZones.h
+build build/headers/World/World.h.ok: check_header src/World/World.h
+build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
+    build/headers/Animation/FacialAnimation.h.ok $
+    build/headers/Audio/Adpcm.h.ok $
+    build/headers/Audio/Audio.h.ok $
+    build/headers/Core/FileMgr.h.ok $
+    build/headers/Core/Game.h.ok $
+    build/headers/Core/General.h.ok $
+    build/headers/Core/Vector.h.ok $
+    build/headers/Cutscenes/CutsceneAssets.h.ok $
+    build/headers/Cutscenes/CutsceneClock.h.ok $
+    build/headers/Cutscenes/CutsceneData.h.ok $
+    build/headers/Cutscenes/CutsceneManager.h.ok $
+    build/headers/Debug/Console.h.ok $
+    build/headers/Debug/DebugFeed.h.ok $
+    build/headers/Debug/DebugLog.h.ok $
+    build/headers/Debug/FrameCounter.h.ok $
+    build/headers/Debug/DebugMenu.h.ok $
+    build/headers/Debug/Probe.h.ok $
+    build/headers/Entities/Object.h.ok $
+    build/headers/Entities/Ped.h.ok $
+    build/headers/Entities/PlayerInfo.h.ok $
+    build/headers/Entities/Vehicle.h.ok $
+    build/headers/Entities/Weapon.h.ok $
+    build/headers/Frontend/Frontend.h.ok $
+    build/headers/Frontend/LoadingScreen.h.ok $
+    build/headers/Frontend/DisplaySettings.h.ok $
+    build/headers/Platform/SALF/Settings.h.ok $
+    build/headers/Frontend/SavePageInput.h.ok $
+    build/headers/Frontend/SavePages.h.ok $
+    build/headers/Installer/CutsceneConverter.h.ok $
+    build/headers/Installer/Installer.h.ok $
+    build/headers/Installer/IsoReader.h.ok $
+    build/headers/Installer/Overrides.h.ok $
+    build/headers/Installer/SpeechBank.h.ok $
+    build/headers/Installer/TextureConverter.h.ok $
+    build/headers/Installer/BuildingConverter.h.ok $
+    build/headers/Installer/TimeCycleConverter.h.ok $
+    build/headers/Installer/VehicleConverter.h.ok $
+    build/headers/Installer/UsDisc.h.ok $
+    build/headers/Platform/SA/Addresses.h.ok $
+    build/headers/Platform/SA/Callbacks.h.ok $
+    build/headers/Platform/SA/Host.h.ok $
+    build/headers/Platform/SA/TxdStore.h.ok $
+    build/headers/Platform/SA/ScriptEngine.h.ok $
+    build/headers/Platform/SA/ScriptOpcodes.h.ok $
+    build/headers/Platform/SALF/Offsets.h.ok $
+    build/headers/Renderer/Radar.h.ok $
+    build/headers/Renderer/UserDisplay.h.ok $
+    build/headers/Renderer/Hud.h.ok $
+    build/headers/Renderer/Camera.h.ok $
+    build/headers/Renderer/PostEffects.h.ok $
+    build/headers/Shader/VehicleShaders.h.ok $
+    build/headers/Renderer/WaterLevel.h.ok $
+    build/headers/Platform/SA/WaterRender.h.ok $
+    build/headers/Renderer/PedLighting.h.ok $
+    build/headers/Platform/SA/PedDamage.h.ok $
+    build/headers/Platform/SA/PedRender.h.ok $
+    build/headers/Renderer/PipelineCommon.h.ok $
+    build/headers/Renderer/CustomBuildingRenderer.h.ok $
+    build/headers/Platform/SA/FxSystem.h.ok $
+    build/headers/Platform/SA/MeshRender.h.ok $
+    build/headers/Platform/SA/BuildingRender.h.ok $
+    build/headers/Shader/BuildingShaders.h.ok $
+    build/headers/Renderer/CarFXRenderer.h.ok $
+    build/headers/Platform/SA/VehicleRender.h.ok $
+    build/headers/Renderer/Clouds.h.ok $
+    build/headers/Renderer/Coronas.h.ok $
+    build/headers/Shader/PostEffectsShaders.h.ok $
+    build/headers/Renderer/EntityLights.h.ok $
+    build/headers/Renderer/TimeCycle.h.ok $
+    build/headers/Renderer/Weather.h.ok $
+    build/headers/SaveGame/GenericGameStorage.h.ok $
+    build/headers/SaveGame/PcSave.h.ok $
+    build/headers/Scripts/Script.h.ok $
+    build/headers/Scripts/ScriptOpcodePolicy.h.ok $
+    build/headers/Scripts/ScriptCommands.h.ok $
+    build/headers/Scripts/ScriptImage.h.ok $
+    build/headers/Scripts/ScriptMarkers.h.ok $
+    build/headers/Scripts/ScriptResources.h.ok $
+    build/headers/Scripts/ScriptSignatures.h.ok $
+    build/headers/Streaming/ModelInfo.h.ok $
+    build/headers/Streaming/Streaming.h.ok $
+    build/headers/World/EntryExitMgr.h.ok $
+    build/headers/World/Garages.h.ok $
+    build/headers/World/Rubbish.h.ok $
+    build/headers/World/Building.h.ok $
+    build/headers/World/PathFind.h.ok $
+    build/headers/World/TheZones.h.ok $
+    build/headers/World/World.h.ok
+
+rule opcode_policy
+  command = python -B tools/Build/opcode_policy.py $out
+  description = VALIDATE and generate script opcode rules
+build build/generated/ScriptOpcodeRules.h: opcode_policy src/Scripts/ScriptOpcodePolicy.csv tools/Build/opcode_policy.py src/Scripts/ScriptSignatures.h
+
+rule compare_ifp
+  command = python -B -m tools.Validation.check_ifp
+  pool = console
+  description = Check installed animations against PS2 assets
+
+build verify-ifp: compare_ifp
+rule audit_vehicles
+  command = python -B -m tools.Validation.check_vehicles
+  pool = console
+  description = Verify PS2 vehicle sources and installed SA streaming assets
+build verify-vehicles: audit_vehicles
+rule verify_first_install
+  command = python -B -m tools.Validation.check_first_install
+  pool = console
+  description = Cold PS2 vehicle conversion and native installer regression
+build verify-first-install: verify_first_install build/check_assets.exe
+
+rule track_progress
+  command = python -B -m tools.Validation.progress
+  description = Refresh VCS progress, build evidence and Excel history
+  pool = console
+build progress: track_progress vcs scm build/save_test.exe build/check_assets.exe
+
+build all: phony vcs modloader scm
+build install: verify all
+  action = install
+build test: verify scm headers build/console_test.exe build/call_test.exe build/save_test.exe build/check_assets.exe build/render_test.exe
+  action = test
+default all

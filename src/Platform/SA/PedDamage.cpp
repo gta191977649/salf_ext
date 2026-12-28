@@ -1,0 +1,62 @@
+#include "Platform/SA/PedDamage.h"
+#include "Platform/SA/Host.h"
+#include "Core/Game.h"
+
+namespace vcs::host
+{
+    namespace
+    {
+        // SA 1.0 US CEventDamage::AffectsPed. Its source type check is at
+        // 0x4B3624. Only the original event may calculate or apply damage.
+        constexpr uintptr_t AffectsPed = 0x4B35A0, GetPedRef = 0x54FF60;
+        constexpr unsigned SourceEntity = 0x14, PedType = 0x598;
+
+        __attribute__((naked)) bool __fastcall OriginalAffectsPed(const void*, void*, const void*)
+        {
+            // Replay the complete prologue, retaining ECX and the lone stack argument.
+            __asm__("subl $12, %esp\n"
+                    "pushl %esi\n"
+                    "movl %ecx, %esi\n"
+                    "movl $0x4B35A6, %eax\n"
+                    "jmp *%eax");
+        }
+
+        bool __fastcall AffectsVcsPed(const u8* event, void*, const u8* target)
+        {
+            const auto& game = Current();
+            if (selected && game && !game->m_bStopped && game->m_pWorld && target)
+            {
+                const auto source = *reinterpret_cast<const u8* const*>(event + SourceEntity);
+                if (source && (source[sa::addr::EntityTypeOffset] & 7) == 3)
+                {
+                    const auto reference = reinterpret_cast<int(__cdecl*)(const void*)>(GetPedRef);
+                    const auto& actors = game->m_pWorld->m_Peds.m_State;
+                    const auto victim = actors.find(reference(target));
+                    if (victim != actors.end() && victim->second.damageGangs != 0xffff)
+                    {
+                        const auto attacker = actors.find(reference(source));
+                        const int type = attacker != actors.end() && attacker->second.scriptType >= 0
+                                             ? attacker->second.scriptType
+                                             : *reinterpret_cast<const int*>(source + PedType);
+                        if (!victim->second.AllowsGangDamage(type))
+                            return false;
+                    }
+                }
+            }
+            return OriginalAffectsPed(event, nullptr, target);
+        }
+    } // namespace
+
+    bool InstallPedDamageFilter()
+    {
+        static bool installed = false;
+        if (!installed)
+        {
+            if (!Matches(AffectsPed, "\x83\xec\x0c\x56\x8b\xf1"))
+                return false;
+            Branch(AffectsPed, uintptr_t(&AffectsVcsPed), 0xE9);
+            installed = true;
+        }
+        return true;
+    }
+} // namespace vcs::host

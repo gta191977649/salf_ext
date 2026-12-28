@@ -1,0 +1,872 @@
+// Unit-test two real VCS call sites, without an SA process or any gameplay claims.
+#include "Scripts/Script.h"
+#include "Debug/DebugFeed.h"
+#include "Debug/DebugLog.h"
+#include <sstream>
+#include <thread>
+#include "Audio/Adpcm.h"
+#include "Renderer/TimeCycle.h"
+#include "Renderer/EntityLights.h"
+#include "Renderer/UserDisplay.h"
+#include "Cutscenes/CutsceneData.h"
+#include "Cutscenes/CutsceneClock.h"
+#include "Audio/Audio.h"
+#include "World/PathFind.h"
+#include <iostream>
+#include "Scripts/ScriptResources.h"
+#include "Scripts/ScriptMarkers.h"
+#include "Animation/AnimBlendAssociation.h"
+using namespace vcs;
+int main()
+try
+{
+    {
+        CPathFind roads;
+        roads.Initialise(std::cout);
+        // The opening truck starts between two nodes. Check the same road
+        // in reverse to exercise clipping at the destination as well.
+        CVector from{-1435.41f, -314.63f, 14.8f}, to{-1607.32f, -314.54f, 15.22f};
+        for (int direction = 0; direction < 2; ++direction)
+        {
+            const auto path = roads.FindRoute(from, to);
+            Require(path.size() == 6 && roads.IsStraightRoute(from, to, path), "road endpoint backtracking");
+            std::swap(from, to);
+        }
+        const CVector start{}, end{100.f, 0.f, 0.f};
+        Require(!roads.IsStraightRoute(start, end, {{20.f, 10.f, 0.f}}), "route cut a corner");
+        Require(!roads.IsStraightRoute(start, end, {{20.f, 0.f, 8.f}}), "route crossed levels");
+        Require(!roads.IsStraightRoute(start, end, {{30.f, 0.f, 0.f}, {20.f, 0.f, 0.f}}), "route skipped U-turn");
+        std::cout << "PASS road endpoint projection, lane alignment, detours and levels\n";
+    }
+    {
+        CDebugFeed feed;
+        feed.Add("missing\r\n", eFeedTone::Warning, 100);
+        feed.Add("other", eFeedTone::Text, 200);
+        feed.Add("missing", eFeedTone::Warning, 500, 22);
+        Require(feed.Lines().size() == 2 && feed.Lines()[0].count == 23, "interleaved repeat");
+        Require(CDebugFeed::Alpha(8000) == 1.f && CDebugFeed::Alpha(9000) == .5f &&
+                    CDebugFeed::Alpha(10000) == 0.f,
+                "feed opacity");
+        feed.Expire(10200);
+        Require(feed.Lines().size() == 1 && feed.Lines()[0].count == 23, "repeat refresh");
+        feed.Add("missing", eFeedTone::Warning, 10500);
+        Require(feed.Lines()[0].count == 1, "expired repeat");
+        for (unsigned i = 0; i < 30; ++i)
+            feed.Add(std::to_string(i), eFeedTone::Text, 11000);
+        Require(feed.Lines().size() == 10 && feed.Lines().front().text == "20", "feed capacity");
+        Require(feed.Page(true, 11100) && feed.Lines().back().text == "19", "previous page");
+        const float start = feed.ScrollEnd(11100);
+        Require(feed.ScrollEnd(11165) == start - 1.5625f && feed.ScrollEnd(11230) == start - 5.f &&
+                    feed.ScrollEnd(11360) == start - 10.f, "Bezier easing");
+        feed.Add("new", eFeedTone::Text, 11200);
+        Require(feed.Lines().back().text == "19", "incoming messages moved scrollback");
+        const float reverse = feed.ScrollEnd(11300);
+        feed.Page(false, 11300);
+        Require(feed.ScrollEnd(11300) == reverse && feed.ScrollEnd(11350) > reverse, "smooth reverse");
+        Require(feed.Lines().back().text == "29", "next page");
+        feed.Page(false, 11400);
+        Require(!feed.Browsing() && feed.Lines().back().text == "new", "live tail");
+        feed.Expire(22000);
+        Require(feed.Lines().empty() && feed.Page(true, 22000) && feed.Lines().back().text == "new",
+                "missing faded history");
+        Require(feed.Opacity(feed.Lines().back(), 22090) == .5f, "history fade in");
+        feed.Expire(32000);
+        Require(!feed.Browsing() && feed.Lines().empty(), "history timeout");
+        for (int i = 0; i < 200; ++i)
+            feed.Add(std::to_string(i), eFeedTone::Text, 33000);
+        for (int i = 0; i < 40; ++i)
+            feed.Page(true, 34000);
+        Require(feed.Lines().front().text == "72", "history capacity or oldest page");
+        std::cout << "Verified feed cap, interleaved repeats, scrollback, expiry and fade\n";
+    }
+    {
+        CDebugFeed feed;
+        CDebugLog::Enable(true);
+        std::ostringstream file;
+        CDebugLog::CBuffer buffer(file.rdbuf());
+        std::ostream log(&buffer);
+        log << "RESOURCE " << "ERROR bad icon\nRADIO error bad sample\nCONSOLE ERROR query\n";
+        CDebugLog::Forward("WARNING SFX unavailable");
+        CDebugLog::Forward("WARNING MISSING handled by Record");
+        std::thread worker([]()
+        {
+            for (int i = 0; i < 23; ++i)
+                CDebugLog::Created("vehicle");
+        });
+        worker.join();
+        CDebugLog::Drain(feed, 100);
+        Require(file.str() == "RESOURCE ERROR bad icon\nRADIO error bad sample\nCONSOLE ERROR query\n",
+                "runtime log changed");
+        Require(feed.Lines().size() == 4 && feed.Lines()[0].tone == eFeedTone::Error &&
+                    feed.Lines()[1].tone == eFeedTone::Error && feed.Lines()[2].tone == eFeedTone::Warning &&
+                    feed.Lines().back().tone == eFeedTone::Success && feed.Lines().back().count == 23,
+                "global feed routing");
+        CDebugLog::Error("stale");
+        CDebugLog::Enable(false);
+        CDebugLog::Enable(true);
+        CDebugLog::Drain(feed, 200);
+        Require(feed.Lines().size() == 4, "old session log");
+        CDebugLog::Enable(false);
+    }
+    {
+        using Blend = CAnimBlendAssociation;
+        static_assert(Blend::ToScriptFlags(6) == (Blend::LOOPED | Blend::REMOVE_ON_BLEND | Blend::PARTIAL));
+        static_assert(Blend::ToScriptFlags(12) ==
+                      (Blend::REMOVE_ON_BLEND | Blend::REMOVE_ON_FINISH | Blend::PARTIAL));
+        static_assert(Blend::ToScriptFlags(0x100012) == (Blend::LOOPED | Blend::PARTIAL));
+        static_assert(Blend::ToScriptFlags(Blend::LOOPED) == Blend::LOOPED);
+        CScriptHandles handles;
+        handles.Register(5, 7);
+        handles.Register(12, 9);
+        handles.Register(6, 7);
+        handles.Register(6, 9);
+        Require(handles.Release(7) == std::vector<int>{5}, "owner cleanup leaked across missions");
+        Require(handles.Contains(6) && handles.Contains(12) && !handles.Contains(5), "handle reuse");
+        Require(handles.Release(9).size() == 2 && handles.Entries().empty(), "release survivor");
+    }
+    {
+        CCutsceneClock clock;
+        for (int fps : {24, 30, 60, 90, 120, 144, 240})
+        {
+            clock.Reset(36000.);
+            double previous = 2160.;
+            for (int frame = 1; frame <= fps * 10; ++frame)
+            {
+                double ms = 36000. + frame * 1000. / fps;
+                double sample = clock.Advance(1000. / fps, ms, false);
+                Require(sample > previous && std::abs(sample - ms * .06) < 1e-6, "FPS-dependent pose");
+                previous = sample;
+            }
+        }
+        clock.Reset(0.);
+        double time = 0., previous = 0.;
+        for (int i = 0; i < 1200; ++i)
+        {
+            double elapsed = i % 2 ? 1. : 15.6666666667;
+            time += elapsed;
+            double sample = clock.Advance(elapsed, std::floor(time / 10.) * 10., false);
+            Require(sample > previous && std::abs(sample - time * .06) < 1., "buffered audio drift");
+            if (i)
+                Require(std::abs(sample - previous - .5) < .08, "paired presentation jitter");
+            previous = sample;
+        }
+        Require(clock.Advance(500., 10500., false) == 630., "long stall recovery");
+        clock.Reset(10500.);
+        Require(clock.Advance(0., 10500., false) == 630., "resume advanced a frozen pose");
+        Require(clock.Advance(1., 10600., true) == 636., "last audio sample");
+        Require(clock.Advance(250., 10600., true) == 651., "camera stopped before its silent tail");
+        std::cout << "Verified 24-240 FPS, uneven pacing, gaps and cutscene clock resume\n";
+    }
+    {
+        CCutsceneData movie("build/sandbox/update/gtavcs/anim", "JERA1");
+        std::ifstream camera("build/cinematics/jera1/camera.bin", std::ios::binary);
+        camera.seekg(16);
+        Require(movie.m_Frames.size() == 8413 && movie.m_Clips.size() == 7 && movie.m_Captions.size() == 34,
+                "JERA1 metadata");
+        for (auto& frame : movie.m_Frames)
+        {
+            CCutsceneData::Frame reference;
+            Require(camera.read((char*)reference.data(), sizeof reference) && frame == reference,
+                    "JERA1 camera mismatch");
+        }
+        for (size_t i = 1; i < movie.m_Frames.size(); ++i)
+        {
+            auto& a = movie.m_Frames[i - 1];
+            auto& b = movie.m_Frames[i];
+            for (unsigned j = 0; j < 6; ++j)
+                if (std::abs(a[j] - b[j]) > .1f)
+                    Require(movie.m_ShotStarts[i], "unmarked DAT cut at " + std::to_string(i));
+        }
+        std::ifstream text("build/cinematics/jera1/cues.tsv");
+        for (auto& cue : movie.m_Captions)
+        {
+            std::string key, line;
+            unsigned start, end;
+            Require(text >> start >> end >> key && start == cue.start && end == cue.stop && key == cue.key,
+                    "JERA1 captions mismatch");
+            std::getline(text, line);
+        }
+        std::cout << "Verified JERA1 camera frames, clips and caption timing from cuts.img\n";
+    }
+    {
+        const fs::path dir = "build/sandbox/update/gtavcs/data";
+        auto model = std::make_unique<CTimeCycle>();
+        auto& c = *model;
+        c.LoadTimeCycle(dir / "timecyc.dat");
+        c.LoadWeather(dir / "weather.dat");
+        c.Force(4, true);
+        c.Process(6, 0);
+        auto dawn = c.Sample(6, .5f);
+        Require(dawn[15] == 114.5f && dawn[16] == 172.f && dawn[17] == 221.5f, "VCS dawn sky");
+        // The PS2 point-light multiplier can exceed one. It never scales the corona RGB.
+        Require(c.Sample(23, 0.f)[29] == 24.6f && c.Sample(0, 0.f)[29] == 1.f &&
+                    std::abs(c.Sample(23, .25f)[29] - 18.7f) < .00001f,
+                "VCS sprite brightness");
+        for (const auto& row : c.m_aTable)
+        {
+            Require(CEntityLights::CoronaRadius(2.f, row[28]) == 2.f * row[28] &&
+                        CEntityLights::CoronaRadius(-2.f, row[28]) == 2.f,
+                    "2DFX radius");
+            Require(CEntityLights::PointChannel(255.f / 256.f, row[29]) == 255.f * row[29] / 256.f,
+                    "2DFX point brightness");
+        }
+        // vcw451 uses RGB 255/148/52 and shadow strength 40.
+        Require(CEntityLights::ShadowChannel(255, 40) == 124 && CEntityLights::ShadowChannel(148, 40) == 72 &&
+                    CEntityLights::ShadowChannel(52, 40) == 24,
+                "2DFX streetlight shadow");
+        Require(CEntityLights::ShadowChannel(255, 255) == 126 && CEntityLights::ShadowChannel(255, 0) == 0,
+                "2DFX shadow saturation");
+        auto midnight = c.Sample(23, .5f);
+        for (int i = 0; i < 56; i++)
+            Require(midnight[i] == std::lerp(c.m_aTable[119][i], c.m_aTable[96][i], .5f), "midnight rollover");
+        c.Palette(4, false);
+        Require(c.Sample(6, .5f)[0] == c.m_aTable[148][0], "interior extra colours");
+        c.Palette(-1, false);
+        Require(c.Sample(6, .5f) == dawn, "exterior colours");
+        c.Force(5, false);
+        c.Process(6, 1);
+        Require(c.m_State.next == 4, "delayed weather change");
+        c.Process(7, 1);
+        Require(c.m_State.old == 4 && c.m_State.next == 5 && c.m_State.index == 0, "hurricane");
+        c.Force(-1, false);
+        for (int i = 1; i <= 256; i++)
+        {
+            c.Process((7 + i) % 24, 1);
+            Require(c.m_State.next == c.m_aSequence[i % 256], "natural weather progression");
+        }
+        for (int i = 0; i < 8; i++)
+        {
+            c.Force(i, true);
+            Require(c.Sample(12, 0) == c.m_aTable[i * 24 + 12], "weather ID");
+        }
+        c.Force(-1, true);
+        Require(c.m_State.forced == -1 && c.m_State.next == 7, "release forced weather");
+        std::cout << "Verified VCS sky, filters, eight IDs and 256 weather steps\n";
+    }
+    for (bool unknown : {false, true})
+    {
+        CScriptImage demo;
+        demo.m_Bytes = {0, 0, u8(unknown ? 0xff : 3), u8(unknown ? 0x87 : 0), 0, 0};
+        demo.m_aArity[2047] = -2;
+        std::ostringstream log;
+        auto strict = std::make_unique<CTheScripts>(demo, log, eScriptMode::Strict);
+        try
+        {
+            strict->Process(0);
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        auto& last = strict->m_Recent[1];
+        Require(strict->m_bEnded && !strict->m_Failure.empty() && strict->m_nTrace == 2 && last.pc == 2 &&
+                    strict->m_VM.m_Active.front()->m_nCurrentIP == 2 && last.opcode == (unknown ? 0x87ff : 3) &&
+                    last.status == (unknown ? eOpcodeStatus::Unknown : eOpcodeStatus::Missing),
+                "strict failure lost the opcode or fault site");
+    }
+    // A resident process can stop at a missing predicate without guessing the
+    // result, touching its stack, or blocking the parent at its next WAIT.
+    for (bool unknown : {false, true})
+    {
+        CScriptImage im;
+        im.m_Bytes = {
+            0x79, 0, 7, 13, 1, 0, 1, 1, 0, 1, 1, 0, 1, u8(unknown ? 0xff : 3), u8(unknown ? 0x87 : 0x80)};
+        im.m_nMainSize = im.m_Bytes.size();
+        im.m_aArity[0x79] = im.m_aArity[1] = 1;
+        im.m_aArity[2047] = -2;
+        std::ostringstream log;
+        auto r = std::make_unique<CTheScripts>(im, log, eScriptMode::Gameplay);
+        r->m_CanSuspendWorker = [] { return true; };
+        r->Process(1);
+        Require(r->m_VM.m_Active.size() == 2, "worker startup");
+        auto& child = *r->m_VM.m_Active.back();
+        child.m_nLogic = 2;
+        child.m_aLocalVars[0] = 1026;
+        child.m_Stack.emplace_back();
+        r->Process(1);
+        Require(child.m_bSuspended && child.m_nCurrentIP == 13 && child.m_nLogic == 2 && !child.m_bCondition &&
+                    child.m_aLocalVars[0].AsInt() == 1026 && child.m_Stack.size() == 1 &&
+                    r->m_VM.m_Active.front()->m_nCurrentIP == 10,
+                "worker fault escaped or changed its state");
+        Require(r->m_Recent[2].status == (unknown ? eOpcodeStatus::Unknown : eOpcodeStatus::Missing),
+                "missing background diagnostic");
+        r->Process(1);
+        Require(!r->m_bEnded && r->m_Failure.empty() && r->m_VM.m_Active.front()->m_nCurrentIP == 13 &&
+                    log.str().find("SUSPENDED ") == log.str().rfind("SUSPENDED ") &&
+                    log.str().find("SUSPENDED ") != std::string::npos,
+                "worker was retried or main script stopped");
+    }
+    for (int scenario = 0; scenario < 6; ++scenario)
+    {
+        CScriptImage im;
+        im.m_Bytes = {3, 0};
+        std::ostringstream log;
+        auto r =
+            std::make_unique<CTheScripts>(im, log, scenario == 5 ? eScriptMode::Strict : eScriptMode::Gameplay);
+        auto& t = *r->m_VM.m_Active.front();
+        t.m_bResidentWorker = scenario != 0;
+        t.m_bMissionScoped = scenario == 1;
+        r->m_CanSuspendWorker = [scenario] { return scenario != 2; };
+        if (scenario == 3)
+            im.m_aArity[3] = 1; // truncated operand
+        if (scenario == 4)
+            r->m_Dispatch = [](auto&, auto&) -> bool { throw std::runtime_error("engine fault"); };
+        try
+        {
+            r->Process(0);
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        Require(!t.m_bSuspended && r->m_bEnded && !r->m_Failure.empty() && t.m_nCurrentIP == 0,
+                "fatal command escaped the assertion path");
+    }
+    {
+        CScriptImage im;
+        im.m_Bytes = {0xd9, 0, 1, 1, 1, 1, 1, 0, 1};
+        im.m_aArity[COMMAND_ADD_ONE_OFF_SOUND] = 4;
+        im.m_aArity[COMMAND_WAIT] = 1;
+        std::ostringstream log;
+        auto r = std::make_unique<CTheScripts>(im, log, eScriptMode::Gameplay);
+        auto& t = *r->m_VM.m_Active.front();
+        t.m_bCondition = true;
+        t.m_nLogic = 3;
+        r->Process(0);
+        Require(r->m_Recent[0].status == eOpcodeStatus::Missing && t.m_bCondition && t.m_nLogic == 3 &&
+                    t.m_nCurrentIP == 9 && !r->m_bEnded && r->m_Failure.empty(),
+                "optional sound changed script state");
+    }
+    std::cout << "Verified gameplay isolation, optional notifications and fatal SCM guards\n";
+    // The real scheduler must advance across a missing notification in a mission,
+    // not alter the current logical expression or spam the same site each tick.
+    {
+        CScriptImage demo;
+        demo.m_Bytes = {0x9e, 3, 0x05, 2, 1, 1, 1, 1, 1, 0, 1};
+        demo.m_aArity[0x205] = 4;
+        demo.m_aArity[COMMAND_WAIT] = 1;
+        std::ostringstream log;
+        auto scripts = std::make_unique<CTheScripts>(demo, log, eScriptMode::Gameplay);
+        auto& owner = *scripts->m_VM.m_Active.front();
+        owner.m_bMissionScoped = true;
+        owner.m_nMissionId = 44;
+        owner.m_nLogic = 2;
+        owner.m_bCondition = true;
+        owner.m_aLocalVars[24] = 1030;
+        for (int i = 0; i < 2; ++i)
+        {
+            owner.m_nCurrentIP = 0;
+            scripts->Process(1);
+            Require(owner.m_nCurrentIP == 11 && owner.m_nLogic == 2 && owner.m_bCondition &&
+                        owner.m_aLocalVars[24].AsInt() == 1030 && !scripts->m_bEnded &&
+                        scripts->m_Recent[i * 3].severity == eScriptSeverity::Info &&
+                        scripts->m_Recent[i * 3 + 1].severity == eScriptSeverity::Warning &&
+                        scripts->m_Recent[i * 3 + 1].status == eOpcodeStatus::Missing &&
+                        scripts->m_Recent[i * 3 + 2].severity == eScriptSeverity::None,
+                    "SCM severity leaked");
+        }
+        auto lines = log.str();
+        Require(lines.find("WARNING MISSING ") != std::string::npos &&
+                    lines.find("WARNING MISSING ") == lines.rfind("WARNING MISSING ") &&
+                    scripts->m_Unsupported[0x205] == 2,
+                "duplicate warning or lost hit");
+        scripts->m_bStrictOverride = true;
+        owner.m_nCurrentIP = 2;
+        try
+        {
+            scripts->Process(1);
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        Require(scripts->m_bEnded && scripts->m_Severity == eScriptSeverity::Fatal && owner.m_nCurrentIP == 2,
+                "strict override ignored");
+    }
+    for (int scenario = 0; scenario < 5; ++scenario)
+    {
+        CScriptImage demo;
+        demo.m_Bytes = {0x07, 1, 1, 1, 0x51, 0, 1, 1};
+        demo.m_aArity[0x107] = demo.m_aArity[0x51] = 2;
+        if (scenario == 2)
+        {
+            demo.m_Bytes[4] = 0x7f; // predicate
+            demo.m_aArity[0x7f] = 2;
+        }
+        if (scenario == 3)
+        {
+            demo.m_Bytes[4] = 4; // NOT SET_TEXT_SCALE
+            demo.m_Bytes[5] = 0x82;
+            demo.m_aArity[0x204] = 2;
+        }
+        std::ostringstream log;
+        auto scripts =
+            std::make_unique<CTheScripts>(demo, log, scenario == 4 ? eScriptMode::Strict : eScriptMode::Gameplay);
+        scripts->m_Dispatch = [](auto&, const auto& cmd) { return cmd.op == COMMAND_SET_PLAYER_CONTROL; };
+        scripts->m_CanSuspendWorker = [] { return true; };
+        auto& thread = *scripts->m_VM.m_Active.front();
+        thread.m_nCurrentIP = scenario == 1 ? 0 : 4;
+        thread.m_bResidentWorker = true;
+        try
+        {
+            scripts->Process(1);
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        Require(thread.m_nCurrentIP == 4 && thread.m_bSuspended == (scenario == 0) &&
+                    scripts->m_bEnded == (scenario != 0) &&
+                    scripts->m_Severity == (scenario == 0 ? eScriptSeverity::Error : eScriptSeverity::Fatal),
+                "unsafe worker isolation");
+    }
+    std::cout << "Verified INFO, WARNING, ERROR, FATAL, protected workers and strict override\n";
+    // Exploration alone may supply a comparison result for a missing predicate.
+    // An unknown signature must stop before consuming its arguments.
+    for (bool handled : {false, true})
+    {
+        CScriptImage demo;
+        demo.m_Bytes = {0, 0, 3, 0, 0xff, 0x87};
+        demo.m_aArity[2047] = -2;
+        std::ostringstream log;
+        auto r = std::make_unique<CTheScripts>(demo, log, eScriptMode::Exploration);
+        std::vector<eOpcodeStatus> seen;
+        r->m_Dispatch = [&](CRunningScript&, const tScriptCommand&) { return handled; };
+        r->m_Observe = [&](auto&, auto&, eOpcodeStatus s) { seen.push_back(s); };
+        try
+        {
+            r->Process(0);
+        }
+        catch (const std::runtime_error&)
+        {
+        }
+        Require(r->m_bEnded && r->m_VM.m_Active[0]->m_nCurrentIP == 4 &&
+                    seen == std::vector<eOpcodeStatus>{eOpcodeStatus::VM,
+                                                       handled ? eOpcodeStatus::Host : eOpcodeStatus::Missing,
+                                                       eOpcodeStatus::Unknown},
+                "bad diagnostic status");
+    }
+    {
+        CADPCMDecoder codec;
+        short pcm[56]{};
+        u8 block[16] = {0, 0, 0x8f, 0x17};
+        codec.Block(block, pcm, 1024);
+        Require(pcm[0] == -4096 && pcm[1] == 0 && pcm[2] == -32768 && pcm[4] == 28672 && pcm[6] == 4096,
+                "ADPCM order");
+        Require(CAERadioTrackManager::ToDisc(68929323) == uint64_t(68929323) * 256 / 308,
+                "radio position overflow");
+    }
+    {
+        auto image = std::make_unique<CScriptImage>();
+        image->m_nMainSize = 32;
+        auto engine = std::make_unique<CScriptVM>(*image);
+        Require(engine->GetScriptFrameStep() == 0.f, "zero time must not move an object");
+        for (int fps : {24, 30, 60, 90, 120, 144, 240})
+        {
+            int elapsed = 0;
+            float travel = 0.f;
+            for (int frame = 1; travel < 9.46f && frame <= 2 * fps; ++frame)
+            {
+                const int now = frame * 1000 / fps;
+                engine->m_fTimeStep = float(now - elapsed) / 20.f;
+                travel += .2f * engine->GetScriptFrameStep();
+                elapsed = now;
+            }
+            Require(elapsed >= 1576 && elapsed <= 1577 + 1000 / fps, "frame-dependent gate travel");
+        }
+        engine->m_fTimeStep = 0.f;
+        auto& mission = engine->StartNewScript(0, 1);
+        tScriptCommand start{};
+        start.op = COMMAND_START_NEW_SCRIPT;
+        start.args.push_back({SCRIPT_VAR(12)});
+        engine->ProcessOneCommand(mission, start);
+        auto& worker = *engine->m_Active.back();
+        engine->ProcessOneCommand(worker, start);
+        Require(worker.m_nMissionId == -1 && engine->m_Active.back()->m_nOwnerId == mission.m_nOwnerId,
+                "nested worker lost its mission owner");
+        Require(engine->StartNewScript(0, 1).m_nOwnerId != mission.m_nOwnerId,
+                "replayed mission reused resources");
+    }
+    CScriptImage im;
+    im.Load("build/disc");
+    {
+        // Cross-check compiled rules against the review ledger and decode every
+        // actual low-severity call on disc without dispatching it to SA.
+        std::ifstream file("src/Scripts/ScriptOpcodePolicy.csv");
+        std::string line;
+        Require(bool(std::getline(file, line)), "missing opcode review ledger");
+        std::map<u32, std::string> expected;
+        while (std::getline(file, line))
+        {
+            // The five identifier columns contain no quoted text.
+            std::istringstream row(line);
+            std::string id, name, arity, scope, level;
+            std::getline(row, id, ',');
+            std::getline(row, name, ',');
+            std::getline(row, arity, ',');
+            std::getline(row, scope, ',');
+            std::getline(row, level, ',');
+            tScriptCommand command;
+            command.op = std::stoul(id, nullptr, 16);
+            command.args.resize(std::stoul(arity));
+            Require(expected.emplace(command.op, level).second &&
+                        level == CScriptOpcodePolicy::Name(CScriptOpcodePolicy::Classify(command)) &&
+                        command.args.size() == size_t(im.m_aArity.at(command.op)),
+                    "opcode rule mismatch");
+            if (level == "WARNING" || level == "INFO")
+            {
+                command.out = 1;
+                Require(CScriptOpcodePolicy::Classify(command) == eScriptSeverity::Fatal, "skipped output");
+                command.out = 0;
+                command.neg = true;
+                Require(CScriptOpcodePolicy::Classify(command) == eScriptSeverity::Fatal, "skipped predicate");
+            }
+        }
+        std::ostringstream report;
+        auto scripts = std::make_unique<CTheScripts>(im, report, eScriptMode::Gameplay);
+        auto& vm = scripts->m_VM;
+        CRunningScript t;
+        t.m_nCurrentIP = im.m_nEntry;
+        size_t sites = 0;
+        std::set<u32> seen;
+        while (t.m_nCurrentIP < im.m_Offsets.back())
+        {
+            const auto cmd = vm.ReadCommand(t);
+            auto rule = expected.find(cmd.op);
+            if (rule != expected.end())
+            {
+                seen.insert(cmd.op);
+                Require(CScriptOpcodePolicy::Name(CScriptOpcodePolicy::Classify(cmd)) == rule->second,
+                        "unexpected operand form for " + rule->second);
+                if (rule->second == "INFO" || rule->second == "WARNING")
+                {
+                    t.m_nLogic = 3;
+                    t.m_bCondition = true;
+                    Require(vm.ProcessOneCommand(t, cmd) == CScriptVM::Continue && t.m_nCurrentIP == cmd.next &&
+                                t.m_nLogic == 3 && t.m_bCondition && scripts->m_Status == eOpcodeStatus::Missing &&
+                                CScriptOpcodePolicy::Name(scripts->m_Severity) == rule->second,
+                            "fallback altered the original control flow");
+                    ++sites;
+                }
+            }
+            t.m_nCurrentIP = cmd.next;
+        }
+        Require(seen.size() == expected.size() && scripts->m_Reported.size() == sites, "unexercised policy row");
+        std::cout << "Verified " << seen.size() << " compiled rules and " << sites << " optional sites\n";
+    }
+    {
+        CScriptVM vm(im);
+        auto& root = vm.StartNewScript(0x79c0);
+        Require(vm.ProcessNextCommand(root) == CScriptVM::Continue && vm.m_Active.size() == 2,
+                "resident worker launch");
+        auto& worker = *vm.m_Active.back();
+        Require(worker.m_bResidentWorker && !worker.m_bMissionScoped, "incorrect worker scope");
+        worker.m_nCurrentIP = 0x32e94;
+        worker.m_aLocalVars[0] = 1026;
+        auto test = vm.ReadCommand(worker);
+        Require(test.op == COMMAND_IS_CAR_UPRIGHT && test.neg && test.next == 0x32e97 &&
+                    test.args.at(0).AsInt() == 1026,
+                "VCS inverted car upright signature");
+    }
+    {
+        CScriptVM vm(im);
+        auto& pay = vm.StartNewScript(0x176b1);
+        pay.m_aLocalVars[3] = 12500;
+        auto page = vm.ReadCommand(pay);
+        Require(page.op == COMMAND_ADD_PAGER_MESSAGE_WITH_NUMBER && page.args.size() == 5 &&
+                    page.args[0].val.str == "EM_PAY" && page.args[1].AsInt() == 12500 &&
+                    page.args[2].AsInt() == 100,
+                "empire pager ABI");
+        Require(vm.ReadCommand(vm.StartNewScript(0x41ef3, 7)).op == COMMAND_ADD_PAGER_MESSAGE &&
+                    vm.ReadCommand(vm.StartNewScript(0x4579c, 7)).op == COMMAND_CLEAR_PAGER,
+                "mission pager commands");
+        CPager pager;
+        Require(pager.AddMessage("Pay ~g~$~1~", 100, 1, page.args[1].AsInt()), "pager enqueue");
+        Require(!pager.IsDisplayed(), "queued message is not yet on screen");
+        Require(pager.Process(1000, false) && pager.Display() == std::string(14, ' '), "pager slide in");
+        Require(pager.IsDisplayed(), "pager slide-in predicate");
+        Require(!pager.Process(100, false) && pager.Display() == std::string(13, ' ') + "P", "pager lead");
+        for (int i = 0; i < 130; ++i)
+            pager.Process(10, false);
+        Require(pager.Display() == "Pay $12500", "pager substitution and elapsed time");
+        pager.AddMessage("B", 100, 1);
+        pager.AddMessage("A", 100, 2);
+        pager.Process(2400, false);
+        Require(pager.Display() == "A" && pager.Count() == 3, "pager priority");
+        pager.Process(100, false);
+        Require(pager.Display() == "Pay $12500", "pager preemption");
+        pager.Process(1000, false);
+        pager.Process(2400, false);
+        Require(pager.Display() == "B", "pager FIFO");
+        pager.Process(100, true);
+        Require(!pager.IsDisplayed() && pager.Display().empty() && pager.Count() == 1, "pager hidden");
+        Require(!pager.Process(2400, false) && pager.Display() == "B", "pager redisplay without another beep");
+        pager.Process(100, false);
+        Require(!pager.Count() && pager.Display().empty(), "pager completion");
+        for (unsigned i = 0; i < CPager::MaxMessages; ++i)
+            Require(pager.AddMessage("item", 100, 1), "pager queue");
+        Require(!pager.AddMessage("overflow", 100, 1) && !pager.AddMessage("~1~", 100, 2, 1) &&
+                    pager.AddMessage("urgent", 100, 2) && pager.Count() == 8,
+                "pager capacity");
+        pager.ClearMessages();
+        Require(!pager.Count() && pager.Display().empty(), "clear pager");
+        Require(pager.IsDisplayed(), "pager remains on screen while sliding out");
+        for (int frame = 0; frame < 200; ++frame)
+            pager.Process(20, false);
+        Require(!pager.IsDisplayed(), "pager fully retracted");
+    }
+    // Replay GAMHELP's actual timed call. A help box alone must not cancel
+    // its wait, but a pager sliding into view must still interrupt the hint.
+    for (bool interrupt : {false, true})
+    {
+        CScriptVM vm(im);
+        auto& hint = vm.StartNewScript(0x1ac88);
+        const auto call = vm.ReadCommand(hint);
+        Require(call.op == COMMAND_ARGS_037B && call.args.at(1).val.str == "H_HUD04", "timed hint call");
+        const int duration = call.args.at(2).AsInt();
+        CPager pager;
+        bool shown = false, cleared = false;
+        vm.m_Engine = [&](CRunningScript& t, const tScriptCommand& d)
+        {
+            switch (d.op)
+            {
+            case COMMAND_PRINT_HELP_FOREVER:
+                Require(!shown && d.args[0].val.str == call.args[1].val.str, "timed hint start");
+                shown = true;
+                break;
+            case COMMAND_CLEAR_HELP:
+                cleared = true;
+                break;
+            case COMMAND_GET_GAME_TIMER:
+                d.args[0].Set(i32(vm.m_nClock));
+                break;
+            case COMMAND_IS_CHAR_DEAD:
+            case COMMAND_HAS_PLAYER_BEEN_ARRESTED:
+                t.UpdateCompareFlag(false, d.neg);
+                break;
+            case COMMAND_IS_HELP_MESSAGE_BEING_DISPLAYED:
+                Require(shown, "pager query before help");
+                t.UpdateCompareFlag(pager.IsDisplayed(), d.neg);
+                break;
+            default:
+                return false;
+            }
+            return true;
+        };
+        for (int count = 0; count < 50000 && !cleared; ++count)
+        {
+            if (vm.ProcessNextCommand(hint) != CScriptVM::Yield)
+                continue;
+            vm.m_nClock += 10;
+            if (interrupt && vm.m_nClock == 1000)
+                pager.AddMessage("Page", 100, 1);
+            pager.Process(10, false);
+        }
+        Require(shown && cleared && vm.m_nClock == (interrupt ? 1000 : duration), "GAMHELP timing");
+        std::cout << "Verified timed help " << vm.m_nClock << " ms, pager=" << interrupt << "\n";
+    }
+    {
+        CScriptVM vm(im);
+        auto& contact = vm.StartNewScript(0x2e8b8);
+        contact.m_nBase = 7; // The caller reserves seven locals before entering the contact routine.
+        auto& vars = contact.m_aLocalVars;
+        vars[8].str = "JER_AXX";
+        vars[9] = 2;
+        Require(vm.ReadCommand(contact).op == COMMAND_GET_INTEGER_NUMBER_IN_STRING, "contact title command");
+        Require(vm.ProcessNextCommand(contact) == CScriptVM::Continue && vars[8].str == "JER_A02",
+                "contact title did not include its mission number");
+        auto title = vm.ReadCommand(contact);
+        Require(title.op == COMMAND_PRINT_BIG && title.args[0].val.str == "JER_A02", "contact title handoff");
+    }
+    {
+        CScriptVM vm(im);
+        auto& thread = vm.StartNewScript(0x43082, 7);
+        auto sphere = vm.ReadCommand(thread);
+        Require(sphere.op == COMMAND_ADD_SPHERE && sphere.args[3].AsFloat() == 5.f && sphere.args[4].index == 5373,
+                "airport script sphere signature");
+        thread.m_nCurrentIP = 0x43de0;
+        Require(vm.ReadCommand(thread).args.back().AsInt() == 0, "airport uses an explicit sphere");
+        thread.m_nCurrentIP = 0x4534a;
+        auto locate = vm.ReadCommand(thread);
+        Require(locate.op == COMMAND_LOCATE_CHAR_ANY_MEANS_2D && locate.args[3].AsFloat() == 10.f &&
+                    locate.args.back().AsInt() == 1,
+                "barracks locate flag");
+
+        CScriptMarkers markers;
+        const CVector origin{-1834.505f, -295.3244f, 13.2756f}, a{-1838.943f, -352.461f}, b{-1557.664f, -301.137f};
+        const CVector fort{-1720.85f, -301.095f, 15.0618f};
+        Require(fort.IsWithinAngledArea(origin, a, b, 10) && fort.IsWithinAngledArea(origin, b, a, 10),
+                "Fort Baxter marker missed by skew area");
+        Require(!(fort + CVector{0, 10, 0}).IsWithinAngledArea(origin, a, b, 10) &&
+                    !(fort + CVector{0, 0, 10}).IsWithinAngledArea(origin, a, b, 10) &&
+                    !fort.IsWithinAngledArea(origin, a, a, 10),
+                "invalid angled area match");
+        const CVector point{20.f, -30.f, 14.f}, flat{20.f, -30.f, -1000.f};
+        markers.AddBlip(1, 100, &point, 0);
+        markers.AddBlip(2, 200, nullptr, 0);
+        Require(markers.Collect(0).size() == 1 && markers.Collect(0).front().radius == 2.f, "destination default");
+        markers.SetDisplay(1, 2);
+        Require(markers.Collect(0).empty(), "radar-only objective");
+        markers.SetDisplay(1, 3);
+        markers.Highlight(100, flat, 10.f, 0);
+        markers.Highlight(100, flat, 10.f, 0);
+        const auto& active = markers.Collect(0);
+        Require(active.size() == 1 && active.front().radius == 10.f && active.front().position.z == point.z,
+                "2D objective must take height from blip and radius from locate");
+        auto renderId = active.front().id;
+        markers.Highlight(100, flat, 10.f, 0);
+        Require(markers.Collect(0).front().id == renderId, "unstable native pulse");
+        Require(markers.Collect(0).front().radius == 2.f, "one-frame marker persisted");
+        markers.AddNativeSphere(1, 100, point);
+        markers.Highlight(100, flat, 10.f, 0);
+        Require(markers.Collect(0).empty(), "duplicate explicit sphere");
+        Require(markers.RemoveNativeSphere(1) && markers.Collect(0).empty(), "removed sphere resurrected");
+        markers.AddNativeSphere(3, 100, point);
+        markers.AddBlip(4, 100, &point, 0);
+        Require(markers.Collect(0).empty(), "sphere before blip");
+        markers.Highlight(100, {11, 12, 13}, 3.f, 0);
+        int interior = markers.AddAreaSphere(200, point, 1.f, 110);
+        auto released = markers.Release(100);
+        Require(released.blips == std::vector<int>{1, 4} && released.spheres == std::vector<int>{3} &&
+                    markers.Collect(0).empty(),
+                "mission cleanup");
+        Require(markers.HasBlip(2) && markers.Collect(110).size() == 1, "shared script marker lost");
+        markers.RemoveAreaSphere(interior);
+        Require(markers.Collect(110).empty(), "interior sphere persisted");
+        markers.AddBlip(5, 300, &point, 0);
+        markers.AddNativeSphere(3, 200, point);
+        Require(markers.Collect(0).empty(), "overlapping native marker");
+        markers.Release(200);
+        Require(markers.Collect(0).size() == 1, "another thread suppressed the objective after cleanup");
+        markers.AddBlip(5, 400, nullptr, 0);
+        Require(markers.Collect(0).empty() && markers.RemoveBlip(5) && !markers.RemoveBlip(5),
+                "reused blip handle");
+        CScriptMarkers radar;
+        const CVector nearPoint{1.f, 0.f, 0.f}, edgePoint{3.f, 4.f, 0.f};
+        radar.AddBlip(10, 100, &nearPoint, 110);
+        radar.AddBlip(11, 100, &edgePoint, 110);
+        Require(radar.MarkExteriorBlips({}, 5.f) == 1 && radar.Collect(0).size() == 1 &&
+                    radar.Collect(110).size() == 1,
+                "blip radius boundary");
+        Require(radar.MarkExteriorBlips({}, 0.f) == 1 && radar.MarkExteriorBlips({}, 0.f) == 0 &&
+                    radar.Collect(110).empty() && radar.Collect(0).size() == 2,
+                "zero-radius blip classification");
+        radar.Release(100);
+        radar.AddBlip(11, 200, &nearPoint, 110);
+        Require(radar.MarkExteriorBlips({}, 0.f) == 1 && radar.RemoveBlip(11),
+                "blip classification survived reuse");
+        std::cout << "Verified SCM objective flags, cylinder priority, display, area and lifetime\n";
+    }
+    CScriptImage split;
+    split.Load("build/sandbox/update/gtavcs/data", true);
+    Require(split.m_Bytes.size() == 248547 && split.m_Segments.size() == 101, "resident size");
+    Require(std::equal(split.m_Bytes.begin(), split.m_Bytes.end(), im.m_Bytes.begin()), "resident code");
+    bool denied = false;
+    try
+    {
+        split.Read<u8>(split.m_Offsets[7]);
+    }
+    catch (const std::runtime_error&)
+    {
+        denied = true;
+    }
+    Require(denied, "unmounted mission was readable");
+    int reads = 0;
+    split.m_OnSegment = [&](u32 id, u32 pos, u32 n, const std::string& hash)
+    {
+        Require(id == 7 && pos == 261174 && n == 23532 && hash.size() == 64, "wrong script range");
+        reads++;
+    };
+    CScriptVM mm(split);
+    auto& main = mm.StartNewScript(0x7a96);
+    Require(mm.ProcessNextCommand(main) == CScriptVM::Yield && mm.m_Active.back()->m_nMissionId == 7,
+            "mission launch");
+    split.LoadMission(7);
+    Require(reads == 1 && split.m_Segments[6].empty() && split.m_Segments[8].empty(), "non-demand load");
+    Require(
+        std::equal(split.m_Segments[7].begin(), split.m_Segments[7].end(), im.m_Bytes.begin() + im.m_Offsets[7]),
+        "JER_A1 bytes");
+    denied = false;
+    try
+    {
+        split.Read<u32>(split.m_Offsets[8] - 2);
+    }
+    catch (const std::runtime_error&)
+    {
+        denied = true;
+    }
+    Require(denied, "cross-boundary read");
+    split.m_Digests[0] ^= 1;
+    denied = false;
+    try
+    {
+        split.LoadMission(0);
+    }
+    catch (const std::runtime_error&)
+    {
+        denied = true;
+    }
+    Require(denied && split.m_Segments[0].empty(), "bad hash accepted");
+    for (int ready : {0, 1})
+    {
+        CScriptVM vm(im);
+        auto& t = vm.StartNewScript(0x414aa, 7);
+        t.m_aLocalVars[0].str = "query";
+        for (int i = 0; i < 5; i++)
+            vm.m_aScriptSpace[1542 + i] = 1;
+        if (ready)
+        {
+            vm.m_aScriptSpace[1542] = 4;
+            vm.m_aScriptSpace[1547].str = "query";
+        }
+        Require(vm.ReadCommand(t).op == 0x37a, "wrong predicate");
+        for (int i = 0; i < 150; i++)
+        {
+            Require(vm.ProcessNextCommand(t) == CScriptVM::Continue, "unexpected yield");
+            if (t.m_Stack.empty())
+                break;
+        }
+        Require(t.m_Stack.empty() && t.m_nBase == 0 && t.m_nCurrentIP == 0x414b5, "bad return frame");
+        Require(t.m_bCondition == !ready, "037A must invert the audio-ready result");
+        vm.ProcessNextCommand(t);
+        Require(t.m_nCurrentIP == (ready ? 0x414e1 : 0x414bc), "bad load branch");
+    }
+    std::cout << "Verified both outcomes of 037A and nested 037B\n";
+    // Exercise only the exterior preload routine with mock I/O. It must
+    // yield at the first sampling wait. Nothing here can advance a game.
+    CScriptVM vm(im);
+    auto& t = vm.StartNewScript(0x43ab4, 7);
+    vm.m_aScriptSpace[5506] = 771;
+    vm.m_aScriptSpace[5507] = 1027;
+    int requests = 0;
+    std::string key;
+    vm.m_Engine = [&](CRunningScript&, const tScriptCommand& d)
+    {
+        switch (d.op)
+        {
+        case COMMAND_CLEAR_MISSION_AUDIO:
+        case COMMAND_UNKNOWN_MISSION_AUDIO_SLOT_COMMAND_751F:
+        case 0x4eb:
+        case COMMAND_IS_CHAR_DEAD:
+            return true;
+        case COMMAND_GET_FREE_MISSION_AUDIO_SLOT:
+            d.args[0].Set(requests);
+            return true;
+        case COMMAND_UNKNOWN_AUDIO_COMMAND_6363:
+            Require(d.args.at(2).AsInt() == requests, "audio slot mismatch");
+            key = d.args[0].val.str;
+            requests++;
+            return true;
+        default:
+            throw std::runtime_error("unexpected command " + std::to_string(d.op));
+        }
+    };
+    for (int i = 0; i < 400; i++)
+        if (vm.ProcessNextCommand(t) != CScriptVM::Continue)
+            break;
+    Require(requests == 1 && key == "JERA1AA", "exterior cue lookup");
+    Require(t.m_nWake == 0 && !t.m_bFinished, "wait for AUDIMON");
+    std::cout << "Verified initial exterior preload\n";
+    return 0;
+}
+catch (const std::exception& e)
+{
+    std::cerr << e.what() << "\n";
+    return 1;
+}

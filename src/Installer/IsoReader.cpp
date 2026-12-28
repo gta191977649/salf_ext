@@ -1,0 +1,226 @@
+#include "Installer/IsoReader.h"
+namespace vcs::install
+{
+    u32 Word(View src, size_t at)
+    {
+        Require(at <= src.size() && src.size() - at >= 4, "truncated record");
+        u32 value;
+        memcpy(&value, src.data() + at, 4);
+        return value;
+    }
+
+    std::string NameAt(View src, size_t at, size_t n)
+    {
+        Require(at <= src.size() && n <= src.size() - at, "truncated name");
+        auto p = reinterpret_cast<const char*>(src.data() + at);
+        return std::string(p, strnlen(p, n));
+    }
+
+    tDiscExtent CISOReader::ReadExtent(View dir, size_t pos)
+    {
+        return {Size(Word(dir, pos + 2)) * 2048, Word(dir, pos + 10)};
+    }
+
+    CISOReader::CISOReader(const fs::path& path) : m_File(path, std::ios::binary)
+    {
+        static_assert(sizeof(std::streamoff) >= 8);
+        Require(bool(m_File), "Place the US PS2 disc at update\\gtavcs\\gtavcs.iso");
+        m_Length = fs::file_size(path);
+        auto header = Read({16 * 2048, 2048});
+        Require(NameAt(header, 0, 7) == "\1CD001\1" && header[128] == 0 && header[129] == 8,
+                "Expected ISO9660 PS2 disc");
+        m_Root = ReadExtent(header, 156);
+        auto cnf = Read(Find("SYSTEM.CNF"));
+        Require(NameAt(cnf, 0, cnf.size()).find("SLUS_215.90") != std::string::npos, "Expected SLUS-21590 USA");
+        Require(Hash256(Read(Find("SLUS_215.90"))) == exeHash, "Unsupported SLUS-21590 version");
+    }
+
+    void CISOReader::Fetch(Size offset, u8* data, u32 bytes)
+    {
+        Require(offset <= m_Length && bytes <= m_Length - offset, "extent outside disc");
+        Require(bool(m_File.seekg(offset).read(reinterpret_cast<char*>(data), bytes)), "ISO read failed");
+    }
+
+    Bytes CISOReader::Read(tDiscExtent ext)
+    {
+        Require(ext.size > 0 && ext.size <= 16 * 1024 * 1024, "oversized ISO metadata");
+        Bytes data(ext.size);
+        Fetch(ext.at, data.data(), ext.size);
+        return data;
+    }
+
+    tDiscExtent CISOReader::Find(const std::string& path)
+    {
+        auto ext = m_Root;
+        size_t start = 0;
+        for (;;)
+        {
+            auto stop = path.find('/', start);
+            auto part = path.substr(start, stop - start);
+            auto block = Read(ext);
+            bool found = false;
+            for (size_t i = 0; i < block.size();)
+            {
+                unsigned n = block[i];
+                if (!n)
+                {
+                    i = (i / 2048 + 1) * 2048;
+                    continue;
+                }
+                Require(n >= 34 && n <= block.size() - i && 33 + block[i + 32] <= n, "invalid ISO directory");
+                auto name = NameAt(block, i + 33, block[i + 32]);
+                if (name.substr(0, name.find(';')) == part)
+                {
+                    Require(bool(block[i + 25] & 2) == (stop != std::string::npos) && !(block[i + 25] & 128),
+                            "unexpected ISO record");
+                    ext = ReadExtent(block, i);
+                    Require(ext.at <= m_Length && ext.size <= m_Length - ext.at, "bad ISO file range");
+                    found = true;
+                    break;
+                }
+                i += n;
+            }
+            Require(found, "missing disc file: " + path);
+            if (stop == std::string::npos)
+                return ext;
+            start = stop + 1;
+        }
+    }
+
+    Bytes RawDigest(View data)
+    {
+        BCRYPT_ALG_HANDLE alg = nullptr;
+        BCRYPT_HASH_HANDLE h = nullptr;
+        Bytes out(32);
+        auto rc = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+        if (!rc)
+            rc = BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0);
+        if (!rc)
+            rc = BCryptHashData(h, const_cast<u8*>(data.data()), data.size(), 0);
+        if (!rc)
+            rc = BCryptFinishHash(h, out.data(), out.size(), 0);
+        if (h)
+            BCryptDestroyHash(h);
+        if (alg)
+            BCryptCloseAlgorithmProvider(alg, 0);
+        Require(!rc, "SHA-256 failure");
+        return out;
+    }
+
+    Bytes MissionDigests(View src)
+    {
+        // Preserve the eight-byte header. Offsets in the table are relative to the payload.
+        auto code = src.subspan(8);
+        auto model = Word(code, 3), table = Word(code, model + 3), n = Word(code, table + 16);
+        Require(n == 101 && Word(code, table + 3) == table + 20 + 4 * n, "unsupported mission table");
+        Bytes list;
+        for (u32 i = 0; i < n; i++)
+        {
+            auto begin = Word(code, table + 20 + 4 * i);
+            auto end = i + 1 < n ? Word(code, table + 24 + 4 * i) : code.size();
+            Require(begin < end && end <= code.size() && end - begin <= Word(src, 4), "mission range");
+            auto h = RawDigest(code.subspan(begin, end - begin));
+            list.insert(list.end(), h.begin(), h.end());
+        }
+        Require(Hash256(list) == "fd350cbc2098cf6620e24e3d9464697d24fcead488c94918605df0ed1c1da8df",
+                "mission table mismatch");
+        return list;
+    }
+
+    Text GxtTable(View src, const std::string& table)
+    {
+        size_t n = Word(src, 4);
+        Require(NameAt(src, 0, 4) == "TABL" && !(n % 12) && n <= src.size() - 8, "GXT directory");
+        for (size_t p = 8; p < 8 + n; p += 12)
+        {
+            if (NameAt(src, p, 8) != table)
+                continue;
+            size_t k = Word(src, p + 8) + (table == "MAIN" ? 0 : 8);
+            Require(NameAt(src, k, 4) == "TKEY", "GXT TKEY");
+            size_t size = Word(src, k + 4), t = k + 8 + size;
+            Require(!(size % 12) && NameAt(src, t, 4) == "TDAT", "GXT TDAT");
+            size_t end = t + 8 + Word(src, t + 4);
+            Require(end <= src.size(), "GXT size");
+            Text results;
+            for (size_t i = k + 8; i < t; i += 12)
+            {
+                std::string s;
+                size_t a = t + 8 + Word(src, i);
+                Require(a < end && !(a & 1), "GXT text offset");
+                for (; a + 1 < end; a += 2)
+                {
+                    unsigned c = src[a] + 256 * src[a + 1];
+                    if (!c)
+                        break;
+                    s += char(c < 128 ? c : '?');
+                }
+                results[NameAt(src, i + 4, 8)] = s;
+            }
+            return results;
+        }
+        throw std::runtime_error("Missing text section " + table);
+    }
+
+    std::string StationNames(const Text& main)
+    {
+        std::string result;
+        for (unsigned i = 0; i <= 9; i++)
+        {
+            auto& label = main.at(i == 9 ? "FEA_NON" : "FEA_FM" + std::to_string(i));
+            Require(!label.empty() && label.size() < 40, "bad radio label");
+            result += label + "\r\n";
+        }
+        return result;
+    }
+
+    std::string ScriptText(Text main, const Text& extra)
+    {
+        for (auto& [k, v] : extra)
+            main[k] = v;
+        const Text keys = {{"VEEE", "F / ENTER"},  {"VEACC", "W"},     {"VEBRK", "S"},    {"SWIMD", "W A S D"},
+                           {"PEDSPRINT", "SPACE"}, {"VECRS", "[ / ]"}, {"VEHB", "S"},     {"VELL", "Q"},
+                           {"VELR", "E"},          {"VEWEP", "LMB"},   {"VEWEI", "W / S"}};
+        std::string out;
+        for (auto& [k, v] : main)
+        {
+            if (k.empty() || v.empty() ||
+                !std::all_of(k.begin(), k.end(), [](unsigned char c) { return isalnum(c) || c == '_'; }))
+                continue;
+            size_t p = 0;
+            while ((p = v.find("~k~", p)) != std::string::npos)
+            {
+                auto from = v.find_first_not_of(" \r\t\n", p + 3);
+                if (from == std::string::npos || v[from] != '~')
+                {
+                    p += 3;
+                    continue;
+                }
+                auto to = v.find('~', from + 1);
+                if (to == std::string::npos)
+                    break;
+                auto key = v.substr(from + 1, to - from - 1);
+                auto text = keys.contains(key) ? keys.at(key) : key;
+                v.replace(p, to - p + 1, text);
+                p += text.size();
+            }
+            std::istringstream words(v);
+            std::string token;
+            out += k + '\t';
+            bool first = true;
+            while (words >> token)
+            {
+                if (!first)
+                    out += ' ';
+                out += token;
+                first = false;
+            }
+            out += "\r\n";
+        }
+        return out;
+    }
+
+    Bytes AsBytes(const std::string& s)
+    {
+        return Bytes(s.begin(), s.end());
+    }
+} // namespace vcs::install

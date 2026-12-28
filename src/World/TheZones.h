@@ -1,0 +1,75 @@
+#pragma once
+#include "Scripts/Script.h"
+#include "Core/Vector.h"
+
+namespace vcs
+{
+    class CWorld;
+    class CTheZones
+    {
+        struct tPopulation
+        {
+            std::array<int, 11> peds{}, cars{};
+            std::array<int, 13> civilian{};
+            int group = -1;
+        };
+        struct tZone
+        {
+            std::string name;
+            int type;
+            CVector min, max;
+            int level;
+            std::array<tPopulation, 2> population;
+            bool Contains(CVector p) const;
+        };
+        struct tSite
+        {
+            CVector pos;
+            float radians;
+            int owner = -1, type = 0, scale = 0, condition = 0, state = 0;
+            bool damaged = false;
+        };
+        struct tGang
+        {
+            int model[2]{-1, -1}, car = -1;
+            u8 percent = 0, ratio = 0;
+            uint16_t values[2]{};
+        };
+        struct tStats
+        {
+            int jumps = 0, totalJumps = 0, totalRampages = 0, exported = 0, totalExports = 0;
+            uint16_t balloons = 0, totalBalloons = 0;
+            float weaponSpending = 0.f;
+            u32 empireDevelopment = 0, empireRepair = 0;
+            bool showEmpire = false;
+            std::array<bool, 3> unlocks{};
+            std::array<u8, 4> owned{};
+            std::array<u8, 6> businessSites{};
+        } m_Stats;
+        std::vector<tZone> m_Zones;
+        std::vector<tZone> m_LevelZones;
+        std::vector<tSite> m_Sites;
+        std::array<tGang, 10> m_Gangs;
+        std::array<std::array<u8, 4>, 10> m_Colours{};
+        std::array<std::array<int, 4>, 10> m_SavedGangs{};
+        std::array<u8, 10> m_SavedCops{};
+        bool m_bBound = false, m_bSavedPlane = false;
+        std::map<std::string, std::string> m_AreaLabels;
+        const char* m_pAreaLabel = nullptr;
+        bool m_bDisplayArea = true;
+        std::vector<std::pair<CVector, CVector>> m_Crossings;
+        int m_nLevel = 1;
+        const tZone& ZoneAt(CVector p, bool info) const;
+        const tZone& Info(CVector p) const { return ZoneAt(p, true); }
+        int Level(CVector p) const;
+        int StreamSite(CWorld& world, int index);
+
+    public:
+        ~CTheZones();
+        void Initialise(std::ostream& log);
+        bool ProcessCommand(CWorld& world, CRunningScript& t, const tScriptCommand& d);
+        bool m_bGenerateCars = false, m_bAllowPlanes = true;
+        int PedType(int requested, int model) const;
+        void Update(CWorld& world, CVector pos);
+    };
+} // namespace vcs

@@ -1,0 +1,17 @@
+#pragma once
+#include <cstdint>
+struct IDirect3DDevice9;
+
+namespace vcs
+{
+    class CFrameCounter
+    {
+    public:
+        unsigned Sample(std::uint64_t now);
+        void Draw(IDirect3DDevice9* device, std::uint64_t now);
+
+    private:
+        std::uint64_t m_nStart = 0, m_nPrevious = 0;
+        unsigned m_nFrames = 0, m_nRate = 0;
+    };
+} // namespace vcs
