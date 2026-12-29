@@ -4,10 +4,44 @@ import struct
 import unittest
 
 from tools.Validation.check_mission import check_execution
+from tools.Validation.check_stories import SCRIPT, check_handoff
 from tools.Validation.story import verify_story
 
 
 from tools.Validation.check_scripted_shots import inspect as inspect_shots
+
+
+class TestLcsHandoff(unittest.TestCase):
+    session = """PROBE schedule forward 780ms after control at ms=7000
+PROBE frame ms=199999 sample=0 size=800x600
+PROBE frame ms=200000 sample=0 size=800x600
+"""
+    trace = f"""BUILD asi=current scm={SCRIPT}
+PACK LCS5 strict resident_sha256={'a'*64}
+resident_sha256={'a'*64} mode=strict
+CUTSCENE started scene=INTRO duration=1
+CUTSCENE released scene=INTRO frame=3400 skipped=0
+CUTSCENE started scene=HOMSWET duration=1
+CUTSCENE released scene=HOMSWET frame=4450 skipped=0
+CONTROL 1 VIC1 m=9 ip=0x1 op=01b9 $536=0 1
+PLAYER control requested=1 observed=1
+GROUND handoff player=1,2,3 z=2 model=123 area=0 collision=1
+TICK ms=7100 threads=1 padlock=0 pos=1,2,3
+MOVE x=0 y=-128 lock=0 player=1,2,3
+MOVE x=0 y=0 lock=0 player=4,6,3
+TICK ms=10000 threads=1 padlock=0 pos=4,6,3
+"""
+
+    def test_first_steerable_frame(self):
+        self.assertEqual(check_handoff(self.session, self.trace, 'current'), 5)
+        for before, after in [('skipped=0', 'skipped=1'), ('observed=1', 'observed=0'),
+                              ('model=123', 'model=0'), ('area=0', 'area=2'), ('z=2', 'z=-50'),
+                              ('4,6,3', '1,2,3'), ('4,6,3', '4,6,-50'), ('ms=7100', 'ms=5000'),
+                              ('asi=current', 'asi=old'), ('lock=0', 'lock=32')]:
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                check_handoff(self.session, self.trace.replace(before, after), 'current')
+        with self.assertRaises(ValueError):
+            check_handoff(self.session, self.trace + 'HALT unknown opcode', 'current')
 
 
 class TestScriptedShots(unittest.TestCase):

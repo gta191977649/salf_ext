@@ -15,6 +15,21 @@ using namespace stories;
 int main(int argc, char** argv)
 try
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--check-startup")
+    {
+        const auto root = fs::absolute("build/sandbox/update");
+        for (auto title : {eStory::VCS, eStory::LCS})
+        {
+            const auto start = GetTickCount64();
+            const bool lcs = title == eStory::LCS;
+            const bool ready = lcs ? install::VerifiedLcsInstallUnchanged(root / "gtalcs")
+                                   : install::VerifiedInstallUnchanged(root / "gtavcs");
+            std::cout << (lcs ? "LCS" : "VCS") << " reusable=" << ready << " ms=" << GetTickCount64() - start
+                      << '\n';
+            Require(ready, "Expected a published installation");
+        }
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--audit-lcs-sfx")
     {
         const auto root = fs::absolute("build/sandbox/update/gtalcs");
@@ -26,9 +41,13 @@ try
         std::cout << "Combined LCS inventory " << Hash256(files) << '\n';
         return 0;
     }
-    if (argc == 2 && (std::string_view(argv[1]) == "--install-lcs" || std::string_view(argv[1]) == "--verify-lcs"))
+    const bool repairLcs =
+        argc == 3 && std::string_view(argv[1]) == "--install-lcs" && std::string_view(argv[2]) == "--repair";
+    if (repairLcs || (argc == 2 && (std::string_view(argv[1]) == "--install-lcs" ||
+                                    std::string_view(argv[1]) == "--verify-lcs")))
     {
         install::CGameInstaller task(fs::absolute("build/sandbox/update/gtalcs"));
+        task.m_bConsent = repairLcs;
         install::InstallLcs(task, std::string_view(argv[1]) == "--verify-lcs");
         std::cout << "Verified LCS assets: " << task.m_nVerifiedMembers << " IMG entries, " << task.m_nWritten
                   << " written, " << task.m_nReused << " reused, 118 original script segments\n";
@@ -83,7 +102,7 @@ try
         if (!coreOnly)
             install::ValidateRuntimeFiles(pack);
         Require(install::Ready(pack), "invalid core receipt");
-        tTrafficData::Read(pack/tTrafficData::FileName);
+        tTrafficData::Read(pack / tTrafficData::FileName);
         if (fs::exists(pack / "txd/loadsc0.txd"))
             for (unsigned i = 0; i < install::SplashCount; ++i)
             {
@@ -126,7 +145,8 @@ try
             }
             if (std::string_view(path) == "fonts.txd")
                 Require(names.contains("pagertext") && names.contains("gametext") &&
-                            fs::file_size(pack / "data/fonts.dat") == 195 * 14, "missing VCS fonts or metrics");
+                            fs::file_size(pack / "data/fonts.dat") == 195 * 14,
+                        "missing VCS fonts or metrics");
             if (std::string_view(path) == "hud.txd")
                 Require(names.contains("pager"), "missing VCS pager sprite");
             Require(p + 12 == txd.size() && names.size() == count, "invalid HUD records");

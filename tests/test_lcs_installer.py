@@ -4,12 +4,13 @@ import math
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 from tools.Installer.lcs_disc import TABLES, directory, inflate
 from tools.Installer.lcs_media import NAMED_BONES, position_sampler, records, transform
-from tools.Installer.lcs_package import IMAGE, VERSION, convert, inventory
-from tools.Installer.lcs_runtime import Cell, local
+from tools.Installer.lcs_package import IMAGE, VERSION, convert, inventory, move_stage
+from tools.Installer.lcs_runtime import Cell, PHYSICAL_DRAW_DISTANCE, local
 
 
 def example():
@@ -27,6 +28,38 @@ def example():
 
 
 class LcsReaderTests(unittest.TestCase):
+    def test_status_publish_retries_sharing_violation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = (Path(folder)/name for name in ('status.tmp','status'))
+            target.write_bytes(b'previous')
+            source.write_bytes(b'next')
+            with patch.object(Path, 'replace', side_effect=[PermissionError(), None]) as publish, \
+                    patch('tools.Installer.lcs_package.time.sleep') as sleep:
+                move_stage(source, target, replace=True)
+                self.assertEqual(publish.call_count, 2)
+                sleep.assert_called_once_with(.1)
+            self.assertEqual(target.read_bytes(), b'previous')
+            move_stage(source, target, replace=True)
+            self.assertEqual(target.read_bytes(), b'next')
+
+    def test_collision_cells_fit_sa_work_buffers(self):
+        self.assertLessEqual(PHYSICAL_DRAW_DISTANCE * 1.8, 300)
+        cell = Cell((32, 32, 0))
+        cell.sources = [(1, None)]
+        cell.spheres = [(i, 1, 2, 3, 0, 1) for i in range(257)]
+        cell.vertices = {(i, i+1, i+2): i for i in range(603)}
+        cell.triangles = [(i, i+1, i+2, i%64) for i in range(601)]
+        parts = list(cell.parts())
+        self.assertEqual([len(p.spheres) for p in parts], [128, 128, 1])
+        self.assertEqual([len(p.triangles) for p in parts], [600, 1, 0])
+        self.assertEqual([s for p in parts for s in p.sources], cell.sources)
+        self.assertEqual([s for p in parts for s in p.spheres], cell.spheres)
+
+        def faces(part):
+            points = list(part.vertices)
+            return [(points[a], points[b], points[c], surface) for a, b, c, surface in part.triangles]
+        self.assertEqual([f for p in parts for f in faces(p)], faces(cell))
+
     def test_collision_cell_preserves_rotated_world_coordinates(self):
         matrix = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 110, 125, 5, 0]
         cell = Cell((96, 96, 0))
@@ -100,6 +133,39 @@ class LcsReaderTests(unittest.TestCase):
                 convert(root/IMAGE, work, None)
             self.assertEqual((root/IMAGE).read_bytes(), b'bad iso')
             self.assertFalse((work/'files.lst').exists())
+
+    def test_splash_precedes_model_conversion_without_reordering_receipt(self):
+        from tools.Installer import lcs_package as package
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'gtalcs'
+            work = root/'.install'/VERSION/'decoder'
+            work.mkdir(parents=True)
+            image = root/IMAGE
+            image.write_bytes(b'fixture')
+            calls = []
+
+            def stage(key):
+                def generate(*args):
+                    calls.append(key)
+                    folder = next(arg for arg in args if isinstance(arg, Path) and arg.name == 'out')
+                    (folder/key).write_bytes(b'fixture')
+                return generate
+
+            stages = ('tables', 'models', 'world', 'animations', 'scenes', 'textures',
+                      'particles', 'audio', 'runtime', 'host_files')
+            with patch.multiple(package, LcsDisc=lambda path: object(), DISC_HASH=package.digest(image),
+                                **{key: stage(key) for key in stages}), patch.object(package.shutil, 'disk_usage') as space:
+                space.return_value.free = 5 << 30
+                convert(image, work, None)
+                self.assertEqual(calls[0], 'textures')
+                records = (work/'files.lst').read_text().splitlines()[1:]
+                self.assertEqual([row.split()[0] for row in records],
+                                 ['tables', 'models', 'world', 'animation', 'animation',
+                                  'textures', 'particles', 'audio', 'runtime9', 'host7'])
+                calls.clear()
+                convert(image, work, None)
+                self.assertFalse(calls)
 
     def test_inventory_detects_equal_length_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:

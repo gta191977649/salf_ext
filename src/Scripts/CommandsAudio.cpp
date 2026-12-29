@@ -1,14 +1,13 @@
 #include "Animation/AnimBlendAssociation.h"
-#include "Game/VCS/ScriptCommands.h"
 #include "Platform/SA/Addresses.h"
 #include "Cutscenes/CutsceneManager.h"
 #include "World/World.h"
+#include "Platform/SA/Host.h"
 #include "Core/FileMgr.h"
 #include "Cutscenes/CutsceneData.h"
 #include "Cutscenes/CutsceneAssets.h"
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     static u32 EmpireColour(const scm::tScriptCommand& d)
     {
         const auto& a = d.args;
@@ -39,50 +38,51 @@ namespace stories
         auto& a = d.args;
         int h = a.empty() ? 0 : a[0].AsInt();
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };
-        switch (d.op)
+        switch (d.operation)
         {
-        case COMMAND_LOAD_EMPIRE_HUD:
+        case scm::eOperation::LoadEmpireHud:
             return m_World.m_Hud.m_Empire.Load(t.m_nOwnerId);
-        case COMMAND_UNKNOWN_DISABLE_EMPIRE_DISPLAY:
+        case scm::eOperation::UnknownDisableEmpireDisplay:
             m_World.m_Hud.m_Empire.Unload();
             break;
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_8542:
+        case scm::eOperation::UnknownEmpireDisplayCommand8542:
             m_World.m_Hud.m_Empire.Clear();
             break;
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7317:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_91E4:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6B43:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_3866:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7217:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6438:
+        case scm::eOperation::UnknownEmpireDisplayCommand7317:
+        case scm::eOperation::UnknownEmpireDisplayCommand91e4:
+        case scm::eOperation::UnknownEmpireDisplayCommand6b43:
+        case scm::eOperation::UnknownEmpireDisplayCommand3866:
+        case scm::eOperation::UnknownEmpireDisplayCommand7217:
+        case scm::eOperation::UnknownEmpireDisplayCommand6438:
         {
             auto panel = m_World.m_Hud.m_Empire.Panel(h, t.m_nOwnerId);
             if (!panel)
                 return false;
-            if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6438)
+            if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand6438)
                 panel->labels.clear();
-            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7317)
+            else if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand7317)
                 panel->visible = a[1].AsInt() != 0;
-            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_91E4)
+            else if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand91e4)
             {
                 panel->x = a[1].AsInt();
                 panel->y = a[2].AsInt();
             }
-            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6B43)
+            else if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand6b43)
             {
                 panel->width = a[1].AsInt();
                 panel->height = a[2].AsInt();
             }
             else
             {
-                auto& colour = d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_3866 ? panel->background : panel->border;
+                auto& colour = d.operation == scm::eOperation::UnknownEmpireDisplayCommand3866 ? panel->background
+                                                                                               : panel->border;
                 colour = EmpireColour(d);
             }
             break;
         }
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_8527:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_0471:
-        case COMMAND_DRAW_EMPIRE_BOX_WITH_TEXT:
+        case scm::eOperation::UnknownEmpireDisplayCommand8527:
+        case scm::eOperation::UnknownEmpireDisplayCommand0471:
+        case scm::eOperation::DrawEmpireBoxWithText:
         {
             // 0x265E24, 0x265F58 and 0x26648C read the text or texture key first.
             auto& hud = m_World.m_Hud.m_Empire;
@@ -93,7 +93,7 @@ namespace stories
             tEmpireLabel label;
             label.x = a[2].AsInt();
             label.y = a[3].AsInt();
-            const bool image = d.op == COMMAND_DRAW_EMPIRE_BOX_WITH_TEXT;
+            const bool image = d.operation == scm::eOperation::DrawEmpireBoxWithText;
             if (image)
             {
                 label.width = a[4].AsInt();
@@ -106,7 +106,7 @@ namespace stories
                 if (it == table.end())
                     return false;
                 label.text = it->second;
-                if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_0471)
+                if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand0471)
                 {
                     const int count = a[4].AsInt();
                     if (count < 0 || count > 6)
@@ -122,32 +122,32 @@ namespace stories
             a.back().Set(id);
             break;
         }
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_5372:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7492:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_9274:
-        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_8917:
+        case scm::eOperation::UnknownEmpireDisplayCommand5372:
+        case scm::eOperation::UnknownEmpireDisplayCommand7492:
+        case scm::eOperation::UnknownEmpireDisplayCommand9274:
+        case scm::eOperation::UnknownEmpireDisplayCommand8917:
         {
             auto label = m_World.m_Hud.m_Empire.Find(h);
             if (!label)
                 return false;
-            if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_5372)
+            if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand5372)
                 label->colour = EmpireColour(d);
-            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7492)
+            else if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand7492)
                 label->scale = a[1].AsFloat();
-            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_9274)
+            else if (d.operation == scm::eOperation::UnknownEmpireDisplayCommand9274)
                 label->font = a[1].AsInt();
             else
                 label->alignment = a[1].AsInt();
             break;
         }
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_4817:
+        case scm::eOperation::UnknownAudioCommand4817:
             // 0x1C2030 sets the per-slot bit tested at 0x1C6B78 before
             // automatic release. Explicit release still takes precedence.
             if (h < 0 || h >= 5)
                 return false;
             m_RetainedSlots.insert(h);
             break;
-        case COMMAND_ADD_CONTINUOUS_SOUND:
+        case scm::eOperation::AddContinuousSound:
         {
             if (!a.at(4).ptr)
                 return false;
@@ -167,10 +167,10 @@ namespace stories
             m_World.m_Scripts.m_Log << "SFX loop id=" << a[3].AsInt() << " ref=" << handle << "\n";
             break;
         }
-        case COMMAND_REMOVE_SOUND:
+        case scm::eOperation::RemoveSound:
             m_Sounds.erase(h);
             break;
-        case COMMAND_ADD_ONE_OFF_SOUND:
+        case scm::eOperation::AddOneOffSound:
         {
             const int sound = a.at(3).AsInt();
             float distance = 0.f;
@@ -193,17 +193,17 @@ namespace stories
             m_nNextTone = (m_nNextTone + 1) % count;
             return tone.PlayEffect(sound, distance);
         }
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_7659:
+        case scm::eOperation::UnknownAudioCommand7659:
             m_nAudioMode = u8(h);
             break;
-        case COMMAND_CLEAR_PAGER:
+        case scm::eOperation::ClearPager:
             m_World.m_Hud.m_Pager.ClearMessages();
             m_World.m_Scripts.m_Log << "PAGER clear\n" << std::flush;
             break;
-        case COMMAND_ADD_PAGER_MESSAGE:
-        case COMMAND_ADD_PAGER_MESSAGE_WITH_NUMBER:
+        case scm::eOperation::AddPagerMessage:
+        case scm::eOperation::AddPagerMessageWithNumber:
         {
-            const bool numbered = d.op == COMMAND_ADD_PAGER_MESSAGE_WITH_NUMBER;
+            const bool numbered = d.operation == scm::eOperation::AddPagerMessageWithNumber;
             const size_t first = numbered ? 2 : 1;
             if (a.size() != first + 3 || a.back().AsInt() != 0)
                 return false;
@@ -219,13 +219,14 @@ namespace stories
                 number = a[1].AsInt();
             const bool added = pager.AddMessage(line->second, speed, priority, number);
             m_World.m_Scripts.m_Log << "PAGER " << (added ? "add " : "full ") << key << " speed=" << speed
-                                    << " priority=" << priority << " queued=" << pager.Count() << "\n" << std::flush;
+                                    << " priority=" << priority << " queued=" << pager.Count() << "\n"
+                                    << std::flush;
             break;
         }
-        case COMMAND_UNKNOWN_COMMAND_VCS_02AA:
+        case scm::eOperation::UnknownCommandVcs02aa:
             // The entire SLUS handler at 0x366DC8 is jr ra / move v0, zero.
             return a.empty();
-        case COMMAND_PLAY_END_OF_GAME_TUNE:
+        case scm::eOperation::PlayEndOfGameTune:
             try
             {
                 m_EndGameTune.Load(fs::path(rootDir) / "audio/THEME.wav");
@@ -239,22 +240,23 @@ namespace stories
             }
             m_World.m_Scripts.m_Log << "END_TUNE start stream=109 duration=" << m_EndGameTune.GetLength() << "\n";
             break;
-        case COMMAND_STOP_END_OF_GAME_TUNE:
+        case scm::eOperation::StopEndOfGameTune:
             m_EndGameTune.Close();
             m_EndGameTune.m_Bytes.clear();
             m_EndGameTune.m_Bytes.shrink_to_fit();
             m_World.m_Scripts.m_Log << "END_TUNE stop\n";
             break;
-        case COMMAND_START_CREDITS:
+        case scm::eOperation::StartCredits:
             if (!m_World.m_Hud.StartCredits(h))
                 return false;
             m_World.m_Scripts.m_Log << "CREDITS start section=" << h
-                                    << " lines=" << m_World.m_Hud.m_Credits.Lines().size() << "\n" << std::flush;
+                                    << " lines=" << m_World.m_Hud.m_Credits.Lines().size() << "\n"
+                                    << std::flush;
             break;
-        case COMMAND_ARE_CREDITS_FINISHED:
+        case scm::eOperation::AreCreditsFinished:
             test(!m_World.m_Hud.m_Credits.IsActive());
             break;
-        case COMMAND_PLAY_MISSION_PASSED_TUNE:
+        case scm::eOperation::PlayMissionPassedTune:
             if (h != 1)
                 return false;
             try
@@ -271,20 +273,21 @@ namespace stories
                 return false;
             }
             m_World.m_Scripts.m_Log << "MISSION_TUNE start MISCOM2 duration=" << m_PassedTune.GetLength()
-                                    << " mission=" << t.m_nMissionId << "\n" << std::flush;
+                                    << " mission=" << t.m_nMissionId << "\n"
+                                    << std::flush;
             break;
-        case COMMAND_CLEAR_BIG_MESSAGES:
+        case scm::eOperation::ClearBigMessages:
             reinterpret_cast<void(__cdecl*)(bool)>(sa::addr::ClearMessages)(false);
             break;
-        case COMMAND_PRINT_BIG:
-        case COMMAND_PRINT_WITH_NUMBER_BIG:
+        case scm::eOperation::PrintBig:
+        case scm::eOperation::PrintWithNumberBig:
         {
             // Contact threads can display a title before the mission segment starts.
             auto it = m_GameText.find(a[0].val.str);
             if (it == m_GameText.end())
                 return false;
             int style = std::clamp(a.back().AsInt() - 1, 0, 6);
-            if (d.op == COMMAND_PRINT_BIG)
+            if (d.operation == scm::eOperation::PrintBig)
                 reinterpret_cast<void(__cdecl*)(const char*, unsigned, int)>(sa::addr::AddBigMessage)(
                     it->second.c_str(), a[1].AsInt(), style);
             else
@@ -294,7 +297,7 @@ namespace stories
             m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << it->second << "\n" << std::flush;
             break;
         }
-        case COMMAND_CLEAR_THIS_PRINT:
+        case scm::eOperation::ClearThisPrint:
         {
             // SLUS 0x3DC160 clears by localized text. When neither GXT table
             // contains the key, 0x3FA310 returns the empty string at 0x4C2D68.
@@ -306,39 +309,42 @@ namespace stories
             reinterpret_cast<void(__cdecl*)(const char*)>(sa::addr::ClearThisPrint)(text);
             break;
         }
-        case COMMAND_PRINT:
-        case COMMAND_PRINT_SOON:
+        case scm::eOperation::Print:
+        case scm::eOperation::PrintSoon:
         {
             const auto it = m_Messages.find(a.at(0).val.str);
             if (it == m_Messages.end())
                 return false;
-            if (d.op == COMMAND_PRINT_SOON)
+            if (d.operation == scm::eOperation::PrintSoon)
                 ReserveNextBrief();
             reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(
                 sa::addr::AddMessageQueue)(it->second.c_str(), a.at(1).AsInt(), a.at(2).AsInt(), false);
             break;
         }
-        case COMMAND_PRINT_WITH_4_NUMBERS:
-        case COMMAND_PRINT_WITH_6_NUMBERS:
-        case COMMAND_PRINT_WITH_NUMBER:
-        case COMMAND_PRINT_WITH_NUMBER_NOW:
-        case COMMAND_PRINT_WITH_NUMBER_SOON:
-        case COMMAND_TEXT_2NUMBERS:
-        case COMMAND_TEXT_3NUMBERS_HIGHPRIORITY:
-        case COMMAND_PRINT_WITH_2_NUMBERS_NOW:
-        case COMMAND_TEXT_2NUMBERS_HIGHPRIORITY:
+        case scm::eOperation::PrintWith3Numbers:
+        case scm::eOperation::PrintWith4Numbers:
+        case scm::eOperation::PrintWith6Numbers:
+        case scm::eOperation::PrintWithNumber:
+        case scm::eOperation::PrintWithNumberNow:
+        case scm::eOperation::PrintWithNumberSoon:
+        case scm::eOperation::Text2numbers:
+        case scm::eOperation::Text3numbersHighpriority:
+        case scm::eOperation::PrintWith2NumbersNow:
+        case scm::eOperation::Text2numbersHighpriority:
         {
             const auto& key = a.at(0).val.str;
             const auto& table = m_Messages.contains(key) ? m_Messages : m_CaptionText;
             const auto line = table.find(key);
             if (line == table.end())
                 return false;
-            using PrintNumbers = void(__cdecl*)(const char*, unsigned, unsigned short, int, int, int, int, int, int, bool);
-            const auto print = reinterpret_cast<PrintNumbers>(d.op == COMMAND_PRINT_WITH_2_NUMBERS_NOW ||
-                                                              d.op == COMMAND_PRINT_WITH_NUMBER_NOW
-                                                                  ? sa::addr::AddMessageJumpQWithNumber
-                                                                  : sa::addr::AddMessageWithNumberQ);
-            if (d.op == COMMAND_PRINT_WITH_NUMBER_SOON)
+            using PrintNumbers =
+                void(__cdecl*)(const char*, unsigned, unsigned short, int, int, int, int, int, int, bool);
+            const auto print =
+                reinterpret_cast<PrintNumbers>(d.operation == scm::eOperation::PrintWith2NumbersNow ||
+                                                       d.operation == scm::eOperation::PrintWithNumberNow
+                                                   ? sa::addr::AddMessageJumpQWithNumber
+                                                   : sa::addr::AddMessageWithNumberQ);
+            if (d.operation == scm::eOperation::PrintWithNumberSoon)
                 ReserveNextBrief();
             const size_t count = a.size() - 3;
             print(line->second.c_str(), a[count + 1].AsInt(), a[count + 2].AsInt(), a[1].AsInt(),
@@ -347,21 +353,23 @@ namespace stories
             m_World.m_Scripts.m_Log << "MESSAGE " << key << " " << line->second << "\n" << std::flush;
             break;
         }
-        case COMMAND_PRINT_NOW:
-        case COMMAND_PRINT_HELP:
-        case COMMAND_PRINT_HELP_FOREVER_VERSION_C:
-        case COMMAND_PRINT_HELP_FOREVER_VERSION_B:
-        case COMMAND_PRINT_HELP_FOREVER:
-        case COMMAND_PRINT_HELP_PERMANENT_ALWAYS_ALLOW:
-        case COMMAND_PRINT_HELP_ALWAYS_ALLOW:
+        case scm::eOperation::PrintNow:
+        case scm::eOperation::PrintHelp:
+        case scm::eOperation::PrintHelpForeverVersionC:
+        case scm::eOperation::PrintHelpForeverVersionB:
+        case scm::eOperation::PrintHelpForever:
+        case scm::eOperation::PrintHelpPermanentAlwaysAllow:
+        case scm::eOperation::PrintHelpAlwaysAllow:
         {
             auto it = m_Messages.find(a[0].val.str);
             if (it == m_Messages.end())
                 return false;
-            const bool permanent = d.op == COMMAND_PRINT_HELP_FOREVER || d.op == COMMAND_PRINT_HELP_FOREVER_VERSION_B ||
-                                   d.op == COMMAND_PRINT_HELP_FOREVER_VERSION_C ||
-                                   d.op == COMMAND_PRINT_HELP_PERMANENT_ALWAYS_ALLOW;
-            if (d.op == COMMAND_PRINT_HELP || d.op == COMMAND_PRINT_HELP_ALWAYS_ALLOW || permanent)
+            const bool permanent = d.operation == scm::eOperation::PrintHelpForever ||
+                                   d.operation == scm::eOperation::PrintHelpForeverVersionB ||
+                                   d.operation == scm::eOperation::PrintHelpForeverVersionC ||
+                                   d.operation == scm::eOperation::PrintHelpPermanentAlwaysAllow;
+            if (d.operation == scm::eOperation::PrintHelp ||
+                d.operation == scm::eOperation::PrintHelpAlwaysAllow || permanent)
             {
                 // Resident shop menus can request the same persistent hint on every
                 // script tick. Reposting it restarts SA's fade and adds duplicate briefs.
@@ -377,46 +385,24 @@ namespace stories
             m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << it->second << "\n" << std::flush;
             break;
         }
-        case COMMAND_IS_HELP_MESSAGE_BEING_DISPLAYED:
+        case scm::eOperation::IsHelpMessageBeingDisplayed:
             // SLUS-21590 361968 -> 323008 reads the pager slide state (4883E0).
             // The help box has a separate predicate at 31C310. Confusing them
             // makes a new hint cancel its own wait on the next script tick.
             test(m_World.m_Hud.m_Pager.IsDisplayed());
             break;
-        case COMMAND_CLEAR_HELP:
-            m_PermanentHelp.clear();
-            m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_HELP);
-            break;
-        case COMMAND_CLEAR_PRINTS:
-            m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_PRINTS);
-            break;
-        case COMMAND_LOAD_CUTSCENE:
-            LoadCutsceneData(a[0].val.str);
-            break;
-        case COMMAND_HAS_CUTSCENE_LOADED:
-            test(m_bLoaded);
-            break;
-        case COMMAND_START_CUTSCENE:
-            StartCutscene(m_nPreviewOffset);
-            break;
-        case COMMAND_HAS_CUTSCENE_FINISHED:
-            test(HasCutsceneFinished());
-            break;
-        case COMMAND_CLEAR_CUTSCENE:
-            DeleteCutsceneData();
-            break;
-        case COMMAND_REQUEST_ANIMS:
+        case scm::eOperation::RequestAnims:
             m_AnimationGroups.insert(h);
             m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_ANIMATION, "vcposes");
             break;
-        case COMMAND_REMOVE_ANIMS:
+        case scm::eOperation::RemoveAnims:
             if (m_AnimationGroups.erase(h) && m_AnimationGroups.empty())
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_ANIMATION, "vcposes");
             break;
-        case COMMAND_HAVE_ANIMS_LOADED:
+        case scm::eOperation::HaveAnimsLoaded:
             test(m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_ANIMATION_LOADED, "vcposes"));
             break;
-        case COMMAND_UNKNOWN_CHAR_COMMAND_7812:
+        case scm::eOperation::UnknownCharCommand7812:
         {
             // SLUS-21590 0x1841D0 fades every association tagged 0x40000 by
             // 0414 / 04B4. Only those commands blend the converted v<ID> clips.
@@ -426,49 +412,54 @@ namespace stories
             auto clump = ped ? *reinterpret_cast<void**>(ped + 0x18) : nullptr;
             if (!clump)
                 return false;
-            auto find = reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(sa::addr::GetAssociation);
+            auto find =
+                reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(sa::addr::GetAssociation);
             for (const auto& [id, variants] : m_Animations.Associations())
                 for (const auto& [group, pose] : variants)
                     if (auto assoc = find(clump, pose.clip.c_str()))
                     {
                         assoc->delta = a.at(1).AsFloat();
-                        assoc->flags |= CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH;
+                        assoc->flags |=
+                            CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH;
                     }
             break;
         }
-        case COMMAND_UNKNOWN_CHAR_CHECK_COMMAND_5936:
+        case scm::eOperation::UnknownCharCheckCommand5936:
         {
             const auto* variants = m_Animations.Variants(a.at(1).AsInt());
             if (!variants)
                 return false;
-            test(m_World.IsPedValid(h) && std::any_of(variants->begin(), variants->end(), [&](const auto& item)
-            {
-                return m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, h,
-                                                            item.second.clip.c_str());
-            }));
+            test(m_World.IsPedValid(h) &&
+                 std::any_of(variants->begin(), variants->end(),
+                             [&](const auto& item)
+                             {
+                                 return m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, h,
+                                                                              item.second.clip.c_str());
+                             }));
             break;
         }
-        case COMMAND_UNKNOWN_COMMAND_6825:
-        case COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_5618:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_8377:
-        case COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_7281:
-        case COMMAND_UNKNOWN_CHAR_ANIMATION_COMMAND_18F3:
-        case COMMAND_UNKNOWN_CHAR_ANIMATION_6727:
+        case scm::eOperation::UnknownCommand6825:
+        case scm::eOperation::UnknownCharAnimCommand5618:
+        case scm::eOperation::UnknownCharCommand8377:
+        case scm::eOperation::UnknownCharAnimCommand7281:
+        case scm::eOperation::UnknownCharAnimationCommand18f3:
+        case scm::eOperation::UnknownCharAnimation6727:
         {
             if (!m_World.IsPedValid(h))
                 return false;
-            const bool getTime = d.op == COMMAND_UNKNOWN_CHAR_COMMAND_8377;
-            const bool setTime = d.op == COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_7281;
+            const bool getTime = d.operation == scm::eOperation::UnknownCharCommand8377;
+            const bool setTime = d.operation == scm::eOperation::UnknownCharAnimCommand7281;
             if (a.size() < 3 || (getTime && !a[2].ptr))
                 return false;
-            int id = a[d.op == COMMAND_UNKNOWN_COMMAND_6825 || getTime || setTime ? 1 : 2].AsInt();
+            int id = a[d.operation == scm::eOperation::UnknownCommand6825 || getTime || setTime ? 1 : 2].AsInt();
             auto entity = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(h);
             if (!entity)
                 return false;
             auto clump = *reinterpret_cast<void**>(entity + 0x18);
             if (!clump)
                 return false;
-            auto find = reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(sa::addr::GetAssociation);
+            auto find =
+                reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(sa::addr::GetAssociation);
             if (getTime || setTime)
             {
                 // 0x1842E8 returns seconds (-1 for an inactive association).
@@ -493,7 +484,7 @@ namespace stories
                 }
                 break;
             }
-            if (d.op == COMMAND_UNKNOWN_COMMAND_6825)
+            if (d.operation == scm::eOperation::UnknownCommand6825)
             {
                 const auto* variants = m_Animations.Variants(id);
                 if (!variants)
@@ -502,7 +493,8 @@ namespace stories
                     if (auto assoc = find(clump, clip.clip.c_str()))
                     {
                         assoc->delta = a[2].AsFloat();
-                        assoc->flags |= CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH;
+                        assoc->flags |=
+                            CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH;
                     }
                 break;
             }
@@ -513,7 +505,7 @@ namespace stories
             const auto& name = pose.clip;
             // Ambient actors can request the same looping pose each tick. Avoid
             // restarting the association or flooding the diagnostics on each frame.
-            if (d.op == COMMAND_UNKNOWN_CHAR_ANIMATION_COMMAND_18F3 &&
+            if (d.operation == scm::eOperation::UnknownCharAnimationCommand18f3 &&
                 (pose.flags & CAnimBlendAssociation::LOOPED) &&
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, h, name.c_str()))
                 break;
@@ -531,7 +523,7 @@ namespace stories
                 return false;
             // The PS2 association specifies loop/partial/fade flags. The last
             // operand of 04B4 is a floating blend rate, not a repetition count.
-            float rate = d.op == COMMAND_UNKNOWN_CHAR_ANIMATION_6727 ? a[3].AsFloat() : 8.f;
+            float rate = d.operation == scm::eOperation::UnknownCharAnimation6727 ? a[3].AsFloat() : 8.f;
             const int flags = CAnimBlendAssociation::ToScriptFlags(pose.flags);
             const float blend = std::clamp(rate, .01f, 1000.f);
             // The hierarchy overload of SA BlendAnimation fades every other
@@ -539,7 +531,7 @@ namespace stories
             // a hand gesture. Keep 0528 in charge of the speech fade.
             auto jaw = m_JawClip.empty() ? nullptr : find(clump, m_JawClip.c_str());
             tAssociationState* assoc = nullptr;
-            if (d.op == COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_5618)
+            if (d.operation == scm::eOperation::UnknownCharAnimCommand5618)
             {
                 // 0x215928 adds a layer without fading other partial associations.
                 assoc = reinterpret_cast<tAssociationState*(__cdecl*)(void*, void*, int)>(
@@ -557,7 +549,8 @@ namespace stories
                 }
                 if (assoc)
                 {
-                    assoc->flags &= ~(CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH);
+                    assoc->flags &=
+                        ~(CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH);
                     assoc->delta = (1.f - assoc->amount) * blend;
                 }
             }
@@ -573,7 +566,7 @@ namespace stories
                     jaw->flags = previous;
                 }
             }
-            if (d.op == COMMAND_UNKNOWN_CHAR_ANIMATION_6727)
+            if (d.operation == scm::eOperation::UnknownCharAnimation6727)
                 test(assoc != nullptr);
             m_World.m_Scripts.m_Log << "GESTURE " << h << " " << name << " " << pose.name << " blend=" << rate
                                     << " active=" << (assoc != nullptr) << "\n"
@@ -582,7 +575,7 @@ namespace stories
                 return false;
             break;
         }
-        case COMMAND_GET_FREE_MISSION_AUDIO_SLOT:
+        case scm::eOperation::GetFreeMissionAudioSlot:
         {
             int slot = -1;
             for (int n = 0; n < 5; n++)
@@ -595,11 +588,13 @@ namespace stories
             a[0].Set(slot);
             break;
         }
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_6363:
-        case COMMAND_LOAD_MISSION_AUDIO:
+        case scm::eOperation::UnknownAudioCommand6363:
+        case scm::eOperation::LoadMissionAudio:
         {
-            int n = d.op == COMMAND_UNKNOWN_AUDIO_COMMAND_6363 ? a[2].AsInt() : h;
-            auto& key = a[d.op == COMMAND_UNKNOWN_AUDIO_COMMAND_6363 ? 0 : 1].val.str;
+            int n = d.operation == scm::eOperation::UnknownAudioCommand6363 ? a[2].AsInt() : h;
+            auto& key = a[d.operation == scm::eOperation::UnknownAudioCommand6363 ? 0 : 1].val.str;
+            if (!m_World.IsVcs() && m_SpeechEntries.empty())
+                IndexMissionSpeech();
             const auto sound = ResolveMissionSound(key);
             if (sound.empty())
                 return false;
@@ -608,7 +603,7 @@ namespace stories
                                         << ", using disc default " << sound << "\n";
             Require(n >= 0 && n < 5, "bad voice slot");
             m_Names[n] = key;
-            if (d.op == COMMAND_UNKNOWN_AUDIO_COMMAND_6363)
+            if (d.operation == scm::eOperation::UnknownAudioCommand6363)
             {
                 const auto& label = a[1].val.str;
                 if (auto it = m_Messages.find(label); it != m_Messages.end())
@@ -617,20 +612,20 @@ namespace stories
             m_EndedSlots.erase(n);
             m_ReleaseSlots.erase(n);
             m_RetainedSlots.erase(n);
-            m_Slots[n].Load(fs::path(rootDir) / "audio" / (sound + ".wav"));
+            LoadVoice(n, sound);
             m_World.m_Scripts.m_Log << "AUDIO loaded " << key << " slot=" << n << "\n" << std::flush;
             break;
         }
-        case COMMAND_HAS_MISSION_AUDIO_LOADED:
+        case scm::eOperation::HasMissionAudioLoaded:
             test(m_Slots.contains(h) && m_Slots[h].m_Device);
             break;
-        case COMMAND_PLAY_MISSION_AUDIO:
+        case scm::eOperation::PlayMissionAudio:
             if (!m_Names.contains(h))
                 return false;
             if (m_RetainedSlots.contains(h) && m_Slots[h].Done())
             {
                 m_Slots[h].Close();
-                m_Slots[h].Load(fs::path(rootDir) / "audio" / (ResolveMissionSound(m_Names.at(h)) + ".wav"));
+                LoadVoice(h, ResolveMissionSound(m_Names.at(h)));
                 m_EndedSlots.erase(h);
             }
             m_Slots[h].Play();
@@ -638,18 +633,18 @@ namespace stories
                 Print(m_Lines.at(m_Names[h]), m_Slots[h].GetLength());
             m_World.m_Scripts.m_Log << "AUDIO playing " << m_Names[h] << "\n" << std::flush;
             break;
-        case COMMAND_HAS_MISSION_AUDIO_FINISHED:
+        case scm::eOperation::HasMissionAudioFinished:
             // The script can clear a slot before reaching its wait, for example
             // when the speaker was removed. The SA audio query treats an empty
             // slot as idle. A loaded voice still waits for the device's completion.
             test(!m_Slots.contains(h) || !m_Slots.at(h).m_Device || m_EndedSlots.contains(h));
             break;
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_0648:
+        case scm::eOperation::UnknownAudioCommand0648:
             if (!m_Names.contains(h))
                 return false;
             a[1].Set(int(m_Slots[h].GetLength()));
             break;
-        case COMMAND_CLEAR_MISSION_AUDIO:
+        case scm::eOperation::ClearMissionAudio:
             m_RetainedSlots.erase(h);
             if (m_Slots.contains(h))
             {
@@ -657,7 +652,7 @@ namespace stories
                 m_Names.erase(h);
             }
             break;
-        case COMMAND_GET_MISSION_AUDIO_SLOT_UNKNOWN_5634:
+        case scm::eOperation::GetMissionAudioSlotUnknown5634:
         {
             int busy = 0;
             for (auto& [id, voice] : m_Slots)
@@ -665,7 +660,7 @@ namespace stories
             a.at(0).Set(busy);
             break;
         }
-        case COMMAND_UNKNOWN_MISSION_AUDIO_SLOT_COMMAND_751F:
+        case scm::eOperation::UnknownMissionAudioSlotCommand751f:
             m_RetainedSlots.erase(h);
             if (h < 0 || h >= 5)
                 return false;

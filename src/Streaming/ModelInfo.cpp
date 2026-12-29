@@ -6,6 +6,33 @@
 #include "Core/FileMgr.h"
 namespace stories
 {
+    void CModelInfo::MountArchive(const fs::path& root)
+    {
+        m_pStore = std::make_unique<lcs::CModelStore>(root);
+        m_Models = m_pStore->VehicleModels();
+        std::ifstream models(root / "data/pedmodels.tsv");
+        std::string type, key;
+        int slot;
+        while (models >> type >> key >> slot)
+        {
+            Require(slot >= 25 && slot < 265, "Invalid character slot");
+            m_TwoSidedPeds.insert(slot);
+            if (type == "ped")
+                Require(m_Models.emplace(std::stoi(key), slot).second, "Duplicate character slot");
+            else
+                Require(type == "extra" && m_SpecialCharacters.emplace(key, slot).second,
+                        "Invalid character name");
+        }
+        Require(models.eof() && m_SpecialCharacters.size() == 57 &&
+                    m_Models.size() == m_pStore->VehicleModels().size() + 93,
+                "Incomplete character bindings");
+    }
+    const lcs::CModelStore& CModelInfo::Store() const
+    {
+        Require(bool(m_pStore), "No indexed model archive mounted");
+        return *m_pStore;
+    }
+
     CModelInfo::~CModelInfo()
     {
         CGameAudio::Close(*this);
@@ -321,13 +348,20 @@ namespace stories
         // as the SCM name table. Ordinary props keep their converted model.
         switch (vcs)
         {
-        case 465: return 1239; // INFO
-        case 466: return 1240; // HEALTH
-        case 468: return 1242; // BODYARMOUR
-        case 474: return 1247; // BRIBE
-        case 482: return 1254; // KILLFRENZY
-        case 507: return 1277; // PICKUPSAVE
-        default: return GetModelId(vcs);
+        case 465:
+            return 1239; // INFO
+        case 466:
+            return 1240; // HEALTH
+        case 468:
+            return 1242; // BODYARMOUR
+        case 474:
+            return 1247; // BRIBE
+        case 482:
+            return 1254; // KILLFRENZY
+        case 507:
+            return 1277; // PICKUPSAVE
+        default:
+            return GetModelId(vcs);
         }
     }
 

@@ -126,11 +126,11 @@ namespace stories::install
                                          ".install/voices.txt", "anim/cuts.dir",
                                          "anim/cuts.img"};
         list.insert(list.end(), {"data/timecyc.dat", "data/weather.dat", ".install/source/timecyc.bin"});
-        list.insert(list.end(),
-                    {"models/fonts.txd", "data/fonts.dat", SpeechLookup, "models/hud.txd", "models/emphud.txd", "models/vcparticle.txd",
-                     "data/modelkeys.tsv", "data/info.zon", "data/empire.dat", "data/scriptcol.dat"});
-        list.insert(list.end(),
-                    {"models/vcsicons.txd", "data/radar.tsv", ".install/speech.txt", "audio/MISCOM2.wav", "audio/THEME.wav"});
+        list.insert(list.end(), {"models/fonts.txd", "data/fonts.dat", SpeechLookup, "models/hud.txd",
+                                 "models/emphud.txd", "models/vcparticle.txd", "data/modelkeys.tsv",
+                                 "data/info.zon", "data/empire.dat", "data/scriptcol.dat"});
+        list.insert(list.end(), {"models/vcsicons.txd", "data/radar.tsv", ".install/speech.txt",
+                                 "audio/MISCOM2.wav", "audio/THEME.wav"});
         list.insert(list.end(), {VehicleSource,
                                  VehicleConfig,
                                  HandlingConfig,
@@ -223,12 +223,24 @@ namespace stories::install
         return true;
     }
 
-    bool VerifiedInstallUnchanged(const fs::path& root)
+    bool tInstallStamp::Read(const fs::path& receipt)
     {
         Size bytes{};
-        LONGLONG published{};
+        return FileStamp(receipt, bytes, published) && bytes <= 256 * 1024;
+    }
+
+    bool tInstallStamp::Matches(const fs::path& file, Size expected) const
+    {
+        Size bytes{};
+        LONGLONG changed{};
+        return FileStamp(file, bytes, changed) && expected == bytes && changed <= published;
+    }
+
+    bool VerifiedInstallUnchanged(const fs::path& root)
+    {
+        tInstallStamp stamp;
         const auto path = root / ReceiptPath;
-        if (!FileStamp(path, bytes, published) || bytes > 256 * 1024 || !fs::is_regular_file(root / RuntimeIndex))
+        if (!stamp.Read(path) || !fs::is_regular_file(root / RuntimeIndex))
             return false;
         std::ifstream receipt(path);
         std::string version;
@@ -241,10 +253,9 @@ namespace stories::install
         for (const auto& file : files)
         {
             Size expected{};
-            LONGLONG changed{};
             if (!(receipt >> name >> expected >> digest) || name != file || digest.size() != 64 ||
                 digest.find_first_not_of("0123456789abcdef") != std::string::npos ||
-                !FileStamp(root / file, bytes, changed) || expected != bytes || changed > published)
+                !stamp.Matches(root / file, expected))
                 return false;
         }
         return (receipt >> std::ws).eof();
@@ -706,8 +717,8 @@ namespace stories::install
         const bool needTheme = !fs::exists(m_Root / "audio/THEME.wav");
         if (!m_bRebuild && (needTraffic || needEffects || needFonts || needLookup || needTheme))
         {
-            const auto previous = Receipt(m_Root, m_Cancelled, nullptr, needTraffic, needEffects, needFonts,
-                                          needLookup, needTheme);
+            const auto previous =
+                Receipt(m_Root, m_Cancelled, nullptr, needTraffic, needEffects, needFonts, needLookup, needTheme);
             if (!previous.empty() && SmallFile(m_Root / ReceiptPath) == AsBytes(previous))
             {
                 if (needTheme)
@@ -730,7 +741,8 @@ namespace stories::install
             (fs::exists(m_Root / "data/install.core") || fs::exists(m_Root / ReceiptPath)))
             throw std::runtime_error("Backup required to rebuild the previous installation");
 
-        m_Total = SplashCount * 1024 * 1024 + 156 * 1024 * 1024 + (missionPassed.size + endGame.size) / 16 * 56 + 88;
+        m_Total =
+            SplashCount * 1024 * 1024 + 156 * 1024 * 1024 + (missionPassed.size + endGame.size) / 16 * 56 + 88;
         for (const auto& stream : sceneStreams)
             m_Total += Size(stream.size) / 16 * 56 + 44;
         for (const auto& st : stations)

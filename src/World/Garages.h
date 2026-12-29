@@ -9,6 +9,7 @@ namespace stories
         {
             int native;
             int capacity;
+            int sourceType;
         };
         std::vector<tSlot> m_Slots;
         static CGarages* ms_pActive;

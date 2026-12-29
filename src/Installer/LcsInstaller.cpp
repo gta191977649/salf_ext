@@ -19,15 +19,15 @@ namespace stories::install
 
         std::vector<tOutput> ReadInventory(const Bytes& bytes)
         {
-            Require(Hash256(bytes) == "7a5e02427f153c844c7d4058a9106cff6ce8da67a2162539a3ff65410d42ce60",
+            Require(Hash256(bytes) == "2805c03fc5e8cd664124785aa427563190f45919bcb909a280d27912fffaa718",
                     "LCS inventory does not match this converter");
             std::istringstream input(std::string(bytes.begin(), bytes.end()));
             std::string line;
             Require(std::getline(input, line) && line == LcsRevision, "Outdated LCS installation");
             std::vector<tOutput> files;
             std::set<std::string> found;
-            const std::set<std::string> groups{"tables",   "models", "world",   "animation",
-                                               "textures", "audio",  "runtime", "pcm"};
+            const std::set<std::string> groups{"tables", "models",   "world", "animation", "textures",
+                                               "audio",  "runtime9", "host7", "pcm",       "particles"};
             while (std::getline(input, line))
             {
                 std::istringstream row(line);
@@ -45,7 +45,7 @@ namespace stories::install
                         (name.starts_with("data/") || name.starts_with("anim/") || name.starts_with("models/") ||
                          name.starts_with("text/") || name.starts_with("txd/") || name.starts_with("audio/") ||
                          name == ".install/streams.tsv" || name == ".install/roster.tsv" ||
-                         name == ".install/timecyc.bin") &&
+                         name == ".install/timecyc.bin" || name.starts_with(".install/host/")) &&
                         found.insert(name).second,
                     "Invalid LCS output path");
                 files.push_back(std::move(entry));
@@ -61,7 +61,9 @@ namespace stories::install
                               "data/map.zon",       "data/info.zon",
                               "data/radar.tsv",     "models/radar.img",
                               "data/lcworld.dat",   "data/maps/lcworld.ide",
-                              "models/lcworld.img", "txd/loadsc1.txd"})
+                              "models/lcworld.img", "models/lcparticle.txd",
+                              "txd/loadsc0.txd",    "txd/loadsc1.txd",
+                              "txd/loadsc2.txd",    "txd/loadsc3.txd"})
                 Require(found.contains(file), std::string("Missing LCS asset ") + file);
             return files;
         }
@@ -93,6 +95,7 @@ namespace stories::install
             unsigned members = CheckArchive(root / "models/gta3.img", true);
             members += CheckArchive(root / "models/radar.img", false);
             members += CheckArchive(root / "models/lcworld.img", false);
+            members += CheckArchive(root / "models/lcplayer.img", false);
             std::ifstream lists(root / "data/city.dat");
             std::string type, path;
             std::set<std::string> archives;
@@ -156,6 +159,48 @@ namespace stories::install
         }
     } // namespace
 
+    bool VerifiedLcsInstallUnchanged(const fs::path& root)
+    {
+        try
+        {
+            Safe(root.parent_path().parent_path());
+            Safe(root.parent_path());
+            Safe(root);
+            Safe(root / ".install");
+            const auto receipt = root / Receipt;
+            tInstallStamp stamp;
+            if (!stamp.Read(receipt))
+                return false;
+            // The small signed-off inventory pins the converter and the exact file set.
+            // Check parent directories once. FileStamp rejects reparse points on the files.
+            std::set<fs::path> checked;
+            for (const auto& entry : ReadInventory(SmallFile(receipt)))
+            {
+                const auto path = root / entry.name;
+                for (auto dir = path.parent_path(); dir != root && !dir.empty() && checked.insert(dir).second;
+                     dir = dir.parent_path())
+                    Safe(dir);
+                if (!stamp.Matches(path, entry.size))
+                    return false;
+            }
+            return true;
+        }
+        catch (const std::runtime_error&)
+        {
+            return false;
+        }
+    }
+
+    // A repaired file may be newer than an unchanged receipt. Only advance
+    // the receipt after a successful full check or a committed transaction.
+    static void RefreshReceipt(const fs::path& root)
+    {
+        if (VerifiedLcsInstallUnchanged(root))
+            return;
+        std::error_code error;
+        fs::last_write_time(root / Receipt, fs::file_time_type::clock::now(), error);
+    }
+
     void InstallLcs(CGameInstaller& task, bool verifyOnly)
     {
         const auto root = fs::absolute(task.m_Root);
@@ -167,7 +212,11 @@ namespace stories::install
         Safe(root / ".install");
         ShowSplash(task, root);
         if (Installed(task))
+        {
+            if (!verifyOnly)
+                RefreshReceipt(root);
             return;
+        }
         Require(!verifyOnly, "Missing, outdated or damaged LCS installation");
         const auto source = root / LcsDiscName;
         Safe(source);
@@ -191,7 +240,20 @@ namespace stories::install
         RunDiscWorker(tool, decoder, args,
                       [&]
                       {
-                          std::ifstream status(decoder / "status");
+                          // The worker publishes a complete sample with an atomic rename.
+                          // Allow replacement even while this handle is open on Windows.
+                          const auto sample = CreateFileW((decoder / "status").c_str(), GENERIC_READ,
+                                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                          if (sample == INVALID_HANDLE_VALUE)
+                              return;
+                          char bytes[128];
+                          DWORD size = 0;
+                          const bool ok = ReadFile(sample, bytes, sizeof bytes, &size, nullptr);
+                          CloseHandle(sample);
+                          if (!ok || !size || size == sizeof bytes)
+                              return;
+                          std::istringstream status(std::string(bytes, size));
                           unsigned percent;
                           std::string label;
                           if (status >> percent && percent <= 78 && std::getline(status >> std::ws, label) &&
@@ -199,7 +261,7 @@ namespace stories::install
                           {
                               task.m_Done = percent;
                               task.Report(label);
-                              if (percent >= 73)
+                              if (percent >= 4)
                                   ShowSplash(task, decoder / "textures");
                           }
                           else
@@ -233,6 +295,7 @@ namespace stories::install
         }
         task.Put(Receipt, receipt);
         task.Publish([&] { task.m_nVerifiedMembers = ValidateAssets(root); });
+        RefreshReceipt(root);
         task.Report("Liberty City Stories assets verified");
     }
 } // namespace stories::install

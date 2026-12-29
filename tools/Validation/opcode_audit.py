@@ -64,40 +64,43 @@ def catalog():
     return names, sizes
 
 
-def handlers():
+def handlers(title='vcs'):
+    """Join release bindings to actual operation implementations, excluding routing tables."""
     scripts = ROOT / "src/Scripts"
-    commands = re.findall(r"\bCOMMAND_(\w+)\s*=\s*0x([0-9a-fA-F]+)", read(ROOT / "src/Game/VCS/ScriptCommands.h"))
+    game = ROOT / "src/Game" / title.upper()
+    commands = re.findall(r"\bCOMMAND_(\w+)\s*=\s*0x([0-9a-fA-F]+)", read(game / "ScriptCommands.h"))
     enum = {name: int(number, 16) for name, number in commands}
     if len(commands) != len(set(enum.values())) or not enum:
-        raise ValueError("Unexpected VCS command declarations")
+        raise ValueError(f"Unexpected {title} command declarations")
+    bindings = defaultdict(list)
+    for name, operation in re.findall(r'format\.Bind\(\s*COMMAND_(\w+),\s*-?\d+,\s*eOperation::(\w+)',
+                                      read(game / "ScriptFormat.cpp")):
+        bindings[operation].append(name)
     result = {}
-    # Count VM cases, host cases, location command maps, and direct garage dispatch.
-    # The router in ProcessExtendedCommands is not an implementation by itself.
+    label = re.compile(r'\bcase\s+(?:(?:scm::)?eOperation::)?(\w+)\s*:')
+    special = re.compile(r'\{\s*scm::eOperation::(\w+)\s*,|(?:d|command)\.operation\s*[!=]=\s*(?:scm::eOperation::)?(\w+)')
     for file in sorted((ROOT / "src").rglob("*.cpp")):
+        if file.stem in ('ScriptFormat', 'ScriptDiagnostic', 'DebugMenu'):
+            continue
         source = read(file)
         if file == scripts / "Script.cpp":
-            # Policy lists and diagnostic switches do not implement instructions.
             source = source.split("std::string Describe(")[0]
         if file == scripts / "ScriptCommands.cpp":
-            source = source.split("bool CWorld::ProcessExtendedCommands(")[0]
-            # Ignore chains of case labels that immediately forward to another dispatcher.
-            source = re.sub(r"(?:case COMMAND_\w+:\s*)+(?=return m_\w+\.Process)",
+            source = re.sub(r"(?:case scm::eOperation::\w+:\s*)+(?=return m_\w+\.Process)",
                             lambda m: "\n" * m[0].count("\n"), source)
+            start = source.index("bool CWorld::ProcessExtendedCommands(")
+            end = source.index("void CWorld::SetPlayerControl", start)
+            source = source[:start] + '\n' * source[start:end].count('\n') + source[end:]
         source = re.sub(r"/\*.*?\*/", lambda m: "\n" * m[0].count("\n"), source, flags=re.S)
         for ln, line in enumerate(source.splitlines(), 1):
             line = line.partition("//")[0]
-            binding = re.search(r"(?:\bcase\s+|\{\s*)COMMAND_(\w+)\s*[:,]", line)
-            if not binding and file.name == "Garages.cpp":
-                binding = re.search(r"if\s*\(d\.op == COMMAND_(SET_GARAGE)\)", line)
-            if binding and binding[1] in enum:
-                op = enum[binding[1]]
-                layer = "VM" if file == scripts / "Script.cpp" else "HOST"
-                result[op] = (layer, f"{file.relative_to(ROOT).as_posix()}:{ln}", binding[1])
-    # Only unmigrated VCS handlers still need source inspection. Shared bindings come from the VM.
-    for op, (name, _, route) in descriptors().items():
-        if route in ('VM', 'HOST'):
-            location = 'src/Scripts/Script.cpp' if route == 'VM' else 'src/Scripts/CommandsShared.cpp'
-            result[op] = (route, location, name)
+            operations = label.findall(line)
+            if file.stem in ('Game','ScriptCommands','Garages', 'Building', 'CommandsLocate', 'CommandsObject', 'CommandsVehicle'):
+                operations += [a or b for a, b in special.findall(line)]
+            for operation in operations:
+                for symbol in bindings.get(operation, ()):
+                    layer = "VM" if file == scripts / "Script.cpp" else "HOST"
+                    result[enum[symbol]] = (layer, f"{file.relative_to(ROOT).as_posix()}:{ln}", symbol)
     return result, set(enum.values()) - result.keys()
 
 

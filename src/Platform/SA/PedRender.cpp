@@ -6,6 +6,24 @@
 
 namespace stories::host
 {
+    CPedCullMode::CPedCullMode()
+    {
+        const auto engine = *reinterpret_cast<const uintptr_t*>(sa::addr::RwEngineInstance);
+        if (!engine)
+            return;
+        const auto get = *reinterpret_cast<int(__cdecl* const*)(int, void*)>(engine + 0x24);
+        const auto set = *reinterpret_cast<int(__cdecl* const*)(int, unsigned)>(engine + 0x20);
+        constexpr int CullMode = 20;
+        constexpr unsigned CullNone = 1;
+        if (get(CullMode, &m_nPrevious) && m_nPrevious != CullNone && set(CullMode, CullNone))
+            m_Set = set;
+    }
+    CPedCullMode::~CPedCullMode()
+    {
+        if (m_Set)
+            m_Set(20, m_nPrevious);
+    }
+
     namespace
     {
         // SA 1.0 US. The other call in CPed::Render belongs to vision effects.
@@ -33,6 +51,7 @@ namespace stories::host
             };
             std::array<tRestore, 64> m_Saved;
             int m_nChanged = 0;
+
         public:
             void Apply(CWorld& world, u8* ped)
             {
@@ -176,8 +195,18 @@ namespace stories::host
 
         void __fastcall RenderPedBody(void* ped)
         {
-            if (!booted || !selected || !ped ||
-                *reinterpret_cast<const bool*>(sa::addr::MenuActive) ||
+            if (booted && lcsSelected && ped)
+            {
+                const auto& game = Current();
+                const int model =
+                    *reinterpret_cast<const uint16_t*>(static_cast<const u8*>(ped) + sa::addr::EntityModelOffset);
+                if (game && game->m_pWorld && game->m_pWorld->m_ModelInfo.IsTwoSidedPed(model))
+                {
+                    CPedCullMode cull;
+                    return renderBody(ped);
+                }
+            }
+            if (!booted || !selected || !ped || *reinterpret_cast<const bool*>(sa::addr::MenuActive) ||
                 (*reinterpret_cast<const u32*>(static_cast<const u8*>(ped) + PhysicalFlags) & RenderScorched))
                 return renderBody(ped);
 

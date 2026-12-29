@@ -5,7 +5,7 @@ from pathlib import Path
 OMITTED_MAP_DIRS = frozenset(('la', 'vegas', 'sf', 'country', 'interior'))
 PACK_ID=4
 TITLE='Vice City Stories'
-def bootstrap():
+def bootstrap(thread=b'VCSBOOT', marker=b'VCS4'):
     # SA SCM headers. Empty object, streamed script and mission tables.
     # The only native thread identifies the selected title and terminates.
     out=bytearray()
@@ -18,13 +18,13 @@ def bootstrap():
     chunk(2,bytes(8))
     chunk(3,bytes(4))
     chunk(4,struct.pack('<II',1016,0))
-    out.extend(struct.pack('<HB8s',0x3a4,9,b'VCSBOOT'))
-    out.extend(struct.pack('<HBHB4sH',4,2,32,1,b'VCS4',0x4e))
+    out.extend(struct.pack('<HB8s',0x3a4,9,thread))
+    out.extend(struct.pack('<HBHB4sH',4,2,32,1,marker,0x4e))
     struct.pack_into('<I',out,info,len(out))
     return bytes(out)
 
-def pack_text():
-    value=TITLE.encode('ascii')+b'\0'
+def pack_text(title=TITLE):
+    value=title.encode('ascii')+b'\0'
     key=zlib.crc32(b'MPNAME')^0xffffffff
     return struct.pack('<HH4sIII4sI',4,8,b'TKEY',8,0,key,b'TDAT',len(value))+value
 

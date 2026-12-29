@@ -55,8 +55,8 @@ namespace stories
             ReleaseRastersFn originalReleaseRasters;
             void(__cdecl* originalRenderClouds)();
             void(__cdecl* originalRenderCoronas)();
-            using BulletSightFn = bool(__cdecl*)(const CVector&, const CVector&, void*, u8**, bool, bool, bool, bool,
-                                                  bool, bool, bool, bool);
+            using BulletSightFn = bool(__cdecl*)(const CVector&, const CVector&, void*, u8**, bool, bool, bool,
+                                                 bool, bool, bool, bool, bool);
             BulletSightFn originalBulletSight;
             struct tBulletInfo
             {
@@ -139,8 +139,8 @@ namespace stories
             {
                 // Only CBulletInfo::Update's own trace. Preserve the collision
                 // and impact effects, but stop the next physics step on 0544.
-                const bool hit = originalBulletSight(from, to, point, entity, buildings, cars, peds, objects, dummies,
-                                                     seeThrough, camera, shootThrough);
+                const bool hit = originalBulletSight(from, to, point, entity, buildings, cars, peds, objects,
+                                                     dummies, seeThrough, camera, shootThrough);
                 const auto& game = Current();
                 if (!hit || !booted || !selected || !game || game->m_bStopped || !game->m_pWorld ||
                     !game->m_pWorld->m_bStopRifleBulletsAtBuildings || !entity || !*entity ||
@@ -165,8 +165,7 @@ namespace stories
                 return hit;
             }
 
-            template <CHud::eComponent Slot, typename... Args>
-            struct tHudDraw
+            template <CHud::eComponent Slot, typename... Args> struct tHudDraw
             {
                 using DrawFn = void(__cdecl*)(Args...);
                 static inline DrawFn original;
@@ -232,8 +231,14 @@ namespace stories
             void __cdecl OnRenderCoronas()
             {
                 // The native entity pass owns each DFF light's size, colour and far clip.
-                originalRenderCoronas();
                 auto& game = Current();
+                if (booted && game && !game->m_bStopped && game->m_pWorld)
+                {
+                    if (!game->m_pWorld->m_nArea)
+                        game->m_pWorld->m_Ferry.Render();
+                    game->m_pWorld->m_CutsceneMgr.RenderObjects();
+                }
+                originalRenderCoronas();
                 if (booted && selected && game && !game->m_bStopped && game->m_pWorld)
                     game->m_pWorld->m_DollarParticle.Render();
                 if (booted && selected && game && !game->m_bStopped && game->m_pWorld &&
@@ -285,8 +290,8 @@ namespace stories
                         if (!game->m_bPostEffectsDrawn)
                             originalColourFilter(first, second);
                         auto* device = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
-                        if (!CPostEffects::DrawSecurityCamera(device,
-                                *reinterpret_cast<const unsigned*>(sa::addr::TimeInMilliseconds)))
+                        if (!CPostEffects::DrawSecurityCamera(
+                                device, *reinterpret_cast<const unsigned*>(sa::addr::TimeInMilliseconds)))
                             LogLine("WARNING VCS security camera rendering failed");
                         return;
                     }
@@ -352,7 +357,8 @@ namespace stories
         void InstallPostEffects()
         {
             using namespace sa::addr;
-            originalBulletSight = reinterpret_cast<BulletSightFn>(OriginalCall(BulletSightCall, ProcessLineOfSight));
+            originalBulletSight =
+                reinterpret_cast<BulletSightFn>(OriginalCall(BulletSightCall, ProcessLineOfSight));
             Branch(BulletSightCall, uintptr_t(&OnBulletSight), 0xE8);
             tHudDraw<CHud::Weapon, void*, int, int, float>::Install(DrawWeaponCall, DrawWeaponIcon);
             tHudDraw<CHud::Ammo, void*, int, int, float>::Install(DrawPlayerAmmoCall, DrawAmmo);
@@ -400,6 +406,15 @@ namespace stories
         if (!s || !s->m_pWorld || s->m_bStopped || *reinterpret_cast<const bool*>(sa::addr::MenuActive))
             return;
         auto& b = *s->m_pWorld;
+        if (!b.IsVcs())
+        {
+            if (!after && b.m_Weather.m_bExtraOn && b.m_Weather.m_ExtraLight)
+            {
+                const auto index = *reinterpret_cast<const u32*>(sa::addr::CurrentStoredValue) & 15u;
+                reinterpret_cast<CVector*>(sa::addr::VectorToSun)[index] = *b.m_Weather.m_ExtraLight;
+            }
+            return;
+        }
         try
         {
             if (after)
@@ -510,16 +525,16 @@ namespace stories
                 if (marker.checkpoint)
                 {
                     const auto& c = marker.colour;
-                    reinterpret_cast<PlaceSet>(sa::addr::PlaceMarkerSet)(marker.id, 2, pos, marker.radius,
-                                                                         c[0], c[1], c[2], 255, 128, 0.f, 1);
+                    reinterpret_cast<PlaceSet>(sa::addr::PlaceMarkerSet)(marker.id, 2, pos, marker.radius, c[0],
+                                                                         c[1], c[2], 255, 128, 0.f, 1);
                     if (marker.direction.GetLength() > 0.f)
                     {
                         using Arrow = void(__cdecl*)(CVector, float, int, int, int, int, float, float, float);
                         const auto& rgb = marker.arrowColour;
                         const auto& dir = marker.direction;
                         pos.z += marker.arrowHeight;
-                        reinterpret_cast<Arrow>(sa::addr::DirectionArrowSet)(pos, 3.2f, rgb[0], rgb[1], rgb[2], 200,
-                                                                             -dir.x, -dir.y, -dir.z);
+                        reinterpret_cast<Arrow>(sa::addr::DirectionArrowSet)(pos, 3.2f, rgb[0], rgb[1], rgb[2],
+                                                                             200, -dir.x, -dir.y, -dir.z);
                     }
                     continue;
                 }
@@ -584,7 +599,7 @@ namespace stories
     extern "C" void VcsDraw(IDirect3DDevice9* d)
     {
         // ShowRaster also runs for native titles and while changing worlds.
-        if (!host::booted || !host::selected || !Current())
+        if (!host::booted || (!host::selected && !host::lcsSelected) || !Current())
             return;
         auto& s = *Current();
         if (salf::YCbCrCorrectionEnabled() && !s.m_bStopped && s.m_pWorld && s.m_pWorld->m_Weather.m_bUpdated &&

@@ -29,6 +29,12 @@ namespace stories::install
     std::string AudioName(const tStreamInfo& s);
     std::vector<std::string> Required();
     inline constexpr char ReceiptPath[] = ".install/core.sha256";
+    struct tInstallStamp
+    {
+        LONGLONG published = 0;
+        bool Read(const fs::path& receipt);
+        bool Matches(const fs::path& file, Size expected) const;
+    };
     bool VerifiedInstallUnchanged(const fs::path& root);
     bool Ready(const fs::path& root, const std::function<bool()>& cancel = {});
 

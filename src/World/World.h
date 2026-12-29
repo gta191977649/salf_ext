@@ -13,6 +13,7 @@
 #include "Renderer/DollarParticle.h"
 #include "Entities/Ped.h"
 #include "Entities/Vehicle.h"
+#include "Entities/Ferry.h"
 #include "Entities/Object.h"
 #include "Entities/Weapon.h"
 #include "Streaming/ModelInfo.h"
@@ -36,6 +37,7 @@ namespace stories
         sa::CScriptEngine m_ScriptEngine;
         CWeather m_Weather;
         scm::CTheScripts& m_Scripts;
+        const fs::path m_Root;
         CPlayerPed m_Player;
         CModelInfo m_ModelInfo;
         CPed m_Peds;
@@ -54,6 +56,7 @@ namespace stories
         CPathFind m_PathFind;
         CPopulation m_Population;
         CBuilding m_Buildings;
+        CFerry m_Ferry;
         CFerrisWheel m_FerrisWheel;
         CWinch m_Winch;
         CCamera m_Camera;
@@ -63,6 +66,10 @@ namespace stories
         CCutsceneMgr m_CutsceneMgr;
         CAERadioTrackManager m_Radio;
         bool m_bHandedOff = false, m_bControlReady = false;
+        bool IsVcs() const
+        {
+            return m_Scripts.m_VM.m_Image.Profile().story == eStory::VCS;
+        }
         explicit CWorld(scm::CTheScripts& owner);
         ~CWorld();
         void RestoreTimeScale();
@@ -86,7 +93,7 @@ namespace stories
         bool IsObjectValid(int id);
         bool IsPedValid(int id);
         bool IsVehicleValid(int id);
-        void Process(unsigned dt, bool restored=true);
+        void Process(unsigned dt, bool restored = true);
         void CheckDeathArrest();
         // Read the PS2 building swap and ENEX registries for this DLC only.
         struct Room
@@ -110,13 +117,14 @@ namespace stories
         void HideStaticCopy(int slot, int area, CVector position);
         void SwapShells(int id, CVector at);
         void LoadWorld();
+        void SetVisibleArea(int id);
         void SelectArea(int id, CVector at);
         int GetActiveArea(CVector at) const;
         bool SetSwap(u32 hash, int state);
         // SA's SET_*_COORDINATES helpers can replace a deep position with
         // the highest outdoor surface. Preserve explicit VCS coordinates and the
         // conventional -1000 ground query. No edits to SALF's script handlers.
-        static CVector ResolveScriptGround(CVector p);
+        CVector ResolveScriptGround(CVector p);
         static bool HasExplicitHeight(CVector p);
         enum class NativeEntity : uintptr_t
         {
@@ -207,5 +215,43 @@ namespace stories
         bool ProcessVehicleCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
         bool ProcessObjectCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
         bool ProcessCameraCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+
+    private:
+        void LoadMapEntities();
+        void SetPlayerControl(int enabled, scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        bool ProcessOperation(scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        int m_nLastRandomPed = -1;
+        bool GetRandomCharInArea(scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        int m_nJumpsTotal = 0, m_nJumpsFound = 0, m_nHiddenPackages = 0;
+        int m_nTotalRampages = 0, m_nTotalExports = 0;
+        int m_nPlayerModel = -1;
+        std::map<std::string, int> m_OutfitModels;
+        scm::SCRIPT_VAR* m_pFortStauntonFlag = nullptr;
+        bool IsScriptPlayer(int handle) const;
+        bool ProcessPlayerCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        bool ProcessVehicleCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        bool ProcessGeneratorCommand(const scm::tScriptCommand& command);
+        bool ProcessPickupCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        int m_nFrozenPedZoom = -1;
+        struct tPhone
+        {
+            int entity;
+            CVector position;
+            int state = 0;
+        };
+        std::vector<tPhone> m_Phones;
+        struct tCrusherCrane
+        {
+            int entity;
+            CVector position;
+            CVector pickupMin, pickupMax, dropoff;
+            float heading = 0.f;
+            bool active = false;
+        };
+        std::vector<tCrusherCrane> m_Cranes;
+        void ActivateCrusher(const scm::tScriptCommand& command);
+        size_t m_nAllocatedPhones = 0;
+        int GrabPhone(float x, float y);
+        bool ProcessObjectCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command);
     };
 } // namespace stories

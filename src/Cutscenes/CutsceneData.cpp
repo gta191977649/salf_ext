@@ -19,7 +19,53 @@ namespace stories
         throw std::runtime_error("missing cuts.img entry " + name);
     }
 
-    void CCutsceneData::ReadClips(const std::string& bytes)
+    CCutsceneData::tKeyFrame CCutsceneData::tTrack::Sample(float seconds) const
+    {
+        const auto next = std::upper_bound(keys.begin(), keys.end(), seconds,
+                                           [](float t, const tKeyFrame& k) { return t < k.seconds; });
+        if (next == keys.begin())
+            return keys.front();
+        if (next == keys.end())
+            return keys.back();
+        const auto& a = next[-1];
+        const auto& b = *next;
+        const float u = (seconds - a.seconds) / (b.seconds - a.seconds);
+        tKeyFrame result{{}, a.position + (b.position - a.position) * u, seconds};
+        float dot = 0;
+        for (unsigned i = 0; i < 4; i++)
+            dot += a.rotation[i] * b.rotation[i];
+        float left = 1 - u, right = u;
+        if (std::abs(dot) < .9995f)
+        {
+            const auto angle = std::acos(std::abs(dot));
+            left = std::sin(left * angle) / std::sin(angle);
+            right = std::sin(right * angle) / std::sin(angle);
+        }
+        if (dot < 0)
+            right = -right;
+        float length = 0;
+        for (unsigned i = 0; i < 4; i++)
+        {
+            auto& q = result.rotation[i];
+            q = left * a.rotation[i] + right * b.rotation[i];
+            length += q * q;
+        }
+        for (auto& q : result.rotation)
+            q /= std::sqrt(length);
+        return result;
+    }
+
+    CVector CCutsceneData::tTrack::LocalPosition(const tKeyFrame& key, CVector reset, bool skinned,
+                                                 bool extract) const
+    {
+        // LCS extracts root motion into the clump. Rigid child translations
+        // are relative to the DFF frame, while skin tracks replace the bind translation.
+        if (extract || !translated)
+            return reset;
+        return skinned ? key.position : reset + key.position;
+    }
+
+    void CCutsceneData::ReadClips(const std::string& bytes, bool tracks)
     {
         size_t pos = 0, limit = bytes.size();
         auto chunk = [&](const char* id)
@@ -47,7 +93,69 @@ namespace stories
             for (auto& c : name)
                 if (c >= 'A' && c <= 'Z')
                     c += 'a' - 'A';
-            Require(m_Clips.insert(name).second && !chunk("DGAN").empty(), "bad IFP animation");
+            auto [clip, added] = m_Clips.try_emplace(name);
+            auto group = chunk("DGAN");
+            Require(added && !group.empty(), "bad IFP animation");
+            if (!tracks)
+                continue;
+            const auto end = pos, outerLimit = limit;
+            pos = group.data() - bytes.data();
+            limit = pos + group.size();
+            auto header = chunk("INFO");
+            u32 bones;
+            Require(header.size() >= 4, "invalid clip header");
+            memcpy(&bones, header.data(), 4);
+            Require(bones && bones <= 512, "invalid clip bone count");
+            for (u32 bone = 0; bone < bones; ++bone)
+            {
+                auto node = chunk("CPAN");
+                const auto afterNode = pos, groupLimit = limit;
+                pos = node.data() - bytes.data();
+                limit = pos + node.size();
+                const auto anim = chunk("ANIM");
+                Require(anim.size() == 44 || anim.size() == 40, "invalid animation node");
+                u32 frames;
+                memcpy(&frames, anim.data() + 28, 4);
+                if (frames)
+                {
+                    auto& track = clip->second.emplace_back();
+                    track.name = anim.substr(0, std::min<size_t>(24, anim.find(char(0))));
+                    if (anim.size() == 44)
+                        memcpy(&track.tag, anim.data() + 40, 4);
+                    Require(pos + 8 <= limit, "missing animation keys");
+                    track.translated = !memcmp(bytes.data() + pos, "KRT0", 4);
+                    const auto keys = chunk(track.translated ? "KRT0" : "KR00");
+                    const size_t stride = track.translated ? 32 : 20;
+                    Require(frames <= 65536 && keys.size() == frames * stride, "invalid animation track size");
+                    float previous = -1;
+                    for (u32 key = 0; key < frames; ++key)
+                    {
+                        auto& sample = track.keys.emplace_back();
+                        const char* src = keys.data() + key * stride;
+                        memcpy(sample.rotation.data(), src, 16);
+                        float norm = 0;
+                        for (float v : sample.rotation)
+                            norm += v * v;
+                        Require(std::isfinite(norm) && norm > 1.e-8f, "invalid animation rotation");
+                        // ANPK stores the inverse of the RenderWare frame rotation.
+                        for (unsigned axis = 0; axis < 4; ++axis)
+                            sample.rotation[axis] *= (axis == 3 ? 1.f : -1.f) / std::sqrt(norm);
+                        if (track.translated)
+                            memcpy(&sample.position, src + 16, 12);
+                        memcpy(&sample.seconds, src + stride - 4, 4);
+                        Require(std::isfinite(sample.seconds) && sample.seconds >= previous &&
+                                    std::isfinite(sample.position.GetLength()),
+                                "invalid animation sample");
+                        previous = sample.seconds;
+                    }
+                }
+                Require(pos == limit, "trailing animation keys");
+                pos = afterNode;
+                limit = groupLimit;
+            }
+            Require(pos == limit && !clip->second.empty(), "incomplete animation clip");
+            pos = end;
+            limit = outerLimit;
         }
         Require(pos == limit, "invalid cutscene IFP length");
     }
@@ -75,6 +183,15 @@ namespace stories
                 section = first;
                 continue;
             }
+            if (section == "model")
+            {
+                std::replace(line.begin(), line.end(), ',', ' ');
+                std::istringstream fields(line);
+                int group;
+                tCastEntry entry;
+                if (fields >> group >> entry.name >> entry.clip)
+                    m_Cast.push_back(std::move(entry));
+            }
             if (section == "info" && first == "offset")
             {
                 Require(bool(row >> m_aOrigin[0] >> m_aOrigin[1] >> m_aOrigin[2]), "invalid camera offset");
@@ -83,9 +200,21 @@ namespace stories
             if (section == "text")
             {
                 Caption c;
-                row.clear();
-                row.seekg(0);
-                Require(row >> c.start >> c.stop >> c.key && c.start < c.stop, "invalid caption");
+                if (line.find_first_not_of(" \t0123456789") == line.find(',') &&
+                    line.find(',') != std::string::npos)
+                {
+                    std::replace(line.begin(), line.end(), ',', ' ');
+                    std::istringstream caption(line);
+                    Require(bool(caption >> c.start >> c.stop >> c.key), "invalid caption");
+                    c.stop += c.start;
+                }
+                else
+                {
+                    row.clear();
+                    row.seekg(0);
+                    Require(bool(row >> c.start >> c.stop >> c.key), "invalid caption");
+                }
+                Require(c.start < c.stop, "invalid caption timing");
                 m_Captions.push_back(c);
             }
         }
@@ -152,10 +281,10 @@ namespace stories
         }
     }
 
-    CCutsceneData::CCutsceneData(const fs::path& anim, const std::string& key)
+    CCutsceneData::CCutsceneData(const fs::path& anim, const std::string& key, bool tracks)
     {
         ReadCut(Member(anim, key + ".CUT"));
-        ReadClips(Member(anim, key + ".IFP"));
+        ReadClips(Member(anim, key + ".IFP"), tracks);
         ReadCamera(Member(anim, key + ".DAT"));
     }
 } // namespace stories

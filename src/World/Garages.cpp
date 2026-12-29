@@ -1,11 +1,9 @@
 #include "World/Garages.h"
-#include "Game/VCS/ScriptCommands.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
 
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     namespace
     {
         using namespace sa::addr;
@@ -34,13 +32,24 @@ namespace stories
             if (!garage->target)
                 return;
             // SA 1.0 0x447C40 registers a new pointer but does not unlink the previous one.
-            reinterpret_cast<void(__thiscall*)(void*, void**)>(CleanUpOldReference)(garage->target, &garage->target);
+            reinterpret_cast<void(__thiscall*)(void*, void**)>(CleanUpOldReference)(garage->target,
+                                                                                    &garage->target);
             garage->target = nullptr;
         }
 
         int& Count()
         {
             return *reinterpret_cast<int*>(NumGarages);
+        }
+
+        int LcsHostType(int type)
+        {
+            // SA uses script-controlled doors for the collection and crusher garages.
+            if (type == 8 || type == 13 || type == 19)
+                return 19;
+            if ((type >= 1 && type <= 5) || (type >= 15 && type <= 18) || (type >= 24 && type <= 32))
+                return type;
+            return -1;
         }
 
         int HostType(int type)
@@ -126,30 +135,31 @@ namespace stories
             thread.m_nCurrentIP = d.next;
             return d;
         };
-        if (read().op != COMMAND_SCRIPT_NAME || thread.m_nCurrentIP >= end)
+        if (read().operation != scm::eOperation::ScriptName || thread.m_nCurrentIP >= end)
             return;
         const auto guard = read();
-        if (guard.op != COMMAND_IS_EQUAL_INT_001B || guard.neg || !guard.args[0].ptr ||
+        if (guard.operation != scm::eOperation::EqualInt || guard.neg || !guard.args[0].ptr ||
             !guard.args[0].AsInt() || guard.args[1].AsInt() || thread.m_nCurrentIP >= end)
             return;
         auto branch = read();
-        if (branch.op != COMMAND_GOTO_IF_FALSE || branch.neg || thread.m_nCurrentIP >= end)
+        if (branch.operation != scm::eOperation::JumpIfFalse || branch.neg || thread.m_nCurrentIP >= end)
             return;
         const auto exit = live.GetBranchTarget(thread, branch.args[0].AsInt());
         unsigned count = 0;
         while (thread.m_nCurrentIP < exit)
         {
             auto d = read();
-            if (d.op == COMMAND_SET_GARAGE)
+            if (d.operation == scm::eOperation::VcsSetGarage)
             {
                 if (d.args[9].type < 0xcd || d.args[9].type >= 0xe6)
                     return;
                 ++count;
             }
-            else if (d.op != COMMAND_SET_GARAGE_MAX_CARS_TO && d.op != COMMAND_SET_GARAGE_DOOR_TYPE_TO_SWING_OPEN)
+            else if (d.operation != scm::eOperation::SetGarageMaxCarsTo &&
+                     d.operation != scm::eOperation::SetGarageDoorTypeToSwingOpen)
                 return;
         }
-        if (!count || thread.m_nCurrentIP != exit || read().op != COMMAND_TERMINATE_THIS_SCRIPT ||
+        if (!count || thread.m_nCurrentIP != exit || read().operation != scm::eOperation::Terminate ||
             thread.m_nCurrentIP != end)
             return;
         auto init = std::make_unique<scm::CScriptVM>(image);
@@ -157,7 +167,7 @@ namespace stories
         {
             if (!ProcessCommand(t, d, log))
                 return false;
-            if (d.op == COMMAND_SET_GARAGE)
+            if (d.operation == scm::eOperation::VcsSetGarage)
             {
                 auto* handle = d.args[9].ptr;
                 live.m_aScriptSpace.at(handle - init->m_aScriptSpace.data()) = *handle;
@@ -175,32 +185,36 @@ namespace stories
     bool CGarages::ProcessCommand(scm::CRunningScript& t, const scm::tScriptCommand& d, std::ostream& log)
     {
         auto& a = d.args;
-        if (d.op == COMMAND_SET_GARAGE)
+        const bool lcs = d.operation == scm::eOperation::SetGarage;
+        if (lcs || d.operation == scm::eOperation::VcsSetGarage)
         {
             if (a.size() != 10 || !a[9].ptr || !Bind() || Count() < 0 || Count() >= MaxGarages)
                 return false;
             auto f = [&](int i) { return a[i].AsFloat(); };
-            int type = HostType(a[8].AsInt());
+            const int type = lcs ? LcsHostType(a[8].AsInt()) : HostType(a[8].AsInt());
             float determinant = (f(3) - f(0)) * (f(6) - f(1)) - (f(4) - f(1)) * (f(5) - f(0));
-            if (type < 0 || !std::isfinite(determinant) || std::abs(determinant) < .001f ||
-                !std::isfinite(f(2)) || !std::isfinite(f(7)) || f(7) <= f(2))
+            if (type < 0 || !std::isfinite(determinant) || std::abs(determinant) < .001f || !std::isfinite(f(2)) ||
+                !std::isfinite(f(7)) || f(7) <= f(2))
                 return false;
             int index = Count();
             char name[] = "VCSG00";
             name[4] += char(index / 10);
             name[5] += char(index % 10);
-            using Add = void(__cdecl*)(float, float, float, float, float, float, float, float, u8, u32, char*, u32);
+            using Add =
+                void(__cdecl*)(float, float, float, float, float, float, float, float, u8, u32, char*, u32);
             reinterpret_cast<Add>(AddGarage)(f(0), f(1), f(2), f(3), f(4), f(5), f(6), f(7), u8(type), 0, name, 0);
             auto* g = Native(index);
-            Require(Count() == index + 1 && g->type == type && !std::memcmp(g->name, name, 7) &&
-                        g->width > 0 && g->depth > 0, "SA garage creation");
+            Require(Count() == index + 1 && g->type == type && !std::memcmp(g->name, name, 7) && g->width > 0 &&
+                        g->depth > 0,
+                    "SA garage creation");
             g->target = nullptr;
             reinterpret_cast<void(__thiscall*)(void*)>(GarageInit)(g);
             const int id = int(m_Slots.size());
-            m_Slots.push_back({index, StoredCars});
+            m_Slots.push_back({index, StoredCars, a[8].AsInt()});
             a[9].Set(id);
             log << "GARAGE id=" << id << " native=" << index << " type=" << a[8].AsInt() << " host=" << type
-                << " size=" << g->width << "," << g->depth << "\n" << std::flush;
+                << " size=" << g->width << "," << g->depth << "\n"
+                << std::flush;
             return true;
         }
         int id = a.at(0).AsInt();
@@ -210,9 +224,40 @@ namespace stories
         auto* g = Native(slot.native);
         if (slot.native >= Count() || std::memcmp(g->name, "VCSG", 4))
             return false;
-        switch (d.op)
+        switch (d.operation)
         {
-        case COMMAND_SET_TARGET_CAR_FOR_MISSION_GARAGE:
+        case scm::eOperation::ChangeGarageType:
+        {
+            const int type = LcsHostType(a.at(1).AsInt());
+            if (type < 0)
+                return false;
+            ClearTarget(g);
+            reinterpret_cast<void(__cdecl*)(short, u8)>(ChangeGarageType)(short(slot.native), u8(type));
+            slot.sourceType = a[1].AsInt();
+            return g->type == type;
+        }
+        case scm::eOperation::DisableGarageCamera:
+            g->flags |= 32;
+            return true;
+        case scm::eOperation::RotatingGarageDoor:
+            g->flags |= 8;
+            return true;
+        case scm::eOperation::GarageCapacity:
+            if (a.at(1).AsInt() < 0 || a[1].AsInt() > StoredCars)
+                return false;
+            slot.capacity = a[1].AsInt();
+            return true;
+        case scm::eOperation::LockGarage:
+            g->flags = (g->flags & ~2u) | (a.at(1).AsInt() ? 2u : 0u);
+            if (a[1].AsInt())
+                reinterpret_cast<void(__thiscall*)(tGarage*)>(CloseThisGarage)(g);
+            return true;
+        default:
+            break;
+        }
+        switch (d.operation)
+        {
+        case scm::eOperation::SetTargetCarForMissionGarage:
         {
             const int handle = a.at(1).AsInt();
             auto* car = handle < 0 ? nullptr : reinterpret_cast<void*(__cdecl*)(int)>(GetVehicle)(handle);
@@ -222,11 +267,11 @@ namespace stories
             reinterpret_cast<void(__cdecl*)(short, void*)>(SetMissionGarageTarget)(short(slot.native), car);
             return true;
         }
-        case COMMAND_CAR_INSIDE_GARAGE:
+        case scm::eOperation::CarInsideGarage:
             // SLUS 0x25D338 tests the completed drop-off state, even after the car is removed.
             t.UpdateCompareFlag(g->door == 5, d.neg);
             return true;
-        case COMMAND_GARAGE_CONTAIN_CAR:
+        case scm::eOperation::GarageContainCar:
         {
             const int handle = a.at(1).AsInt();
             auto* car = handle < 0 ? nullptr : reinterpret_cast<void*(__cdecl*)(int)>(GetVehicle)(handle);
@@ -234,14 +279,14 @@ namespace stories
             t.UpdateCompareFlag(car && inside(short(slot.native), car), d.neg);
             return true;
         }
-        case COMMAND_IS_GARAGE_OPEN:
+        case scm::eOperation::IsGarageOpen:
             // SLUS 0x25D428 counts the waiting-for-exit state as open.
             t.UpdateCompareFlag(g->door == 1 || g->door == 4, d.neg);
             return true;
-        case COMMAND_IS_GARAGE_CLOSED:
+        case scm::eOperation::IsGarageClosed:
             t.UpdateCompareFlag(g->door == 0, d.neg);
             return true;
-        case COMMAND_LOCK_GARAGE:
+        case scm::eOperation::VcsLockGarage:
         {
             // SLUS 0x25CD30 closes immediately, then starts opening on unlock.
             constexpr u8 Inactive = 2, Closed = 0, Opening = 3;
@@ -259,20 +304,20 @@ namespace stories
             }
             return true;
         }
-        case COMMAND_OPEN_GARAGE:
-        case COMMAND_CLOSE_GARAGE:
+        case scm::eOperation::OpenGarage:
+        case scm::eOperation::CloseGarage:
             reinterpret_cast<void(__thiscall*)(tGarage*)>(
-                d.op == COMMAND_OPEN_GARAGE ? OpenThisGarage : CloseThisGarage)(g);
+                d.operation == scm::eOperation::OpenGarage ? OpenThisGarage : CloseThisGarage)(g);
             return true;
-        case COMMAND_SET_GARAGE_MAX_CARS_TO:
+        case scm::eOperation::SetGarageMaxCarsTo:
             if (a.at(1).AsInt() < 0 || a[1].AsInt() > StoredCars)
                 return false;
             slot.capacity = a[1].AsInt();
             break;
-        case COMMAND_SET_GARAGE_DOOR_TYPE_TO_SWING_OPEN:
+        case scm::eOperation::SetGarageDoorTypeToSwingOpen:
             g->flags |= 8;
             break;
-        case COMMAND_CHANGE_GARAGE_TYPE:
+        case scm::eOperation::VcsChangeGarageType:
         {
             int type = HostType(a.at(1).AsInt());
             if (type < 0)
@@ -281,7 +326,7 @@ namespace stories
             reinterpret_cast<void(__cdecl*)(short, u8)>(ChangeGarageType)(short(slot.native), u8(type));
             return g->type == type;
         }
-        case COMMAND_GARAGE_RESPRAY_DONE:
+        case scm::eOperation::GarageResprayDone:
             t.UpdateCompareFlag((g->flags & 4) != 0, d.neg);
             g->flags &= ~4;
             return true;

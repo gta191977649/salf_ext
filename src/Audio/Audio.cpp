@@ -1,5 +1,4 @@
 #include "Platform/SA/Addresses.h"
-#include "Game/VCS/ScriptCommands.h"
 #include "Audio/Audio.h"
 #include "Installer/UsDisc.h"
 #include "Installer/SoundBank.h"
@@ -8,7 +7,6 @@
 #include "Core/FileMgr.h"
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     CAudioVoice::~CAudioVoice()
     {
         Close();
@@ -51,7 +49,9 @@ namespace stories
             else if (!memcmp(id, "data", 4))
             {
                 m_Bytes.resize(n);
-                Require(n && m_Format.nBlockAlign && n % m_Format.nBlockAlign == 0 && n % 2 == 0 && f.read(m_Bytes.data(), n), "missing sound data");
+                Require(n && m_Format.nBlockAlign && n % m_Format.nBlockAlign == 0 && n % 2 == 0 &&
+                            f.read(m_Bytes.data(), n),
+                        "missing sound data");
                 break;
             }
             else
@@ -60,18 +60,39 @@ namespace stories
         Prepare();
     }
 
+    void CAudioVoice::LoadStereo(const std::vector<short>& samples, unsigned rate)
+    {
+        Require(!samples.empty() && samples.size() % 2 == 0 && rate >= 6400 && rate <= 48000,
+                "Invalid stereo PCM");
+        Close();
+        m_Format = {WAVE_FORMAT_PCM, 2, rate, 4 * rate, 4, 16, 0};
+        m_Bytes.resize(samples.size() * sizeof(short));
+        memcpy(m_Bytes.data(), samples.data(), m_Bytes.size());
+        Prepare();
+    }
+
     void CAudioVoice::LoadEffect(unsigned id, unsigned frequency)
     {
-        Close();
         auto path = fs::path(rootDir) / install::EffectsBank;
         if (auto it = host::activeMods.find(path.filename().string()); it != host::activeMods.end())
             path = fs::path(CFileMgr::Lab) / it->second;
-        std::ifstream file(path, std::ios::binary);
+        LoadBankEntry(path, id, frequency);
+    }
+    void CAudioVoice::LoadBankEntry(const fs::path& path, unsigned id, unsigned frequency)
+    {
+        Close();
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        const auto bytes = file.tellg();
+        file.seekg(0);
         install::tSoundBank bank{};
         Require(file.read(reinterpret_cast<char*>(&bank), sizeof(bank)) && bank.count <= std::size(bank.entries) &&
-                    id < bank.count && id + 1 < bank.count, "invalid effects bank");
+                    id < bank.count && bytes >= std::streamoff(sizeof(bank)) &&
+                    bytes <= std::streamoff(UINT32_MAX),
+                "invalid effects bank");
         const auto& entry = bank.entries[id];
-        const auto size = bank.entries[id + 1].offset - entry.offset;
+        const auto limit = id + 1 < bank.count ? bank.entries[id + 1].offset : u32(bytes) - u32(sizeof(bank));
+        Require(limit > entry.offset && limit <= u32(bytes) - sizeof(bank), "invalid PCM offsets");
+        const auto size = limit - entry.offset;
         const auto rate = frequency ? frequency : entry.rate;
         Require(size && !(size % 2) && size <= 2000000 && rate >= 6400 && rate <= 48000, "invalid effect");
         m_Format = {WAVE_FORMAT_PCM, 1, rate, 2 * rate, 2, 16, 0};
@@ -107,12 +128,24 @@ namespace stories
         case 1:
         case 7:
         case 8:
-        case 9: sample = "partmission.wav"; break;
-        case 10: sample = "go.wav"; break;
-        case 13: sample = "weapon.wav"; break;
-        case 14: sample = "weaponlow.wav"; break;
-        case 16: sample = "armbomb.wav"; break;
-        case 34: sample = "pager.wav"; break;
+        case 9:
+            sample = "partmission.wav";
+            break;
+        case 10:
+            sample = "go.wav";
+            break;
+        case 13:
+            sample = "weapon.wav";
+            break;
+        case 14:
+            sample = "weaponlow.wav";
+            break;
+        case 16:
+            sample = "armbomb.wav";
+            break;
+        case 34:
+            sample = "pager.wav";
+            break;
         // SLUS 0x1C3D70 dispatches positional one-shots by script ID.
         case 17:
             bankId = 261;
@@ -162,9 +195,14 @@ namespace stories
             sample = "gatestop.wav";
             gain = (50.f / 127.f) * std::max(0.f, 1.f - distance / 40.f);
             break;
-        case 70: sample = "highlight.wav"; break;
-        case 71: sample = "beep.wav"; break;
-        default: return false;
+        case 70:
+            sample = "highlight.wav";
+            break;
+        case 71:
+            sample = "beep.wav";
+            break;
+        default:
+            return false;
         }
         try
         {
@@ -187,8 +225,8 @@ namespace stories
             }
             Play();
             host::LogLine("%s sound=%d sample=%s rate=%u duration=%u volume=%d bankId=%u",
-                          sound == 34 ? "PAGER activate" : "SFX", sound, sample,
-                          unsigned(m_Format.nSamplesPerSec), GetLength(), volume, bankId);
+                          sound == 34 ? "PAGER activate" : "SFX", sound, sample, unsigned(m_Format.nSamplesPerSec),
+                          GetLength(), volume, bankId);
             return true;
         }
         catch (const std::exception& e)
@@ -409,10 +447,13 @@ namespace stories
             int peak = 0;
             for (auto v : b.pcm)
                 peak = std::max(peak, std::abs(int(v)));
-            m_Scripts.m_Log << "RADIO start " << s.name << " channel=" << m_nStream
-                            << " source=" << (m_bPlayingZone ? "zone" : m_nStream >= 33 ? "news" : m_bForced ? "SCM" : "vehicle") << " label=\""
-                            << (m_nStream < 9 ? m_aLabels[m_nStream] : s.name) << "\" offset=" << m_nCursor << " volume=" << volume
-                            << " peak=" << peak << "\n"
+            m_Scripts.m_Log << "RADIO start " << s.name << " channel=" << m_nStream << " source="
+                            << (m_bPlayingZone    ? "zone"
+                                : m_nStream >= 33 ? "news"
+                                : m_bForced       ? "SCM"
+                                                  : "vehicle")
+                            << " label=\"" << (m_nStream < 9 ? m_aLabels[m_nStream] : s.name)
+                            << "\" offset=" << m_nCursor << " volume=" << volume << " peak=" << peak << "\n"
                             << std::flush;
         }
         m_nCursor = (m_nCursor + pairBytes) % s.size;
@@ -496,8 +537,8 @@ namespace stories
                     Fill(m_aRing[m_nSlot]);
                 m_nSlot = (m_nSlot + 1) % 3;
                 if (m_nCompleted == 2 || m_nCompleted % 40 == 0)
-                    m_Scripts.m_Log << "RADIO active " << m_aStations[m_nStream].name
-                                    << " played=" << m_nCompleted << " position=" << StreamPosition() << "\n"
+                    m_Scripts.m_Log << "RADIO active " << m_aStations[m_nStream].name << " played=" << m_nCompleted
+                                    << " position=" << StreamPosition() << "\n"
                                     << std::flush;
             }
         }
@@ -517,18 +558,19 @@ namespace stories
     bool CAERadioTrackManager::ProcessAudioCommand(const scm::tScriptCommand& d, bool attachedToVehicle)
     {
         const auto& a = d.args;
-        switch (d.op)
+        switch (d.operation)
         {
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_7532:
+        case scm::eOperation::UnknownAudioCommand7532:
         {
             const int stream = a.at(4).AsInt();
             if (stream < 0 || (stream > 8 && (stream < 21 || stream > 29)))
                 return false;
             m_AudioZones.push_back({{a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()}, a[3].AsInt(), stream});
-            m_Scripts.m_Log << "RADIO zone add stream=" << stream << " radius=" << a[3].AsInt() << "\n" << std::flush;
+            m_Scripts.m_Log << "RADIO zone add stream=" << stream << " radius=" << a[3].AsInt() << "\n"
+                            << std::flush;
             break;
         }
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_8451:
+        case scm::eOperation::UnknownAudioCommand8451:
         {
             const auto centre = CVector{a.at(0).AsFloat(), a.at(1).AsFloat(), a.at(2).AsFloat()};
             // SLUS 0018CA28 erases only the first exact XYZ match.
@@ -541,7 +583,7 @@ namespace stories
                 }
             break;
         }
-        case COMMAND_PLAY_BRIDGE_STATUS_MP3:
+        case scm::eOperation::PlayBridgeStatusMp3:
         {
             const int bulletin = a.at(0).AsInt();
             if (bulletin < 0 || bulletin >= 20)
@@ -555,14 +597,14 @@ namespace stories
             }
             break;
         }
-        case COMMAND_SWITCH_CAR_RADIO:
+        case scm::eOperation::SwitchCarRadio:
             m_bEnabled = a[0].AsInt() != 0;
             break;
-        case COMMAND_GET_RADIO_CHANNEL_ALL_VALUES:
+        case scm::eOperation::GetRadioChannelAllValues:
             a[0].Set(m_nChannel);
             a[1].Set(ToScript(GetPosition()));
             break;
-        case COMMAND_SET_RADIO_CHANNEL:
+        case scm::eOperation::SetRadioChannel:
         {
             int id = a[0].AsInt();
             if (id < 0 || id > 9)
@@ -572,7 +614,7 @@ namespace stories
             Tune(id, a[1].AsInt(), attachedToVehicle);
             break;
         }
-        case COMMAND_GET_RADIO_CHANNEL:
+        case scm::eOperation::GetRadioChannel:
             a[0].Set(m_nChannel);
             break;
         default:

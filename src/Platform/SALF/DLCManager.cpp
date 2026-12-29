@@ -5,6 +5,7 @@
 namespace stories::host
 {
     bool pendingWorldRestart = false;
+    bool lcsSelected = false;
     static BYTE* TitleManager()
     {
         using namespace salf::offset;
@@ -45,6 +46,13 @@ namespace stories::host
     static FileOpen engineOpenText;
     static void* __cdecl OpenPackText(const char* path, const char* mode)
     {
+        if (lcsSelected && packId == lcsPack && !lstrcmpiA(path, "MPACK//MPACK5//TEXT.GXT"))
+        {
+            auto file = engineOpenText(TEST_ROOT "\\update\\gtalcs\\.install\\host\\text.gxt", mode);
+            if (packTextOwner)
+                *packTextOwner = file;
+            return file;
+        }
         void* file = engineOpenText(path, mode);
         if (packTextOwner && !lstrcmpiA(path, "MPACK//MPACK4//TEXT.GXT"))
             *packTextOwner = file;
@@ -54,7 +62,7 @@ namespace stories::host
     {
         void* file = nullptr;
         auto previous = packTextOwner;
-        packTextOwner = selected && packId == vcsPack ? &file : nullptr;
+        packTextOwner = (selected && packId == vcsPack) || (lcsSelected && packId == lcsPack) ? &file : nullptr;
         reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::LoadPackText)(text);
         packTextOwner = previous;
         if (file)
@@ -85,13 +93,15 @@ namespace stories::host
     }
     void* __cdecl StreamIndex(const char* path, const char* mode)
     {
-        if (!selected)
+        if (!selected && !lcsSelected)
             return engineIndex(path, mode);
         const char* dir = nullptr;
         if (!lstrcmpiA(path, "MODELS\\GTA3.IMG"))
-            dir = TEST_ROOT "\\update\\gtavcs\\.install\\host\\gta3.dir";
+            dir = lcsSelected ? TEST_ROOT "\\update\\gtalcs\\.install\\host\\gta3.dir" :
+                                TEST_ROOT "\\update\\gtavcs\\.install\\host\\gta3.dir";
         if (!lstrcmpiA(path, "MODELS\\GTA_INT.IMG"))
-            dir = TEST_ROOT "\\update\\gtavcs\\.install\\host\\gta_int.dir";
+            dir = lcsSelected ? TEST_ROOT "\\update\\gtalcs\\.install\\host\\gta_int.dir" :
+                                TEST_ROOT "\\update\\gtavcs\\.install\\host\\gta_int.dir";
         auto f = engineIndex(dir ? dir : path, mode);
         LogLine("PACK stream %s -> %s ok=%d", path, dir ? dir : path, f != nullptr);
         if (dir && !f)
@@ -112,13 +122,19 @@ namespace stories::host
         }
         VcsSessionEnd();
         CTxdStore::BeforeWorldChange();
-        booted = selected = worldOpened = scrOpened = pendingWorldRestart = false;
+        booted = selected = lcsSelected = worldOpened = scrOpened = pendingWorldRestart = false;
         activeMods.clear();
         LogLine("PACK VCS unmounted");
     }
     void __cdecl LoadDefaults(const char* path)
     {
         LeaveVcsWorld();
+        if (lcsSelected && packId == lcsPack)
+        {
+            VerifyStreamQueue();
+            LogLine("PACK defaults LCS id=%u", packId);
+            return engineDefault("UPDATE\\GTALCS\\DATA\\DEFAULT.DAT");
+        }
         if (!selected)
             return engineDefault(path);
         LogLine("PACK defaults id=%u request=%s", packId, path);
@@ -129,6 +145,13 @@ namespace stories::host
     }
     void __cdecl LoadWorld(const char* path)
     {
+        if (lcsSelected && packId == lcsPack)
+        {
+            LogLine("PACK world LCS id=%u", packId);
+            engineWorld("UPDATE\\GTALCS\\DATA\\GTA_LCS.DAT");
+            worldOpened = true;
+            return;
+        }
         if (!selected)
             return engineWorld(path);
         LogLine("PACK world id=%u request=%s mounted=UPDATE\\GTAVCS\\DATA\\GTA_VCS.DAT", packId, path);
@@ -148,9 +171,10 @@ namespace stories::host
     }
     void* __cdecl Water(const char* path, const char* mode)
     {
-        if (!selected)
+        if (!selected && !lcsSelected)
             return engineWater(path, mode);
-        const char* local = TEST_ROOT "\\update\\gtavcs\\data\\water.dat";
+        const char* local = lcsSelected ? TEST_ROOT "\\update\\gtalcs\\data\\water.dat" :
+                                          TEST_ROOT "\\update\\gtavcs\\data\\water.dat";
         auto f = engineWater(local, mode);
         LogLine("PACK water %s opened=%d", local, f != nullptr);
         if (!f)
@@ -159,6 +183,17 @@ namespace stories::host
     }
     void* __cdecl OpenSCM(const char* path, const char* mode)
     {
+        if (lcsSelected)
+        {
+            if (packId != lcsPack || lstrcmpiA(path, "MPACK//MPACK5//SCR.SCM"))
+                Stop("unexpected LCS pack path");
+            auto file = engineSCM(TEST_ROOT "\\update\\gtalcs\\.install\\host\\scr.scm", mode);
+            if (!file)
+                Stop("no LCS bootstrap");
+            scrOpened = true;
+            LogLine("PACK LCS bootstrap opened");
+            return file;
+        }
         if (!selected)
             return engineSCM(path, mode);
         char cwd[MAX_PATH]{};
@@ -174,7 +209,7 @@ namespace stories::host
     }
     void* __cdecl DenyStock(const char* path, const char* mode)
     {
-        if (!selected)
+        if (!selected && !lcsSelected)
             return engineStock(path, mode);
         Stop("stock main.scm refused for VCS");
     }

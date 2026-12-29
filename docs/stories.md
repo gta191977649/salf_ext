@@ -1,6 +1,6 @@
 # SALF.STORIES script verification
 
-From a fresh SALF New Game menu in the standalone sandbox, select **Grand Theft Auto: Liberty City Stories** for [installation and strict startup](lcs-conversion.md). The screen reports the first unsupported command. F10 switches between the summary and the opcode trace. Esc cancels preparation or returns to the menu. The VCS entry starts the existing `MPACK4` game.
+Select the title from SALF's New Game menu. VCS uses MPACK4. [LCS installation](lcs-conversion.md) uses the shared installation check before opening MPACK5. The launcher's diagnostic flags select the isolated frontend checks.
 
 ## Runtime layout
 
@@ -8,12 +8,12 @@ From a fresh SALF New Game menu in the standalone sandbox, select **Grand Theft 
 |---|---|
 | [Core](../src/Core/Story.h) | `eStory` selects an immutable `tStoryProfile`. Each session owns its script image, VM and log. |
 | [Game/VCS](../src/Game/VCS) and [Game/LCS](../src/Game/LCS) | Define the release hashes, mission table dimensions, script IDs, operand forms and mappings to `scm::eOperation`. |
-| [Scripts](../src/Scripts) | Read the original image or verified segments, decode instructions, schedule threads, apply VM operations and dispatch common host commands. VCS retains its game-specific command handlers. |
+| [Scripts](../src/Scripts) | Read the original image or verified segments, decode instructions, schedule threads, apply VM operations and dispatch common host commands. The source ID stays available for trace, disassembly and release-specific severity policy. VM and world switches use semantic operations. |
 | [Streaming](../src/Streaming) | Bind names to resource IDs and read archive members. Only the script image interprets the SCM model table and its negative operands. |
 | [Platform/SA](../src/Platform/SA) | Translate to SA's command enum, call the engine and collect outputs. Native addresses stay here. |
-| [Frontend](../src/Frontend/Frontend.cpp) | Find free SALF rows at runtime, serialize preparation, join the worker and run the diagnostic on the game thread. The LCS row uses a temporary menu identifier. It never activates a mission pack. |
+| [Frontend](../src/Frontend/Frontend.cpp) | Find free SALF rows, serialize preparation and join the worker. Activate the selected mission pack on the game thread after verification. |
 
-Both games use `SALF.STORIES.asi`. The early display helper `VCSDisplay.asi` and VCS Mod Loader plugin keep their existing interfaces. The VCS save tag, pack ID and `update/gtavcs` layout stay unchanged. LCS owns its assets under `update/gtalcs`. Its frontend startup creates no world, player or save.
+Both games use `SALF.STORIES.asi`. The early display helper `VCSDisplay.asi` and VCS Mod Loader plugin keep their existing interfaces. The VCS save tag, pack ID and `update/gtavcs` layout stay unchanged. LCS owns its assets under `update/gtalcs`. The menu diagnostic creates no world, player or save. The [story test](lcs-conversion.md#verification) mounts the converted world and lets the original script request a player.
 
 ## Preparing scripts
 
@@ -43,15 +43,15 @@ $lcsProcessId = Read-Host 'LCS test PID'
 python -B -m tools.Validation.check_stories --lcs-pid $lcsProcessId --vcs-log build/runtime.log
 ```
 
-The VCS run requires an installed VCS pack. Omit the second launch and `--vcs-log` for an LCS-only check. The LCS launcher rejects `-Prepare` and gameplay modes. Keep LCS results in `build/reports/lcs/<pid>-<tick>.log` separate from the [VCS progress workbook](progress.md).
+The VCS run requires an installed VCS pack. Omit the second launch and `--vcs-log` for an LCS-only check. The LCS launcher rejects `-Prepare` and VCS gameplay modes. To verify the installer and the mounted story test on the same build, also run `-LcsInstallTest` and `-LcsStoryTest -Probe` separately. Pass their PIDs as `--install-pid` and `--story-pid` to the validation command above. The story check covers the two splash draws and native player initialization. Keep LCS results in `build/reports/lcs/<pid>-<tick>.log` separate from the [VCS progress workbook](progress.md).
 
-* **LCS strict startup** follows the original jumps and `SCRIPT_NAME`. The stats commands `0431` and `0312` must write 111 and 171 to SA. The original script sets the wanted limit to four and starts a fade. Its retail and multiplayer queries use the release profile and session mode. It initializes variables, registers six taxi pickup points and launches `INITOB`. The first missing operation is `02A0 CREATE_OBJECT_NO_OFFSET` at `0x42950`. The instruction pointer remains there and no object handle is written. The frontend restores the temporary engine state.
+* **LCS frontend diagnostic** follows the original jumps and `SCRIPT_NAME`. The stats commands `0431` and `0312` must write 111 and 171 to SA. The original script sets the wanted limit to four and starts a fade. Its retail and multiplayer queries use the release profile and session mode. It initializes variables, registers six taxi pickup points and launches `INITOB`. The first missing operation is `02A0 CREATE_OBJECT_NO_OFFSET` at `0x42950`. The instruction pointer remains there and no object handle is written. The frontend restores the temporary engine state.
 * **LCS isolated checks** run only under `-LcsTest`. A separate VM reads original commands for fading, normal and inverted predicates, both branch outcomes and the two clock outputs. The frontend clock may be zero. These checks leave the stopped startup thread untouched. The driver also cancels once, reopens twice, toggles the opcode view and checks the menu state after exit.
 * **VCS strict startup** records the original `00C9` fade and checks `005A` against SA's clock in an isolated call under `-VerifyCommands`. Mission completion requires separate strict gameplay evidence.
 
 ## Adding a command
 
 1. Check the source release, original instruction boundaries, argument tags, outputs and branch targets. Inspect both catalogs with `scm.exe --title vcs catalog` and `scm.exe --title lcs catalog`. For example, LCS `00BF` shares clock semantics with VCS `005A`. Identical numeric IDs can have different meanings.
-2. Bind the native enum in the game's `ScriptFormat.cpp`. Use `Unknown` for unverified layouts and `Missing` for decoded commands without semantics. Sanny Builder metadata alone cannot authorize execution. LCS never enters the VCS numeric switch.
+2. Bind the native enum in the game's `ScriptFormat.cpp`. Use `Unknown` for unverified layouts and `Missing` for decoded commands without semantics. Sanny Builder metadata alone cannot authorize execution. Use a common operation for equivalent argument conventions and side effects. Give unlike contracts distinct operations, including player indices and ped handles.
 3. Implement verified behavior once in the VM or [shared handlers](../src/Scripts/CommandsShared.cpp). Keep game-specific behavior local. Permit a handler in [frontend startup](../src/Frontend/ScriptDiagnostic.cpp) only when its required services and state restoration have been verified.
 4. Add original-script and failure-path tests. Update [the log checker](../tools/Validation/check_stories.py) with the new observed boundary when support advances. Never skip an instruction to reach a later test.

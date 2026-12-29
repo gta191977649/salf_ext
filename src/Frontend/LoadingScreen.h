@@ -36,11 +36,10 @@ namespace stories::host::setup
         std::string m_Result;
         bool m_bOpcodes = false, m_bF10 = false;
         bool m_bDiagnostic = false;
-        void BeginLcs(bool diagnostic, bool consent = false);
         void RunLcsStartup();
         fs::path m_Root = CFileMgr::Game;
         void Update(std::string message, int value);
-        void Begin(bool consent = false);
+        void Begin(eStory story = eStory::VCS, bool consent = false);
         void WatchInstallation();
         static void InstallSplashDraw();
         void ReleaseSplashes();
@@ -51,6 +50,9 @@ namespace stories::host::setup
         ChangeHandle m_Changes{nullptr, FindCloseChangeNotification};
         fs::path m_VerifiedRoot;
         bool CanReuseInstallation();
+        void Install(bool consent);
+        void PrepareLcs(bool story);
+        void PrepareVcs(const install::Folders& choices);
 
         struct tSplash
         {

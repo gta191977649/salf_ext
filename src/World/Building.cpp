@@ -1,5 +1,6 @@
 #include "World/Building.h"
-#include "Game/VCS/ScriptCommands.h"
+#include "Installer/VehicleColours.h"
+#include "Platform/SA/Addresses.h"
 #include "Debug/DebugLog.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
@@ -7,7 +8,6 @@
 
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     void CBuilding::Initialise(std::ostream& log)
     {
         std::ifstream models(fs::path(rootDir) / "data/maps/empire.dat");
@@ -16,8 +16,9 @@ namespace stories
         {
             auto& entry = m_EmpireModels[i];
             models >> type >> scale >> damage >> entry.model >> entry.group;
-            Require(models && type == i / 6 + 1 && scale == i % 3 + 1 && damage == i % 6 / 3 &&
-                    entry.model > 0 && unsigned(entry.group) < m_Groups.size(), "invalid empire model");
+            Require(models && type == i / 6 + 1 && scale == i % 3 + 1 && damage == i % 6 / 3 && entry.model > 0 &&
+                        unsigned(entry.group) < m_Groups.size(),
+                    "invalid empire model");
         }
         std::ifstream in(fs::path(rootDir) / "data/maps/buildings.dat");
         if (!in)
@@ -60,7 +61,8 @@ namespace stories
         m_Exteriors.erase(it);
     }
 
-    int CBuilding::SetEmpireModel(CWorld& world, int site, int type, int scale, bool damaged, CVector point, float angle)
+    int CBuilding::SetEmpireModel(CWorld& world, int site, int type, int scale, bool damaged, CVector point,
+                                  float angle)
     {
         constexpr int buildingTag = 0x800000;
         if (type < 1 || type > 6 || scale < 1 || scale > 3)
@@ -85,7 +87,8 @@ namespace stories
             return -1;
         }
         RemoveEmpireModel(world, site);
-        engine.ExecuteCommand(sa::COMMAND_CREATE_OBJECT_NO_OFFSET, model, point.x, point.y, point.z, sa::tScriptOutput{0});
+        engine.ExecuteCommand(sa::COMMAND_CREATE_OBJECT_NO_OFFSET, model, point.x, point.y, point.z,
+                              sa::tScriptOutput{0});
         const int object = engine.GetResult();
         engine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, model);
         if (object < 0 || !engine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, object))
@@ -114,17 +117,19 @@ namespace stories
         // 0x23D158 selects the first entry matching the key, then 0x21B8D8
         // tags the pool index. The active state may change after the lookup.
         constexpr int tagged = 0x1000000;
-        if (d.op == COMMAND_GET_EMPIRE_FROM_BUILDING)
+        if (d.operation == scm::eOperation::GetEmpireFromBuilding)
         {
             auto it = std::find_if(m_Swaps.begin(), m_Swaps.end(), [key](const auto& s) { return s.hash == key; });
             a[1].Set(it == m_Swaps.end() ? -1 : it->entity | tagged);
             return true;
         }
-        auto interior = std::find_if(m_Swaps.begin(), m_Swaps.end(), [&](const auto& s)
-        {
-            auto it = states.find(s.hash);
-            return u32(s.entity | tagged) == key && it != states.end() && it->second == s.state;
-        });
+        auto interior =
+            std::find_if(m_Swaps.begin(), m_Swaps.end(),
+                         [&](const auto& s)
+                         {
+                             auto it = states.find(s.hash);
+                             return u32(s.entity | tagged) == key && it != states.end() && it->second == s.state;
+                         });
         const auto* active = interior == m_Swaps.end() ? nullptr : &*interior;
         if (!active && (key & 0x800000))
             for (const auto& [site, exterior] : m_Exteriors)
@@ -135,8 +140,10 @@ namespace stories
                 }
         if (!active)
             return false;
-        const bool query = d.op == COMMAND_UNKNOWN_EMPIRE_COMMAND_6726 || d.op == COMMAND_UNKNOWN_EMPIRE_COMMAND_9726;
-        const bool grouped = d.op == COMMAND_UNKNOWN_EMPIRE_COMMAND_9726 || d.op == COMMAND_UNKNOWN_EMPIRE_COMMAND_83F8;
+        const bool query = d.operation == scm::eOperation::UnknownEmpireCommand6726 ||
+                           d.operation == scm::eOperation::UnknownEmpireCommand9726;
+        const bool grouped = d.operation == scm::eOperation::UnknownEmpireCommand9726 ||
+                             d.operation == scm::eOperation::UnknownEmpireCommand83f8;
         const auto type = a.at(1).AsInt();
         int index = query ? 0 : a.at(2).AsInt(), count = 0;
         const int subgroup = grouped ? a.at(query ? 2 : 3).AsInt() : -1;
@@ -163,6 +170,127 @@ namespace stories
         if (!query)
             return false;
         a.back().Set(count);
+        return true;
+    }
+} // namespace stories
+
+namespace stories
+{
+    void CBuilding::BindBuildings(const fs::path& root, std::ostream& log)
+    {
+        using namespace sa::addr;
+        std::ifstream input(root / "data/maps/bindings.tsv");
+        std::map<int, std::pair<int, int>> variants;
+        std::set<int> physical;
+        std::string kind, value;
+        int slot, model;
+        while (input >> kind >> slot >> value >> model)
+        {
+            Require(model > 0 && model < 20000, "Invalid LCS building ID");
+            if (kind == "swap")
+                Require(variants.emplace(model, std::pair{slot, std::stoi(value)}).second,
+                        "Duplicate LCS variant");
+            else
+            {
+                Require(kind == "building" && physical.insert(model).second &&
+                            m_BuildingModels.emplace(u32(std::stoul(value, nullptr, 16)), model).second,
+                        "Invalid LCS physical building");
+            }
+        }
+        Require(input.eof() && !variants.empty() && !physical.empty(), "Missing LCS buildings");
+        auto pool = *reinterpret_cast<u8**>(BuildingPool);
+        Require(pool, "Missing SA building pool");
+        const auto base = *reinterpret_cast<u8**>(pool);
+        const auto status = *reinterpret_cast<const u8**>(pool + PoolFlags);
+        const auto count = *reinterpret_cast<const int*>(pool + PoolCapacity);
+        Require(base && status && count > 0 && count < 500000, "Invalid SA building pool");
+        for (int i = 0; i < count; ++i)
+        {
+            if (status[i] & 0x80)
+                continue;
+            auto item = base + i * BuildingStride;
+            const int id = *reinterpret_cast<const uint16_t*>(item + EntityModelOffset);
+            if (physical.contains(id))
+                m_Buildings.push_back(item);
+            if (auto it = variants.find(id); it != variants.end())
+            {
+                const auto [group, state] = it->second;
+                m_Variants[group].push_back({state, item, u8(item[EntityFlagsOffset] & 0x81)});
+                variants.erase(it);
+            }
+        }
+        Require(variants.empty() && !m_Buildings.empty(), "Missing LCS IPL building");
+        for (const auto& [group, entries] : m_Variants)
+            SwapBuildings(group, 0);
+        log << "BUILDINGS physical=" << m_Buildings.size() << " groups=" << m_Variants.size() << "\n"
+            << std::flush;
+    }
+
+    void CBuilding::SwapBuildings(int group, int state)
+    {
+        Require(group >= 0 && group < 128 && state >= 0 && state <= 255, "Invalid LCS swap state");
+        m_SwapStates[group] = state;
+        if (const auto it = m_Variants.find(group); it != m_Variants.end())
+            for (const auto& entry : it->second)
+            {
+                auto& flags = entry.building[sa::addr::EntityFlagsOffset];
+                flags = (flags & ~0x81u) | (entry.state == state ? entry.flags : 0);
+            }
+    }
+
+    bool CBuilding::ProcessCommand(const scm::tScriptCommand& command, scm::CTheScripts& scripts)
+    {
+        using namespace sa::addr;
+        const auto& args = command.args;
+        if (command.operation == scm::eOperation::SwapBuildings)
+        {
+            SwapBuildings(args[0].AsInt(), args[1].AsInt());
+            return true;
+        }
+        auto resolve = [&](int index)
+        {
+            const auto& name = scripts.m_VM.m_Image.GetModelName(index);
+            return m_BuildingModels.at(install::ModelKey(name));
+        };
+        const bool visibility = command.operation == scm::eOperation::SetClosestObjectVisibility;
+        const int from = resolve(args[4].AsInt());
+        const int to = visibility ? args[5].AsInt() : resolve(args[5].AsInt());
+        const CVector point{args[0].AsFloat(), args[1].AsFloat(), args[2].AsFloat()};
+        const float range = args[3].AsFloat();
+        float best = 2.f * range;
+        u8* building = nullptr;
+        for (auto item : m_Buildings)
+        {
+            if (*reinterpret_cast<uint16_t*>(item + EntityModelOffset) != from)
+                continue;
+            const auto matrix = *reinterpret_cast<const u8* const*>(item + 0x14);
+            CVector pos;
+            std::memcpy(&pos, matrix ? matrix + 0x30 : item + 4, sizeof(pos));
+            const auto delta = pos - point;
+            const auto distance = delta.GetLength();
+            if (delta.x * delta.x + delta.y * delta.y <= range * range && distance < best)
+            {
+                building = item;
+                best = distance;
+            }
+        }
+        if (visibility)
+        {
+            if (building)
+            {
+                auto& flags = building[EntityFlagsOffset];
+                flags = (flags & ~0x80u) | (to ? 0x80u : 0u);
+            }
+            scripts.m_Log << "BUILDING model=" << from << " visible=" << to << " found=" << bool(building) << "\n";
+            return true;
+        }
+        // The source command is a spatial request with no output when the old model is absent.
+        if (building)
+        {
+            reinterpret_cast<void(__thiscall*)(void*, int)>(ReplaceBuildingModel)(building, to);
+            Require(*reinterpret_cast<uint16_t*>(building + EntityModelOffset) == to, "SA building swap failed");
+        }
+        scripts.m_Log << "BUILDING from=" << from << " to=" << to << " replaced=" << bool(building) << "\n";
         return true;
     }
 } // namespace stories

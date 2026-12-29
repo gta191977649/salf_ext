@@ -22,6 +22,8 @@ namespace stories
         bool m_bPlayed = false;
         void Close();
         void Load(const fs::path& path);
+        void LoadStereo(const std::vector<short>& samples, unsigned rate);
+        void LoadBankEntry(const fs::path& path, unsigned id, unsigned frequency = 0);
         void LoadEffect(unsigned id, unsigned frequency);
         void Prepare();
         void Play(unsigned startMs = 0, bool loop = false);

@@ -16,12 +16,12 @@ namespace stories
         std::array<tSheet, 8> m_Sheets{};
         u32 m_nSeed = 1;
         float Random();
-        bool LoadTextures();
+        bool LoadTextures(bool lcs);
 
     public:
         bool m_bVisible = false;
         ~CRubbish();
-        bool SetVisibility(bool show);
+        bool SetVisibility(bool show, bool lcs = false);
         void Process(CVector center, unsigned dt);
     };
 } // namespace stories

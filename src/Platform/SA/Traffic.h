@@ -22,6 +22,8 @@ namespace stories::sa
         ~CTraffic();
         CTraffic(const CTraffic&) = delete;
         CTraffic& operator=(const CTraffic&) = delete;
+        static int CreateCarGenerator(CVector position, float angle, int model, int primary, int secondary,
+                                      int force, int alarm, int lock, int minDelay, int maxDelay);
         void Mount(const CPathFind& graph, const CModelInfo& models, std::ostream& log);
         void SyncClosures(const CPathFind& graph, bool boats);
         void Configure(const tTrafficData& data, const tTrafficData::tRecord& info, const Gangs& gangs,

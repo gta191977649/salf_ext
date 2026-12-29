@@ -192,6 +192,29 @@ def scenes(disc, out):
     write_rows(out/'anim/scenes.tsv', rows)
 
 
+def particles(disc, out):
+    from leeds import raster
+    from renderware import txd, txd_texture
+
+    slots = [i for i in range(disc.texture_count) if disc.texture_name(i) == 'particle']
+    check(len(slots) == 1, 'Missing resident particle dictionary')
+    game = disc.game
+    head = u32(game, disc.textures + 28*slots[0]) + 8
+    link = u32(game, head)
+    images = {}
+    while link != head:
+        check(8 <= link <= len(game)-40 and u32(game, link-4) == head-8, 'Invalid LCS particle link')
+        key = name(game[link+8:link+40])
+        ptr = u32(game, link-8)
+        check(8 <= ptr <= len(game)-8 and key not in images and len(images) < 117, 'Bad LCS particle raster')
+        images[key] = txd_texture(key, raster(game, ptr-8, 0))
+        link = u32(game, link)
+    check(len(images) == 117 and {'gameleaf01_64', 'gameleaf02_64', 'newspaper01_64',
+                                 'newspaper02_64'} <= images.keys(), 'Incomplete LCS particle bank')
+    (out/'models').mkdir()
+    (out/'models/lcparticle.txd').write_bytes(txd(list(images.values())))
+
+
 def textures(disc, out, decoder):
     folder = out/'txd'
     folder.mkdir(exist_ok=True)

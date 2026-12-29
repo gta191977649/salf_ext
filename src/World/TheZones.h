@@ -11,6 +11,18 @@ namespace stories
         friend class CPopulation;
         friend class CGame;
         decltype(tTrafficData::records) m_Records{};
+        struct tDensity
+        {
+            int total{}, police{};
+            std::array<int, 9> gangs{};
+        };
+        struct tPopulation
+        {
+            tDensity cars, peds;
+            std::array<int, 9> civilian{};
+            std::array<int, 2> boats{};
+            int group{};
+        };
         struct tZone
         {
             std::string name;
@@ -32,6 +44,7 @@ namespace stories
             int model[2]{-1, -1}, car = -1;
             u8 percent = 0, ratio = 0;
             uint16_t values[2]{};
+            int weapons[2]{};
         };
         struct tStats
         {
@@ -56,6 +69,8 @@ namespace stories
         const char* m_pAreaLabel = nullptr;
         std::vector<std::pair<CVector, CVector>> m_Crossings;
         int m_nLevel = 1;
+        std::map<std::string, std::array<tPopulation, 2>> m_Densities;
+        bool m_bExplicitLevels = false;
         const tZone& ZoneAt(CVector p, bool info) const;
         const tZone& Info(CVector p) const
         {
@@ -66,6 +81,17 @@ namespace stories
 
     public:
         ~CTheZones();
+        void Initialise(const fs::path& root);
+        void UpdateLevel(CVector p)
+        {
+            m_nLevel = Level(p);
+        }
+        bool InZone(const std::string& label, CVector position) const;
+        int Level() const
+        {
+            return m_nLevel;
+        }
+        void ProcessCommand(const scm::tScriptCommand& command, std::ostream& log);
         void Initialise(std::ostream& log, const tTrafficData& data);
         tTrafficData::tRecord PopulationAt(CVector p, int hour) const;
         bool ProcessCommand(CWorld& world, scm::CRunningScript& t, const scm::tScriptCommand& d);

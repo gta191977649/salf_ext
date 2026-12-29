@@ -142,7 +142,7 @@ namespace stories::host::setup
                 const bool diagnostic = CFileMgr::HasArgument(" -stories-lcs-test");
                 LogLine("MENU select LCS %s row=%d", diagnostic ? "verification" : "installation", row);
                 confirming = false;
-                GetLoadingScreen().BeginLcs(diagnostic);
+                GetLoadingScreen().Begin(eStory::LCS);
             }
             return;
         }
@@ -218,13 +218,28 @@ namespace stories::host::setup
             {
                 j.Release();
                 j.m_Phase = Idle;
-                j.BeginLcs(false, true);
+                j.Begin(j.m_Story, true);
                 return;
             }
             if (phase == Complete && !j.m_Cancel && !esc)
             {
                 try
                 {
+                    if (!j.m_bDiagnostic && (!CFileMgr::HasArgument(" -stories-lcs-install") ||
+                                             CFileMgr::HasArgument(" -stories-lcs-story")))
+                    {
+                        for (int i = 0; i < 10; ++i)
+                            Require(menu[0x161 + 261 * i] != lcsPack, "Mission pack slot 5 is already occupied");
+                        j.WatchInstallation();
+                        j.Release();
+                        j.m_Phase = Idle;
+                        scrOpened = worldOpened = false;
+                        packId = lcsPack;
+                        lcsSelected = true;
+                        LogLine("FRONTEND select MPACK%u Liberty City Stories", packId);
+                        reinterpret_cast<MenuCallback>(sa::addr::DoSettingsBeforeStartingAGame)(menu);
+                        return;
+                    }
                     j.RunLcsStartup();
                     j.m_Phase = Results;
                 }
@@ -253,7 +268,7 @@ namespace stories::host::setup
         j.m_Phase = Idle;
         if (phase == Error && j.m_bNeedsConsent && enter)
         {
-            j.Begin(true);
+            j.Begin(j.m_Story, true);
             return;
         }
         if (phase == Complete)
@@ -283,7 +298,7 @@ namespace stories::host::setup
             OnProcess(pauseProcess, self);
         // DoSettingsBeforeStartingAGame sets m_bStartGameLoading only on commit.
         // Browsing a native save page or cancelling a title must keep VCS alive.
-        if (booted && menu[0x5d] && packId != vcsPack)
+        if (booted && menu[0x5d] && packId != (lcsSelected ? lcsPack : vcsPack))
             LeaveVcsWorld();
     }
     void SnapMenu(unsigned id)
@@ -369,8 +384,10 @@ namespace stories::host::setup
         if (phase == Results)
         {
             line(.12f, .52f, "Liberty City Stories");
-            line(.22f, .36f, j.m_bOpcodes ? "SCM Opcodes" :
-                              j.m_bDiagnostic ? "Console - strict script verification" : "LCS assets verified");
+            line(.22f, .36f,
+                 j.m_bOpcodes      ? "SCM Opcodes"
+                 : j.m_bDiagnostic ? "Console - strict script verification"
+                                   : "LCS assets verified");
             if (j.m_bOpcodes)
             {
                 float y = .31f;

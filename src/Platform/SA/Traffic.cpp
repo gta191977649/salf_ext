@@ -42,8 +42,7 @@ namespace stories::sa
         }
 
         constexpr float LaneWidth = 5.f;
-        template <size_t N>
-        uintptr_t LaneSetting(const uintptr_t (&sites)[N], uintptr_t offset, float expected)
+        template <size_t N> uintptr_t LaneSetting(const uintptr_t (&sites)[N], uintptr_t offset, float expected)
         {
             const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleA("SALF.asi"));
             const auto setting = base + offset;
@@ -51,7 +50,8 @@ namespace stories::sa
             {
                 uintptr_t current;
                 std::memcpy(&current, reinterpret_cast<void*>(site), sizeof(current));
-                Require(base && host::Matches(site - 2, "\xd8\x0d") && current == setting, "unknown SALF lane setting");
+                Require(base && host::Matches(site - 2, "\xd8\x0d") && current == setting,
+                        "unknown SALF lane setting");
             }
             Require(std::abs(At<float>(setting) - expected) < .00001f, "unexpected SALF lane spacing");
             return setting;
@@ -72,6 +72,19 @@ namespace stories::sa
                 }
             Require(count != 0, "empty SA traffic group");
         }
+    }
+
+    int CTraffic::CreateCarGenerator(CVector position, float angle, int model, int primary, int secondary,
+                                     int force, int alarm, int lock, int minDelay, int maxDelay)
+    {
+        // Both Stories games count script generators against the parked-car limit
+        // (SLUS-21590 0x3D9480). SA opcode 014B exempts them, which can exhaust
+        // the vehicle pool during scene loading. Use the native budgeted path.
+        using Create = int(__cdecl*)(CVector, float, int, int16_t, int16_t, u8, u8, u8,
+                                     uint16_t, uint16_t, u8, bool);
+        return reinterpret_cast<Create>(addr::CreateCarGenerator)(
+            position, angle, model, int16_t(primary), int16_t(secondary), u8(force), u8(alarm),
+            u8(lock), uint16_t(minDelay), uint16_t(maxDelay), 0, false);
     }
 
     void CTraffic::Save(uintptr_t address, size_t size)

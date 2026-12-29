@@ -32,22 +32,24 @@ namespace stories::host::setup
         if (item.tried)
             return item.texture;
         item.tried = true;
+        const unsigned count = m_Story == eStory::LCS ? 4u : install::SplashCount;
         if (!m_nFirstSplash)
-            m_nFirstSplash = 1 + GetTickCount() % (install::SplashCount - 1);
-        auto index = slot ? 1 + (m_nFirstSplash + slot - 2) % (install::SplashCount - 1) : 0;
+            m_nFirstSplash = 1 + GetTickCount() % (count - 1);
+        const auto index = slot ? 1 + (m_nFirstSplash + slot - 2) % (count - 1) : 0;
         auto name = "loadsc" + std::to_string(index);
         try
         {
             auto file = name + ".txd";
             auto path = m_Root / "txd" / file;
-            if (selected)
+            if (m_Story == eStory::VCS && selected)
                 if (auto mod = activeMods.find(file); mod != activeMods.end())
                     path = fs::path(CFileMgr::Lab) / mod->second;
             item.dictionary = LoadDictionary(path);
             if (item.dictionary)
                 item.texture = reinterpret_cast<void*(__cdecl*)(void*, const char*)>(sa::addr::FindTexture)(
                     item.dictionary, name.c_str());
-            LogLine("SPLASH slot=%u file=%s selected=%d loaded=%d", slot, file.c_str(), selected, !!item.texture);
+            LogLine("SPLASH slot=%u file=%s selected=%d loaded=%d root=%s", slot, file.c_str(),
+                    selected || lcsSelected, !!item.texture, m_Root.string().c_str());
         }
         catch (const std::exception& e)
         {
@@ -64,22 +66,26 @@ namespace stories::host::setup
         const auto slot = unsigned((uintptr_t(sprite) - sa::addr::SplashSprites) / sizeof(void*));
         // SALF owns the shared startup screen, even when logo cards are skipped.
         const bool vcsActive = selected && packId == vcsPack;
+        const bool lcsActive = lcsSelected && packId == lcsPack;
         // 0530 concerns transitions in an existing VCS world only.
         if (vcsActive && Current() && !Current()->m_bStopped && Current()->m_pWorld &&
             Current()->m_pWorld->m_bHandedOff && Current()->m_pWorld->m_nDisableSplashOwner)
             return;
-        void* texture = vcsActive ? GetLoadingScreen().SplashTexture(slot) : nullptr;
+        void* texture = (vcsActive || lcsActive) ? GetLoadingScreen().SplashTexture(slot) : nullptr;
         draw(texture ? &texture : sprite, rect, colour);
-        if (probe::enabled && (texture || (!vcsActive && slot == 0)) && CFileMgr::HasArgument(" -stories-menu-test") &&
-            (*colour >> 24) == 255)
+        if (probe::enabled && (texture || (!vcsActive && slot == 0)) &&
+            CFileMgr::HasArgument(" -stories-menu-test") && (*colour >> 24) == 255)
         {
             static unsigned captured = 0;
-            unsigned bit = 1u << (slot + (vcsActive ? 8 : 0));
+            if (slot >= 7)
+                return;
+            unsigned bit = 1u << (slot + (lcsActive ? 16 : vcsActive ? 8 : 0));
             if (!(captured & bit))
             {
                 captured |= bit;
-                LogLine("TEST splash slot=%u source=%s pack=%u", slot, texture ? "VCS" : "native", packId);
-                SnapMenu((vcsActive ? 620100 : 620000) + slot);
+                LogLine("TEST splash slot=%u source=%s pack=%u", slot,
+                        texture ? (lcsActive ? "LCS" : "VCS") : "native", packId);
+                SnapMenu((lcsActive ? 620200 : vcsActive ? 620100 : 620000) + slot);
             }
         }
     }
@@ -136,12 +142,14 @@ namespace stories::host::setup
             DWORD color;
             float u, v;
         };
-        const float width = std::max(w, h * 4 / 3), height = width * .75f;
-        const float x = (w - width) * .5f - .5f, y = (h - height) * .5f - .5f;
+        // Match the full-screen SA splash rectangle. Cropping a 4:3 quad on
+        // widescreen puts the lower part of the title under the progress band.
+        constexpr float x = -.5f, y = -.5f;
+        const float width = w, height = h;
         Vertex quad[] = {{x, y, 0, 1, 0xffffffff, 0, 0},
                          {x + width, y, 0, 1, 0xffffffff, 1, 0},
-                         {x, y + height, 0, 1, 0xff333333, 0, 1},
-                         {x + width, y + height, 0, 1, 0xff333333, 1, 1}};
+                         {x, y + height, 0, 1, 0xffffffff, 0, 1},
+                         {x + width, y + height, 0, 1, 0xffffffff, 1, 1}};
         dev->SetVertexShader(nullptr);
         dev->SetPixelShader(nullptr);
         dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
@@ -188,168 +196,155 @@ namespace stories::host::setup
             return true;
         }
         m_Changes.reset();
-        if (!install::VerifiedInstallUnchanged(m_Root))
+        if (!(m_Story == eStory::LCS ? install::VerifiedLcsInstallUnchanged(m_Root)
+                                     : install::VerifiedInstallUnchanged(m_Root)))
             return false;
         LogLine("INSTALL published receipt unchanged");
         return true;
     }
 
-    void CLoadingScreen::BeginLcs(bool diagnostic, bool consent)
+    void CLoadingScreen::Install(bool consent)
+    {
+        m_Changes.reset();
+        const bool lcs = m_Story == eStory::LCS;
+        if (!lcs)
+        {
+            try
+            {
+                const auto cached = m_Root / "txd/loadsc0.txd";
+                if (fs::is_regular_file(cached) && fs::file_size(cached) == 1048576 + 168)
+                {
+                    auto data = install::SmallFile(cached);
+                    if (install::Word(data, 0) == 22 && install::Word(data, 140) == 1048576)
+                    {
+                        std::lock_guard guard(m_Lock);
+                        m_Pixels.assign(data.begin() + 144, data.begin() + 144 + 1048576);
+                    }
+                }
+            }
+            catch (const std::exception& e)
+            {
+                LogLine("INSTALL splash unavailable %s", e.what());
+            }
+        }
+        install::CGameInstaller task(
+            m_Root, [this](const auto& label, uint64_t done, uint64_t total)
+            { Update(label, int(done * 100 / std::max<uint64_t>(total, 1))); },
+            [this] { return m_Cancel.load(); });
+        if (!lcs)
+            task.m_Host = m_Root.parent_path().parent_path();
+        task.m_bConsent = consent;
+        task.m_Background = [this, lcs](Bytes pixels)
+        {
+            std::lock_guard guard(m_Lock);
+            m_Pixels = std::move(pixels);
+            LogLine(lcs ? "LCS SPLASH loadsc1 pixels=%u" : "INSTALL splash decoded %u bytes",
+                    unsigned(m_Pixels.size()));
+        };
+        if (lcs)
+        {
+            install::InstallLcs(task);
+            LogLine("LCS INSTALL verified=%u written=%u reused=%u root=%s", task.m_nVerifiedMembers,
+                    task.m_nWritten, task.m_nReused, CFileMgr::LcsGame);
+        }
+        else
+        {
+            task.Install();
+            LogLine("INSTALL core ready written=%u reused=%u", task.m_nWritten, task.m_nReused);
+            LogLine("INSTALL verified %u IMG members", task.m_nVerifiedMembers);
+        }
+    }
+
+    void CLoadingScreen::PrepareLcs(bool story)
+    {
+        if (story)
+            install::PrepareLcsBootstrap(CFileMgr::Profile, m_Root);
+        auto data = m_Root / "data";
+        if (m_bDiagnostic && !fs::is_regular_file(data / "main.scm"))
+            data = fs::path(CFileMgr::Build) / "disc/lcs";
+        auto image = std::make_unique<scm::CScriptImage>();
+        image->Load(data, !m_bDiagnostic, eStory::LCS);
+        m_Image = std::move(image);
+    }
+
+    void CLoadingScreen::PrepareVcs(const install::Folders& choices)
+    {
+        install::PrepareMissionPack(m_Root.parent_path().parent_path() / "userfiles");
+        if (!choices.empty())
+        {
+            Update("Loading VCS mods", 99);
+            auto game = m_Root.parent_path().parent_path();
+            auto files = install::Resolve(game, choices);
+            auto palette = files.extract("timecyc.dat");
+            m_NextMods =
+                install::MountOverrides(m_Root, files, [](const auto& s) { LogLine("MOD %s", s.c_str()); });
+            if (!palette.empty())
+            {
+                auto path = game / palette.mapped();
+                CTimeCycle().LoadTimeCycle(path);
+                m_NextMods["timecyc.dat"] = path.string();
+            }
+            for (auto& [name, path] : m_NextMods)
+                LogLine("MOD %s <- %s", name.c_str(), path.c_str());
+        }
+    }
+
+    void CLoadingScreen::Begin(eStory story, bool consent)
     {
         if (m_Phase != Idle)
             return;
-        m_Story = eStory::LCS;
-        m_bDiagnostic = diagnostic;
+        ReleaseSplashes();
+        const bool lcs = story == eStory::LCS;
+        m_Story = story;
+        m_Root = lcs ? CFileMgr::LcsGame : CFileMgr::Game;
+        m_bDiagnostic = lcs && CFileMgr::HasArgument(" -stories-lcs-test");
+        if (!booted)
+            debug::CDebugLog::Enable(CFileMgr::HasArgument(" -stories-debug"));
         m_bHeld = true;
         m_bNeedsConsent = m_bOpcodes = m_bF10 = false;
         m_Cancel = false;
         m_Lines.clear();
         m_Result.clear();
         m_Image.reset();
-        if (booted || selected || *reinterpret_cast<int*>(sa::addr::GameState) != 7)
+        m_NextMods.clear();
+        if (lcs && (booted || selected || *reinterpret_cast<int*>(sa::addr::GameState) != 7))
         {
             Update("Select LCS from the main menu", 0);
             m_Phase = Error;
             return;
         }
-        Update("Checking Liberty City Stories", 0);
+        Update(lcs ? "Loading Liberty City Stories" : "Loading Vice City Stories", 0);
         m_Phase = Working;
-        // Only one request can own the loading screen. Join it before accepting any other title.
         try
         {
-            m_aThread = std::thread([this, consent]
+            install::Folders choices;
+            if (!lcs)
             {
-                try
-                {
-                    const fs::path root(CFileMgr::LcsGame);
-                    auto cache = root / "data";
-                    auto image = std::make_unique<scm::CScriptImage>();
-                    if (m_bDiagnostic)
-                    {
-                        if (!fs::is_regular_file(cache / "main.scm"))
-                            cache = fs::path(CFileMgr::Build) / "disc/lcs";
-                    }
-                    else
-                    {
-                        install::CGameInstaller installer(
-                            root, [this](const auto& label, uint64_t done, uint64_t total)
-                            { Update(label, int(done * 98 / std::max<uint64_t>(1, total))); },
-                            [this] { return m_Cancel.load(); });
-                        installer.m_bConsent = consent;
-                        installer.m_Background = [this](Bytes pixels)
-                        {
-                            std::lock_guard guard(m_Lock);
-                            m_Pixels = std::move(pixels);
-                            LogLine("LCS SPLASH loadsc1 pixels=%u", unsigned(m_Pixels.size()));
-                        };
-                        install::InstallLcs(installer);
-                        LogLine("LCS INSTALL verified=%u written=%u reused=%u root=%s", installer.m_nVerifiedMembers,
-                                installer.m_nWritten, installer.m_nReused, CFileMgr::LcsGame);
-                    }
-                    Update("Validating LCS script", 99);
-                    image->Load(cache, !m_bDiagnostic, eStory::LCS);
-                    m_Image = std::move(image);
-                    m_Phase = m_Cancel ? Cancelled : Complete;
-                }
-                catch (const install::Cancelled&)
-                {
-                    m_Phase = Cancelled;
-                }
-                catch (const std::exception& e)
-                {
-                    m_bNeedsConsent = strncmp(e.what(), "Backup required", 15) == 0;
-                    LogLine("LCS INSTALL error %s", e.what());
-                    Update(e.what(), 0);
-                    m_Phase = Error;
-                }
-            });
-        }
-        catch (const std::exception& e)
-        {
-            Update(e.what(), 0);
-            m_Phase = Error;
-        }
-    }
-
-    void CLoadingScreen::Begin(bool consent)
-    {
-        if (m_Phase != Idle)
-            return;
-        m_Story = eStory::VCS;
-        m_bDiagnostic = false;
-        if (!booted)
-            debug::CDebugLog::Enable(CFileMgr::HasArgument(" -stories-debug"));
-        m_bHeld = true;
-        m_bNeedsConsent = false;
-        m_Cancel = false;
-        m_Phase = Working;
-        Update("Loading Vice City Stories", 0);
-        try
-        {
-            m_NextMods.clear();
-            auto choices = install::GetOverrides();
-            LogLine("MODLOADER present=%d plugin=%d selected=%u", GetModuleHandleA("modloader.asi") != nullptr,
-                    GetModuleHandleA("vcs.modloader.dll") != nullptr, unsigned(choices.size()));
+                choices = install::GetOverrides();
+                LogLine("MODLOADER present=%d plugin=%d selected=%u", GetModuleHandleA("modloader.asi") != nullptr,
+                        GetModuleHandleA("vcs.modloader.dll") != nullptr, unsigned(choices.size()));
+            }
             m_aThread = std::thread(
-                [this, consent, choices = std::move(choices)]()
+                [this, lcs, consent, choices = std::move(choices)]
                 {
                     try
                     {
-                        if (consent || !CanReuseInstallation())
+                        const bool audit = lcs && CFileMgr::HasArgument(" -stories-lcs-install") &&
+                                           !CFileMgr::HasArgument(" -stories-lcs-story");
+                        if (!m_bDiagnostic)
                         {
-                            m_Changes.reset();
-                            try
-                            {
-                                const auto cached = m_Root / "txd/loadsc0.txd";
-                                if (fs::is_regular_file(cached) && fs::file_size(cached) == 1048576 + 168)
-                                {
-                                    auto data = install::SmallFile(cached);
-                                    if (install::Word(data, 0) == 22 && install::Word(data, 140) == 1048576)
-                                    {
-                                        std::lock_guard guard(m_Lock);
-                                        m_Pixels.assign(data.begin() + 144, data.begin() + 144 + 1048576);
-                                    }
-                                }
-                            }
-                            catch (const std::exception& e)
-                            {
-                                LogLine("INSTALL splash unavailable %s", e.what());
-                            }
-                            install::CGameInstaller core(
-                                m_Root, [this](const auto& name, uint64_t n, uint64_t total)
-                                { Update(name, int(n * 100 / std::max<uint64_t>(total, 1))); },
-                                [this]() { return m_Cancel.load(); });
-                            core.m_Background = [this](Bytes rgba)
-                            {
-                                std::lock_guard guard(m_Lock);
-                                m_Pixels = std::move(rgba);
-                                LogLine("INSTALL splash decoded %u bytes", unsigned(m_Pixels.size()));
-                            };
-                            core.m_Host = m_Root.parent_path().parent_path();
-                            core.m_bConsent = consent;
-                            core.Install();
-                            LogLine("INSTALL core ready written=%u reused=%u", core.m_nWritten, core.m_nReused);
-                            LogLine("INSTALL verified %u IMG members", core.m_nVerifiedMembers);
+                            const auto start = GetTickCount64();
+                            const bool reuse = !consent && !audit && CanReuseInstallation();
+                            if (!reuse)
+                                Install(consent);
+                            LogLine("INSTALL ready title=%s reuse=%d ms=%llu", lcs ? "LCS" : "VCS", int(reuse),
+                                    static_cast<unsigned long long>(GetTickCount64() - start));
                         }
-                        install::PrepareMissionPack(m_Root.parent_path().parent_path() / "userfiles");
-                        if (!choices.empty())
-                        {
-                            Update("Loading VCS mods", 99);
-                            auto game = m_Root.parent_path().parent_path();
-                            auto files = install::Resolve(game, choices);
-                            auto palette = files.extract("timecyc.dat");
-                            m_NextMods = install::MountOverrides(m_Root, files, [](const auto& s)
-                                                                 { LogLine("MOD %s", s.c_str()); });
-                            if (!palette.empty())
-                            {
-                                auto path = game / palette.mapped();
-                                CTimeCycle().LoadTimeCycle(path);
-                                m_NextMods["timecyc.dat"] = path.string();
-                            }
-                            for (auto& [name, path] : m_NextMods)
-                                LogLine("MOD %s <- %s", name.c_str(), path.c_str());
-                        }
-                        m_Phase = Complete;
+                        if (lcs)
+                            PrepareLcs(!m_bDiagnostic && !audit);
+                        else
+                            PrepareVcs(choices);
+                        m_Phase = m_Cancel ? Cancelled : Complete;
                     }
                     catch (const install::Cancelled&)
                     {
@@ -358,6 +353,7 @@ namespace stories::host::setup
                     catch (const std::exception& e)
                     {
                         m_bNeedsConsent = strncmp(e.what(), "Backup required", 15) == 0;
+                        LogLine("INSTALL error %s", e.what());
                         if (!m_bNeedsConsent)
                             debug::CDebugLog::Error(e.what());
                         Update(e.what(), 0);

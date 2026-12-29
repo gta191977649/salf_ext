@@ -1,5 +1,6 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
+#include "Core/Game.h"
 #include "Platform/SA/AnimInterpolator.h"
 #include "Platform/SA/GameAudio.h"
 #include "Platform/SA/TxdStore.h"
@@ -25,15 +26,20 @@ namespace stories::host
     constexpr uintptr_t savePrefix = 0xC16F18;
     HANDLE file = INVALID_HANDLE_VALUE;
 
-    static void* ReadStream(Bytes& data, int type, uintptr_t reader)
+    void* ReadStream(Bytes& data, int type, uintptr_t reader)
     {
         using namespace sa::addr;
-        struct { u8* data; unsigned size; } buffer{data.data(), unsigned(data.size())};
+        struct
+        {
+            u8* data;
+            unsigned size;
+        } buffer{data.data(), unsigned(data.size())};
         auto stream = reinterpret_cast<void*(__cdecl*)(int, int, void*)>(StreamOpen)(3, 1, &buffer);
         if (!stream)
             return nullptr;
         void* result = nullptr;
-        if (reinterpret_cast<int(__cdecl*)(void*, int, void*, void*)>(StreamFindChunk)(stream, type, nullptr, nullptr))
+        if (reinterpret_cast<int(__cdecl*)(void*, int, void*, void*)>(StreamFindChunk)(stream, type, nullptr,
+                                                                                       nullptr))
             result = reinterpret_cast<void*(__cdecl*)(void*)>(reader)(stream);
         reinterpret_cast<int(__cdecl*)(void*, void*)>(StreamClose)(stream, nullptr);
         return result;
@@ -43,6 +49,17 @@ namespace stories::host
     {
         auto data = install::SmallFile(path);
         return ReadStream(data, 22, sa::addr::ReadTxd);
+    }
+
+    bool HasCollisionModel(int saModel)
+    {
+        using namespace sa::addr;
+        if (saModel < 0 || saModel >= 20000 || !Matches(ModelTableInstruction, "\x8b\x14\x8d"))
+            return false;
+        uintptr_t* table;
+        std::memcpy(&table, reinterpret_cast<void*>(ModelTableOperand), sizeof(table));
+        // US 1.0 CObject::Init dereferences CBaseModelInfo::m_pColModel unconditionally.
+        return table && table[saModel] && *reinterpret_cast<void**>(table[saModel] + 0x14);
     }
 
     bool CheckModel(Bytes& dff, Bytes& txd)
@@ -475,8 +492,8 @@ namespace stories::host
         if (frames == 16 && strstr(GetCommandLineA(), " -stories-menu-test"))
         {
             setup::Inspect();
-            const bool lcs = CFileMgr::HasArgument(" -stories-lcs-test") ||
-                             CFileMgr::HasArgument(" -stories-lcs-install");
+            const bool lcs =
+                CFileMgr::HasArgument(" -stories-lcs-test") || CFileMgr::HasArgument(" -stories-lcs-install");
             const int target = lcs ? setup::lcsRow : setup::vcsRow;
             if (setup::screen == 7 && target >= 2)
             {
@@ -504,12 +521,13 @@ namespace stories::host
             {
                 const auto stack = reinterpret_cast<const DWORD*>(c->Esp);
                 const auto tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-                if (c->Esp >= uintptr_t(tib->StackLimit) && c->Esp <= uintptr_t(tib->StackBase) - 6 * sizeof(DWORD))
+                if (c->Esp >= uintptr_t(tib->StackLimit) &&
+                    c->Esp <= uintptr_t(tib->StackBase) - 6 * sizeof(DWORD))
                 {
                     // The CMatrix constructor pushes its saved ESI and both arguments.
                     const unsigned depth = stack[1] == 0x59C06B ? 4 : 0;
-                    LogLine("FAULT matrix caller=%08lx owner=%08lx frame=%08lx",
-                            stack[depth + 1], stack[depth], stack[2]);
+                    LogLine("FAULT matrix caller=%08lx owner=%08lx frame=%08lx", stack[depth + 1], stack[depth],
+                            stack[2]);
                 }
             }
             if (c->Eip == 0x534134 && c->Esi)
@@ -525,6 +543,31 @@ namespace stories::host
     void BootstrapPlayer()
     {
         LogLine("INIT begin id=%u scr=%d world=%d", packId, scrOpened, worldOpened);
+        if (lcsSelected)
+        {
+            auto& image = setup::GetLoadingScreen().m_Image;
+            if (packId != lcsPack || !scrOpened || !worldOpened || booted || !image ||
+                !Matches(0x468e79, "\x68\x60\x99\xa4\x00") || !Matches(0xa49960 + 32, "LCS5"))
+                Stop("LCS pack initialization failed");
+            auto& game = Current();
+            try
+            {
+                game = std::make_unique<CGame>(eStory::LCS, fs::path(CFileMgr::Build) / "lcs-runtime.log");
+                game->StartLcs(std::move(*image), *reinterpret_cast<unsigned*>(sa::addr::TimeInMilliseconds));
+                image.reset();
+            }
+            catch (const std::exception& error)
+            {
+                if (game)
+                    game->m_Output << "HALT LCS " << error.what() << "\n" << std::flush;
+                Stop(error.what());
+            }
+            if (!*reinterpret_cast<void**>(sa::addr::PlayerPed))
+                Stop("LCS player required before camera initialization");
+            booted = true;
+            LogLine("INIT LCS player ready");
+            return;
+        }
         if (packId != vcsPack || !scrOpened || !worldOpened || booted)
             Stop("mission pack did not initialize");
         if (!Matches(0x468e79, "\x68\x60\x99\xa4\x00") || !Matches(0xa49960 + 32, "VCS4"))
@@ -548,14 +591,14 @@ namespace stories::host
             scrOpened = false;
             return;
         }
-        if (selected)
+        if (selected || lcsSelected)
             BootstrapPlayer();
         initial(camera);
     }
     void __fastcall RestartCamera(void* camera)
     {
         // Both script-only restarts and the last stage of a title switch arrive here.
-        if (selected && !booted)
+        if ((selected || lcsSelected) && !booted)
         {
             LogLine("INIT restart pending=%d", !CGenericGameStorage::ms_PendingLoad.empty());
             pendingWorldRestart = false;

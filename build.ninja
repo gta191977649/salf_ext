@@ -342,6 +342,8 @@ build build/obj/src/ModLoader/ModLoader.o: cxx src/ModLoader/ModLoader.cpp
 build build/obj/src/Platform/SA/Callbacks.o: cxx src/Platform/SA/Callbacks.cpp
 build build/obj/src/Platform/SA/CdStream.o: cxx src/Platform/SA/CdStream.cpp
 build build/obj/src/Platform/SA/TxdStore.o: cxx src/Platform/SA/TxdStore.cpp
+build build/obj/src/Platform/SA/Clump.o: cxx src/Platform/SA/Clump.cpp
+build build/obj/src/Platform/SA/CutsceneObject.o: cxx src/Platform/SA/CutsceneObject.cpp
 build build/obj/src/Platform/SA/Host.o: cxx src/Platform/SA/Host.cpp
 build build/obj/src/Platform/SA/GameAudio.o: cxx src/Platform/SA/GameAudio.cpp
 build build/obj/src/Platform/SALF/DLCManager.o: cxx src/Platform/SALF/DLCManager.cpp
@@ -422,6 +424,7 @@ build build/obj/src/World/Garages.o: cxx src/World/Garages.cpp
 build build/obj/src/Renderer/DollarParticle.o: cxx src/Renderer/DollarParticle.cpp
 build build/obj/src/World/Rubbish.o: cxx src/World/Rubbish.cpp
 build build/obj/src/World/Building.o: cxx src/World/Building.cpp
+build build/obj/src/Entities/Ferry.o: cxx src/Entities/Ferry.cpp
 build build/obj/src/World/FerrisWheel.o: cxx src/World/FerrisWheel.cpp
 build build/obj/src/World/Winch.o: cxx src/World/Winch.cpp
 build build/obj/src/World/PathFind.o: cxx src/World/PathFind.cpp
@@ -530,6 +533,8 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Platform/SA/Callbacks.o $
     build/obj/src/Platform/SA/CdStream.o $
     build/obj/src/Platform/SA/TxdStore.o $
+    build/obj/src/Platform/SA/Clump.o $
+    build/obj/src/Platform/SA/CutsceneObject.o $
     build/obj/src/Platform/SA/Host.o $
     build/obj/src/Platform/SA/GameAudio.o $
     build/obj/src/Platform/SALF/DLCManager.o $
@@ -592,6 +597,7 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Renderer/DollarParticle.o $
     build/obj/src/World/Rubbish.o $
     build/obj/src/World/Building.o $
+    build/obj/src/Entities/Ferry.o $
     build/obj/src/World/FerrisWheel.o $
     build/obj/src/World/Winch.o $
     build/obj/src/World/PathFind.o $
@@ -809,6 +815,8 @@ build build/headers/Installer/VehicleConverter.h.ok: check_header src/Installer/
 build build/headers/Installer/UsDisc.h.ok: check_header src/Installer/UsDisc.h
 build build/headers/Platform/SA/Addresses.h.ok: check_header src/Platform/SA/Addresses.h
 build build/headers/Platform/SA/Callbacks.h.ok: check_header src/Platform/SA/Callbacks.h
+build build/headers/Platform/SA/Clump.h.ok: check_header src/Platform/SA/Clump.h
+build build/headers/Platform/SA/CutsceneObject.h.ok: check_header src/Platform/SA/CutsceneObject.h
 build build/headers/Platform/SA/Host.h.ok: check_header src/Platform/SA/Host.h
 build build/headers/Platform/SA/GameAudio.h.ok: check_header src/Platform/SA/GameAudio.h
 build build/headers/Platform/SA/TxdStore.h.ok: check_header src/Platform/SA/TxdStore.h
@@ -864,6 +872,7 @@ build build/headers/World/Garages.h.ok: check_header src/World/Garages.h
 build build/headers/Renderer/DollarParticle.h.ok: check_header src/Renderer/DollarParticle.h
 build build/headers/World/Rubbish.h.ok: check_header src/World/Rubbish.h
 build build/headers/World/Building.h.ok: check_header src/World/Building.h
+build build/headers/Entities/Ferry.h.ok: check_header src/Entities/Ferry.h
 build build/headers/World/FerrisWheel.h.ok: check_header src/World/FerrisWheel.h
 build build/headers/World/Winch.h.ok: check_header src/World/Winch.h
 build build/headers/World/PathFind.h.ok: check_header src/World/PathFind.h
@@ -931,6 +940,8 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Installer/UsDisc.h.ok $
     build/headers/Platform/SA/Addresses.h.ok $
     build/headers/Platform/SA/Callbacks.h.ok $
+    build/headers/Platform/SA/Clump.h.ok $
+    build/headers/Platform/SA/CutsceneObject.h.ok $
     build/headers/Platform/SA/Host.h.ok $
     build/headers/Platform/SA/GameAudio.h.ok $
     build/headers/Platform/SA/TxdStore.h.ok $
@@ -986,6 +997,7 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Renderer/DollarParticle.h.ok $
     build/headers/World/Rubbish.h.ok $
     build/headers/World/Building.h.ok $
+    build/headers/Entities/Ferry.h.ok $
     build/headers/World/FerrisWheel.h.ok $
     build/headers/World/Winch.h.ok $
     build/headers/World/PathFind.h.ok $

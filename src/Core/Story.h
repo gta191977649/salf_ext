@@ -25,6 +25,7 @@ namespace stories
         const char* residentDigest;
         const char* indexDigest;
         eStoryBuild build = eStoryBuild::Retail;
+        bool germanGame = false;
     };
 
     const tStoryProfile& GetStoryProfile(eStory story);

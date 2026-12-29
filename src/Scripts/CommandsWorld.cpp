@@ -1,18 +1,17 @@
 #include "Platform/SA/Addresses.h"
-#include "Game/VCS/ScriptCommands.h"
 #include "Platform/SA/FxSystem.h"
 #include "World/World.h"
 #include "Renderer/Coronas.h"
 #include "Core/FileMgr.h"
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     static int CreateInteriorPickup(CVector at, int model, u8 type, int quantity)
     {
         // The SA opcode handlers treat Z <= -100 as an outdoor ground query.
         // Use their native allocator with the original explicit indoor height.
         using Generate = int(__cdecl*)(CVector, unsigned, u8, unsigned, unsigned, bool, const char*);
-        return reinterpret_cast<Generate>(sa::addr::GenerateNewPickup)(at, model, type, quantity, 0, false, nullptr);
+        return reinterpret_cast<Generate>(sa::addr::GenerateNewPickup)(at, model, type, quantity, 0, false,
+                                                                       nullptr);
     }
 
     bool CWorld::ProcessWorldCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
@@ -35,16 +34,16 @@ namespace stories
             return at;
         };
 
-        switch (d.op)
+        switch (d.operation)
         {
-        case COMMAND_DRAW_CORONA_WITH_EXPLOSION:
-        case COMMAND_ADD_PED_STATIC_SHADOW:
+        case scm::eOperation::DrawCoronaWithExplosion:
+        case scm::eOperation::AddPedStaticShadow:
         {
             // SLUS-21590 0x21BC50 traces a 130-unit ray against buildings.
             const auto start = xyz(0);
             const auto delta = xyz(3) - start;
             const auto length = delta.GetLength();
-            const bool light = d.op == COMMAND_DRAW_CORONA_WITH_EXPLOSION;
+            const bool light = d.operation == scm::eOperation::DrawCoronaWithExplosion;
             if (!std::isfinite(length) || (!light && I(8) != 0))
                 return false;
             if (!light && length <= .0001f)
@@ -55,8 +54,9 @@ namespace stories
                 u8 rest[32];
             } hit{};
             void* building = nullptr;
-            auto trace = reinterpret_cast<bool(__cdecl*)(const CVector&, const CVector&, tHit*, void**,
-                bool, bool, bool, bool, bool, bool, bool, bool)>(sa::addr::ProcessLineOfSight);
+            auto trace =
+                reinterpret_cast<bool(__cdecl*)(const CVector&, const CVector&, tHit*, void**, bool, bool, bool,
+                                                bool, bool, bool, bool, bool)>(sa::addr::ProcessLineOfSight);
             if (light)
             {
                 // SLUS 0x21B3C0 uses the explosion *texture* for an additive
@@ -76,41 +76,43 @@ namespace stories
                     at = hit.pos;
                     at.z = std::min(start.z, at.z + radius);
                     // Submit for this frame so no static cache outlives vcparticle.txd.
-                    using Store = void(__cdecl*)(u8, void*, const CVector&, float, float, float, float,
-                                                int16_t, u8, u8, u8, float, bool, float, void*, bool);
-                    reinterpret_cast<Store>(sa::addr::StoreShadow)(2, m_pExplosionShadow, at, radius, 0.f,
-                        0.f, -radius, alpha, r, g, b, 12.f, false, 1.f, nullptr, true);
+                    using Store = void(__cdecl*)(u8, void*, const CVector&, float, float, float, float, int16_t,
+                                                 u8, u8, u8, float, bool, float, void*, bool);
+                    reinterpret_cast<Store>(sa::addr::StoreShadow)(2, m_pExplosionShadow, at, radius, 0.f, 0.f,
+                                                                   -radius, alpha, r, g, b, 12.f, false, 1.f,
+                                                                   nullptr, true);
                 }
                 using Point = void(__cdecl*)(u8, CVector, CVector, float, float, float, float, u8, bool, void*);
-                reinterpret_cast<Point>(sa::addr::AddPointLight)(1, at, {0.f, 0.f, -1.f}, radius,
-                    r / 255.f, g / 255.f, b / 255.f, 1, true, nullptr);
+                reinterpret_cast<Point>(sa::addr::AddPointLight)(1, at, {0.f, 0.f, -1.f}, radius, r / 255.f,
+                                                                 g / 255.f, b / 255.f, 1, true, nullptr);
                 if (!(flags & 1))
                 {
                     const u32 key = d.next + u32(int(F(3)) + int(F(4)) + int(F(5)) + int(F(11)));
-                    return CCoronas::RegisterScriptLight(key, start, F(10) * 3.f, m_apCoronaTextures[0],
-                                                        0, r, g, b, alpha, 50.f);
+                    return CCoronas::RegisterScriptLight(key, start, F(10) * 3.f, m_apCoronaTextures[0], 0, r, g,
+                                                         b, alpha, 50.f);
                 }
                 break;
             }
             auto* texture = *reinterpret_cast<void**>(sa::addr::ShadowPedTexture);
-            if (!texture || !trace(start, start + delta * (130.f / length), &hit, &building,
-                                   true, false, false, false, false, false, false, false))
+            if (!texture || !trace(start, start + delta * (130.f / length), &hit, &building, true, false, false,
+                                   false, false, false, false, false))
                 break;
             const float size = 2.f * F(7);
             hit.pos.z = std::min(start.z, hit.pos.z + size);
-            using Project = bool(__cdecl*)(u32, u8, void*, const CVector&, float, float, float, float,
-                                            int16_t, u8, u8, u8, float, float, float, bool, float);
+            using Project = bool(__cdecl*)(u32, u8, void*, const CVector&, float, float, float, float, int16_t, u8,
+                                           u8, u8, float, float, float, bool, float);
             const u32 key = d.next + u32(int(F(3)) + int(F(4)) + int(F(5)) + int(F(7)));
-            reinterpret_cast<Project>(sa::addr::StoreStaticShadow)(key, 1, texture, hit.pos, size, 0.f, 0.f,
-                -size, int16_t(I(6)), 0, 0, 0, 12.f, 1.f, 120.f, false, 0.f);
+            reinterpret_cast<Project>(sa::addr::StoreStaticShadow)(key, 1, texture, hit.pos, size, 0.f, 0.f, -size,
+                                                                   int16_t(I(6)), 0, 0, 0, 12.f, 1.f, 120.f, false,
+                                                                   0.f);
             break;
         }
-        case COMMAND_CREATE_FLYING_PROJECTILE_SHOT_BY_CAR:
-        case COMMAND_CREATE_FLYING_PROJECTILE_SHOT_BY_CHAR:
+        case scm::eOperation::CreateFlyingProjectileShotByCar:
+        case scm::eOperation::CreateFlyingProjectileShotByChar:
         {
             // SLUS 0x3114D8 and 0x311820 resolve the source from different pools.
             constexpr int vcsRocket = 18;
-            const bool byPed = d.op == COMMAND_CREATE_FLYING_PROJECTILE_SHOT_BY_CHAR;
+            const bool byPed = d.operation == scm::eOperation::CreateFlyingProjectileShotByChar;
             if (h != vcsRocket || I(9) != 0 || !a.at(10).ptr ||
                 !(byPed ? IsPedValid(I(8)) : IsVehicleValid(I(8))) || (byPed && !std::isfinite(F(7))))
                 return false;
@@ -122,13 +124,13 @@ namespace stories
             a[10].Set(slot);
             break;
         }
-        case COMMAND_UNKNOWN_WORLD_BULLET_COMMAND_7281:
+        case scm::eOperation::UnknownWorldBulletCommand7281:
             // SLUS-21590 0x21BF10 stores a byte consumed by CBulletInfo at
             // 0x3C1D98. On a building hit, weapon 30/31 loses its live flag.
             m_bStopRifleBulletsAtBuildings = static_cast<u8>(h) != 0;
             m_nBulletRuleOwner = m_bStopRifleBulletsAtBuildings ? t.m_nOwnerId : 0;
             break;
-        case COMMAND_UNKNOWN_COMMAND_71DF:
+        case scm::eOperation::UnknownCommand71df:
         {
             // 0x2D5558 tests the live shortcut taxi, not the destination
             // flag. The PS2 service requests model 0xB7 at 0x24D848.
@@ -143,40 +145,30 @@ namespace stories
                     if (m_ScriptEngine.GetResult() != model)
                         continue;
                     const auto pos = GetPosition(car, true);
-                    present = std::any_of(m_TaxiStarts.begin(), m_TaxiStarts.end(),
-                        [&](const auto& stop) { return (stop.position - pos).GetLength() < 3.f; });
+                    present = std::any_of(m_TaxiStarts.begin(), m_TaxiStarts.end(), [&](const auto& stop)
+                                          { return (stop.position - pos).GetLength() < 3.f; });
                     if (present)
                         break;
                 }
             test(present);
             break;
         }
-        case COMMAND_SET_FREE_RESPRAYS:
+        case scm::eOperation::SetFreeResprays:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_FREE_RESPRAYS, h != 0 ? 1 : 0);
             break;
-        case COMMAND_SET_WEATHER_EXTRA_COLOUR_LIGHT_DIRECTION:
-        {
-            // US 0x1E3390 normalises the extra-colour light independently
-            // of the moving outdoor sun. The zero vector defaults to +X.
-            const auto dir = xyz(0);
-            const float length = dir.GetLength();
-            if (!std::isfinite(length))
-                return false;
-            m_Weather.m_ExtraLight = length > 0.f ? dir * (1.f / length) : CVector{1.f, 0.f, 0.f};
-            break;
-        }
-        case COMMAND_UNKNOWN_RADAR_COMMAND_0628_04BB:
+        case scm::eOperation::UnknownRadarCommand062804bb:
             // 00115430 releases the entity marker references and clears all
             // 75 PS2 radar traces. Never touch unrelated SA traces or spheres.
             for (int id : m_Markers.ClearBlips())
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_BLIP, id);
             break;
-        case COMMAND_REMOVE_PARTICLE_EFFECTS_IN_AREA:
+        case scm::eOperation::RemoveParticleEffectsInArea:
         {
             // Expire particles in world space. FxEmitterBP owns removal and
             // the free list, including when emitters share a blueprint.
             const auto aabbMin = xyz(0), aabbMax = xyz(3);
-            const auto inside = [](float x, float a, float b) { return x >= std::min(a,b) && x <= std::max(a,b); };
+            const auto inside = [](float x, float a, float b)
+            { return x >= std::min(a, b) && x <= std::max(a, b); };
             for (auto system : *reinterpret_cast<sa::tFxSystem*(*)[17]>(sa::addr::FxSystems))
             {
                 auto bp = system ? system->blueprint : nullptr;
@@ -191,23 +183,24 @@ namespace stories
                     for (unsigned j = 0; p && j < prim->count; ++j, p = p->next)
                     {
                         if (p->system == system && inside(p->position.x, aabbMin.x, aabbMax.x) &&
-                            inside(p->position.y, aabbMin.y, aabbMax.y) && inside(p->position.z, aabbMin.z, aabbMax.z))
+                            inside(p->position.y, aabbMin.y, aabbMax.y) &&
+                            inside(p->position.z, aabbMin.z, aabbMax.z))
                             p->elapsed = p->life;
                     }
                 }
             }
             break;
         }
-        case COMMAND_DISPLAY_2_FLOAT_VALUES:
+        case scm::eOperation::Display2FloatValues:
             // SLUS-21590 00333E48 is a retail debug stub. The decoder has
             // already consumed the four operands, including the display point.
             m_Scripts.m_Log << "SCM_FLOATS " << I(0) << "," << I(1) << " " << F(2) << "," << F(3) << "\n";
             break;
-        case COMMAND_UNKNOWN_COMMAND_27D4:
-        case COMMAND_NOP_CAR_VCS_041E:
+        case scm::eOperation::UnknownCommand27d4:
+        case scm::eOperation::NopCarVcs041e:
             // 00333E60 returns immediately. 00334050 reads one input only.
             break;
-        case COMMAND_CALC_SCREEN_COORDS:
+        case scm::eOperation::CalcScreenCoords:
         {
             using Project = bool(__cdecl*)(const CVector&, CVector*, float*, float*, bool, bool);
             CVector screen{};
@@ -222,7 +215,7 @@ namespace stories
             a[4].Set(scm::SCRIPT_VAR::FromFloat(screen.y * 272.f / height));
             break;
         }
-        case COMMAND_SET_DRUNK_INPUT_DELAY:
+        case scm::eOperation::SetDrunkInputDelay:
         {
             // SLUS 0x2D3C50 selects pad zero using the player ped. SA 0x53F910
             // stores an index into a ten-sample steering history, not a time.
@@ -235,33 +228,35 @@ namespace stories
             delay = I(1);
             break;
         }
-        case COMMAND_IS_BUTTON_PRESSED:
+        case scm::eOperation::IsButtonPressed:
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_BUTTON_PRESSED, h, I(1)));
             break;
-        case COMMAND_POINT_CAMERA_AT_PLAYER:
+        case scm::eOperation::PointCameraAtPlayer:
             if (!(IsPedValid(h)))
                 return false;
             m_Camera.CancelPan();
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_CHAR, h, I(1), I(2));
             break;
-        case COMMAND_POINT_CAMERA_AT_CAR:
+        case scm::eOperation::PointCameraAtCar:
             if (!(IsVehicleValid(h)))
                 return false;
             m_Camera.CancelPan();
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_CAR, h, I(1), I(2));
             break;
-        case COMMAND_GET_CLOSEST_STRAIGHT_ROAD:
-        case COMMAND_GET_CLOSEST_WATER_NODE:
-        case COMMAND_GET_CLOSEST_CAR_NODE:
-        case COMMAND_GET_CLOSEST_CAR_NODE_WITH_HEADING:
-        case COMMAND_GET_CLOSEST_CHAR_NODE:
-        case COMMAND_GET_NTH_CLOSEST_CHAR_NODE:
-        case COMMAND_GET_NTH_CLOSEST_CAR_NODE:
+        case scm::eOperation::GetClosestStraightRoad:
+        case scm::eOperation::GetClosestWaterNode:
+        case scm::eOperation::GetClosestCarNode:
+        case scm::eOperation::GetClosestCarNodeWithHeading:
+        case scm::eOperation::GetClosestCharNode:
+        case scm::eOperation::GetNthClosestCharNode:
+        case scm::eOperation::GetNthClosestCarNode:
         {
-            const bool pair = d.op == COMMAND_GET_CLOSEST_STRAIGHT_ROAD;
-            const bool pedestrian = d.op == COMMAND_GET_CLOSEST_CHAR_NODE || d.op == COMMAND_GET_NTH_CLOSEST_CHAR_NODE;
-            const bool nth = d.op == COMMAND_GET_NTH_CLOSEST_CHAR_NODE || d.op == COMMAND_GET_NTH_CLOSEST_CAR_NODE;
-            const bool heading = d.op == COMMAND_GET_CLOSEST_CAR_NODE_WITH_HEADING;
+            const bool pair = d.operation == scm::eOperation::GetClosestStraightRoad;
+            const bool pedestrian = d.operation == scm::eOperation::GetClosestCharNode ||
+                                    d.operation == scm::eOperation::GetNthClosestCharNode;
+            const bool nth = d.operation == scm::eOperation::GetNthClosestCharNode ||
+                             d.operation == scm::eOperation::GetNthClosestCarNode;
+            const bool heading = d.operation == scm::eOperation::GetClosestCarNodeWithHeading;
             const size_t output = pair ? 5 : nth ? 4 : 3;
             const size_t count = pair ? 7 : heading ? 4 : 3;
             if (a.size() != output + count || (nth && I(3) < 0))
@@ -278,7 +273,7 @@ namespace stories
                 a[n + 1].Set(scm::SCRIPT_VAR::FromFloat(p.y));
                 a[n + 2].Set(scm::SCRIPT_VAR::FromFloat(p.z));
             };
-            if (d.op == COMMAND_GET_CLOSEST_WATER_NODE)
+            if (d.operation == scm::eOperation::GetClosestWaterNode)
             {
                 setPoint(output, m_PathFind.FindWaterNode(point));
                 break;
@@ -296,47 +291,49 @@ namespace stories
                 a.back().Set(scm::SCRIPT_VAR::FromFloat(road.heading));
             break;
         }
-        case COMMAND_IS_POINT_OBSCURED_BY_A_MISSION_ENTITY:
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_POINT_OBSCURED_BY_A_MISSION_ENTITY, F(0), F(1), F(2), F(3), F(4), F(5)));
+        case scm::eOperation::IsPointObscuredByAMissionEntity:
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_POINT_OBSCURED_BY_A_MISSION_ENTITY, F(0), F(1), F(2),
+                                               F(3), F(4), F(5)));
             break;
-        case COMMAND_CREATE_RANDOM_CAR_FOR_CAR_PARK:
+        case scm::eOperation::CreateRandomCarForCarPark:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_RANDOM_CAR_FOR_CAR_PARK, F(0), F(1), F(2), F(3));
             break;
-        case COMMAND_SET_CAMERA_IN_FRONT_OF_PLAYER:
+        case scm::eOperation::SetCameraInFrontOfPlayer:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAMERA_IN_FRONT_OF_PLAYER);
             break;
-        case COMMAND_GET_POSITION_OF_ANALOGUE_STICKS:
+        case scm::eOperation::GetPositionOfAnalogueSticks:
             if (!(a[1].ptr && a[2].ptr && a[3].ptr && a[4].ptr))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_POSITION_OF_ANALOGUE_STICKS, h, sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2}, sa::tScriptOutput{3});
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_POSITION_OF_ANALOGUE_STICKS, h, sa::tScriptOutput{0},
+                                          sa::tScriptOutput{1}, sa::tScriptOutput{2}, sa::tScriptOutput{3});
             a[1].Set(m_ScriptEngine.GetResult(0));
             a[2].Set(m_ScriptEngine.GetResult(1));
             a[3].Set(m_ScriptEngine.GetResult(2));
             a[4].Set(m_ScriptEngine.GetResult(3));
             break;
-        case COMMAND_GET_ANGLE_BETWEEN_2D_VECTORS:
+        case scm::eOperation::GetAngleBetween2dVectors:
             if (!(a[4].ptr))
                 return false;
             a[4].Set(scm::SCRIPT_VAR::FromFloat(CVector{F(0), F(1)}.GetAngleBetweenPoints2D({F(2), F(3)})));
             break;
-        case COMMAND_GET_DOT_PRODUCT_OF_2D_VECTORS:
+        case scm::eOperation::GetDotProductOf2dVectors:
             a.at(4).Set(scm::SCRIPT_VAR::FromFloat(F(0) * F(2) + F(1) * F(3)));
             break;
-        case COMMAND_GET_DOT_PRODUCT_OF_3D_VECTORS:
+        case scm::eOperation::GetDotProductOf3dVectors:
             a.at(6).Set(scm::SCRIPT_VAR::FromFloat(F(0) * F(3) + F(1) * F(4) + F(2) * F(5)));
             break;
-        case COMMAND_SAVE_FLOAT_TO_DEBUG_FILE:
+        case scm::eOperation::SaveFloatToDebugFile:
             // SLUS 00333D48 consumes one float and returns. Keep diagnostics in the local trace.
             m_Scripts.m_Log << "SCM_FLOAT " << F(0) << "\n";
             break;
-        case COMMAND_SAVE_NEWLINE_TO_DEBUG_FILE:
+        case scm::eOperation::SaveNewlineToDebugFile:
             m_Scripts.m_Log << "\n" << std::flush;
             break;
-        case COMMAND_REGISTER_OUTFIT_CHANGED:
+        case scm::eOperation::RegisterOutfitChanged:
             // SLUS 001851C8 increments a single statistic.
             ++m_Player.m_nOutfitChanges;
             break;
-        case COMMAND_ADD_AMMO_TO_CHAR:
+        case scm::eOperation::AddAmmoToChar:
         {
             const int weapon = CWeapon::Resolve(m_ScriptEngine, I(1));
             if (!IsPedValid(h) || weapon < 0)
@@ -344,71 +341,72 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_AMMO_TO_CHAR, h, weapon, I(2));
             break;
         }
-        case COMMAND_IS_CHAR_FIGHTING:
+        case scm::eOperation::IsCharFighting:
         {
             auto actor = IsPedValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(h) : nullptr;
             auto tasks = actor ? *reinterpret_cast<void**>(actor + sa::addr::PedIntelligence) : nullptr;
             test(tasks && reinterpret_cast<void*(__thiscall*)(void*)>(sa::addr::GetTaskFighting)(tasks));
             break;
         }
-        case COMMAND_GET_CHAR_HEALTH:
+        case scm::eOperation::GetCharHealth:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_HEALTH, h, sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult());
             break;
-        case COMMAND_IS_MODEL_AVAILABLE:
+        case scm::eOperation::IsModelAvailable:
             test(m_ModelInfo.GetModelId(h) >= 0);
             break;
-        case COMMAND_GET_DISTANCE_BETWEEN_COORDS_3D:
+        case scm::eOperation::GetDistanceBetweenCoords3d:
             a[6].Set(scm::SCRIPT_VAR::FromFloat((xyz(0) - xyz(3)).GetLength()));
             break;
-        case COMMAND_UNKNOWN_WORLD_STREAMING_CHECK_COMMAND_6292:
+        case scm::eOperation::UnknownWorldStreamingCheckCommand6292:
             test(*reinterpret_cast<int*>(sa::addr::StreamingQueue) < 6 &&
                  !*reinterpret_cast<int*>(sa::addr::ChannelStatus) &&
                  !*reinterpret_cast<int*>(sa::addr::ChannelStatus + sa::addr::ChannelStride));
             break;
-        case COMMAND_UNKNOWN_VEHICLE_COMMAND_6C1A:
+        case scm::eOperation::UnknownVehicleCommand6c1a:
         {
-            auto vehicle = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            auto vehicle =
+                IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
             test(vehicle && (vehicle[sa::addr::VehicleControlFlags + 2] & 2));
             break;
         }
-        case COMMAND_UNKNOWN_COMMAND_8850:
+        case scm::eOperation::UnknownCommand8850:
             m_nWorldMode = h;
             break;
-        case COMMAND_UNKNOWN_COMMAND_6717:
+        case scm::eOperation::UnknownCommand6717:
             m_fWorldTimer = h ? 0.f : -1.f;
             break;
-        case COMMAND_UNKNOWN_CAMERA_COMMAND_7432:
+        case scm::eOperation::UnknownCameraCommand7432:
             m_bCameraFlag = h != 0;
             break;
-        case COMMAND_UNKNOWN_RADAR_COMMAND_0628_04BD:
+        case scm::eOperation::UnknownRadarCommand062804bd:
             if (h)
                 m_RadarAnchor = GetPosition(m_Player.m_nActor);
             else
                 m_RadarAnchor.reset();
             break;
-        case COMMAND_UNKNOWN_RADAR_SET_COORDS_COMMAND_6295:
+        case scm::eOperation::UnknownRadarSetCoordsCommand6295:
             // 0x2D60D0 writes the same reference position as 04BD. Empire
             // rooms use the site coordinates instead of the interior player.
             m_RadarAnchor = xyz(0);
             break;
-        case COMMAND_UNKNOWN_RADAR_SET_COORDS_COMMAND_0472:
+        case scm::eOperation::UnknownRadarSetCoordsCommand0472:
             m_RadarOrigin = xyz(0);
             break;
-        case COMMAND_IS_EXPLOSION_IN_AREA:
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_EXPLOSION_IN_AREA, h,
-                                               std::min(F(1), F(4)), std::min(F(2), F(5)), std::min(F(3), F(6)),
-                                               std::max(F(1), F(4)), std::max(F(2), F(5)), std::max(F(3), F(6))));
+        case scm::eOperation::IsExplosionInArea:
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_EXPLOSION_IN_AREA, h, std::min(F(1), F(4)),
+                                               std::min(F(2), F(5)), std::min(F(3), F(6)), std::max(F(1), F(4)),
+                                               std::max(F(2), F(5)), std::max(F(3), F(6))));
             break;
-        case COMMAND_GET_CAR_COLOUR_SET:
+        case scm::eOperation::GetCarColourSet:
             if (!IsVehicleValid(h))
                 return false;
             // 003D8748 returns a signed variation index. Unassigned custom colours have no variation.
             a[1].Set(m_Vehicles.m_Routes[h].colourSet);
             break;
-        case COMMAND_GET_NUMBER_OF_CHAR_COLOUR_SETS_2:
+        case scm::eOperation::GetNumberOfCharColourSets2:
         {
             if (a.size() != 2 || !a[1].ptr || !IsPedValid(h))
                 return false;
@@ -421,28 +419,30 @@ namespace stories
             if (first == last)
                 return false;
             const int count = int(std::distance(first, last));
-            const bool fallback = count == 1 &&
-                std::ranges::all_of(first->second, [](u32 value) { return value == 0xffffff; });
+            const bool fallback =
+                count == 1 && std::ranges::all_of(first->second, [](u32 value) { return value == 0xffffff; });
             a[1].Set(fallback ? 0 : count);
             break;
         }
-        case COMMAND_GET_CHAR_COLOUR_SET:
+        case scm::eOperation::GetCharColourSet:
             if (!IsPedValid(h))
                 return false;
             a[1].Set(int(m_Peds.m_State[h].colourSet));
             break;
-        case COMMAND_CHANGE_CAR_COLOUR_SET:
-        case COMMAND_CHANGE_CAR_SCRIPT_COLOUR_SET:
-        case COMMAND_CHANGE_CHAR_COLOUR_SET:
+        case scm::eOperation::ChangeCarColourSet:
+        case scm::eOperation::ChangeCarScriptColourSet:
+        case scm::eOperation::ChangeCharColourSet:
         {
-            const bool car = d.op != COMMAND_CHANGE_CHAR_COLOUR_SET;
+            const bool car = d.operation != scm::eOperation::ChangeCharColourSet;
             if (car ? !IsVehicleValid(h) : !IsPedValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(car ? sa::COMMAND_GET_CAR_MODEL : sa::COMMAND_GET_CHAR_MODEL, h, sa::tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(car ? sa::COMMAND_GET_CAR_MODEL : sa::COMMAND_GET_CHAR_MODEL, h,
+                                          sa::tScriptOutput{0});
             const int model = m_ScriptEngine.GetResult();
-            const auto& palette = d.op == COMMAND_CHANGE_CAR_COLOUR_SET ? m_ModelInfo.m_CarColours : m_ModelInfo.m_Colours;
+            const auto& palette = d.operation == scm::eOperation::ChangeCarColourSet ? m_ModelInfo.m_CarColours
+                                                                                     : m_ModelInfo.m_Colours;
             auto colours = palette.find({model, I(1)});
-            if (colours == palette.end() && d.op == COMMAND_CHANGE_CAR_COLOUR_SET)
+            if (colours == palette.end() && d.operation == scm::eOperation::ChangeCarColourSet)
             {
                 // A missing variation falls back to a random valid pair for this model.
                 auto first = palette.lower_bound({model, 0});
@@ -460,7 +460,8 @@ namespace stories
                     return false;
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_CAR_COLOUR, h, first, second);
                 m_Vehicles.m_Routes[h].colourSet = colours->first.second;
-                m_Scripts.m_Log << "CAR_COLOUR model=" << model << " set=" << I(1) << " slots=" << first << "," << second << "\n";
+                m_Scripts.m_Log << "CAR_COLOUR model=" << model << " set=" << I(1) << " slots=" << first << ","
+                                << second << "\n";
             }
             else
             {
@@ -471,19 +472,19 @@ namespace stories
             }
             break;
         }
-        case COMMAND_CREATE_SINGLE_PARTICLE:
-        case COMMAND_ADD_MOVING_PARTICLE_EFFECT:
+        case scm::eOperation::CreateSingleParticle:
+        case scm::eOperation::AddMovingParticleEffect:
         {
             // The shared SA emitters accept individual particles without allocating
             // a long-lived effect or damaging a ped near a purely visual flame.
             constexpr int Smoke = 9, Spark = 10, SparkSmall = 11, WaterSplash = 14;
-            const bool single = d.op == COMMAND_CREATE_SINGLE_PARTICLE;
+            const bool single = d.operation == scm::eOperation::CreateSingleParticle;
             const bool fire = single && h == 13;
             const bool smoke = single && h == 58;
             // Moving effects use a separate table. SLUS-21590 0x4AD450
             // maps 8 to CAR_SPLASH (44) and 18 to FLAME (13).
-            const bool splash = d.op == COMMAND_ADD_MOVING_PARTICLE_EFFECT && h == 8;
-            const bool flame = d.op == COMMAND_ADD_MOVING_PARTICLE_EFFECT && h == 18;
+            const bool splash = d.operation == scm::eOperation::AddMovingParticleEffect && h == 8;
+            const bool flame = d.operation == scm::eOperation::AddMovingParticleEffect && h == 18;
             const bool moving = splash || flame;
             // US GAME.DTZ 0x3B3660, stride 132. Read the script size
             // override in world units. Zero selects the preset radius (+28).
@@ -494,15 +495,15 @@ namespace stories
                 u8 r, g, b;
             };
             constexpr tPreset presets[] = {
-                {0, Spark, .005f, 255, 128, 64},        // SPARK
-                {1, SparkSmall, .005f, 255, 255, 128},  // SPARK_SMALL
-                {19, Smoke, .01f, 100, 100, 100},       // CIGARETTE_SMOKE
-                {20, Smoke, .15f, 32, 32, 32},          // SMOKE
-                {23, Smoke, .5f, 100, 100, 110},        // TEARGAS
-                {24, Smoke, .15f, 152, 230, 244},       // GARAGEPAINT_SPRAY
-                {28, Smoke, .5f, 64, 64, 64},           // STEAM
-                {54, SparkSmall, .01f, 255, 255, 128},  // HELI_ATTACK
-                {78, WaterSplash, 1.f, 230, 230, 255},  // HELI_WATER_DROP
+                {0, Spark, .005f, 255, 128, 64},       // SPARK
+                {1, SparkSmall, .005f, 255, 255, 128}, // SPARK_SMALL
+                {19, Smoke, .01f, 100, 100, 100},      // CIGARETTE_SMOKE
+                {20, Smoke, .15f, 32, 32, 32},         // SMOKE
+                {23, Smoke, .5f, 100, 100, 110},       // TEARGAS
+                {24, Smoke, .15f, 152, 230, 244},      // GARAGEPAINT_SPRAY
+                {28, Smoke, .5f, 64, 64, 64},          // STEAM
+                {54, SparkSmall, .01f, 255, 255, 128}, // HELI_ATTACK
+                {78, WaterSplash, 1.f, 230, 230, 255}, // HELI_WATER_DROP
             };
             const tPreset* preset = nullptr;
             if (single)
@@ -515,8 +516,8 @@ namespace stories
                 if (!std::isfinite(at.GetLength()) || !std::isfinite(F(7)))
                     return false;
                 const u32 key = d.next ^ std::bit_cast<u32>(at.x) ^ std::rotl(std::bit_cast<u32>(at.y), 13);
-                return CCoronas::RegisterScriptLight(key, at, F(7) == 0.f ? .5f : F(7), m_apCoronaTextures[0],
-                                                    0, 240, 240, 255, 255, 100.f);
+                return CCoronas::RegisterScriptLight(key, at, F(7) == 0.f ? .5f : F(7), m_apCoronaTextures[0], 0,
+                                                     240, 240, 255, 255, 100.f);
             }
             if (!fire && !smoke && !moving && !preset)
                 return false;
@@ -529,9 +530,12 @@ namespace stories
                 return false;
             const float radius = preset ? preset->radius : smoke ? .05f : .8f;
             const float size = !moving && F(7) == 0.f ? radius : std::clamp(F(7), .001f, 20.f);
-            struct tMultiplier { float r, g, b, a, size, rotation, life; };
-            tMultiplier mult = smoke ? tMultiplier{.17f, .15f, .14f, .84f, size, 1.f, 1.f} :
-                                       tMultiplier{1.f, .49f, .08f, 1.f, size, 1.f, .65f};
+            struct tMultiplier
+            {
+                float r, g, b, a, size, rotation, life;
+            };
+            tMultiplier mult = smoke ? tMultiplier{.17f, .15f, .14f, .84f, size, 1.f, 1.f}
+                                     : tMultiplier{1.f, .49f, .08f, 1.f, size, 1.f, .65f};
             if (preset)
             {
                 mult = {preset->r / 255.f, preset->g / 255.f, preset->b / 255.f, 1.f, size, 1.f, 1.f};
@@ -541,25 +545,25 @@ namespace stories
             // operand of 0231 is an emitter lifetime in ms, not an alpha.
             if (splash)
                 mult = {1.f, 1.f, 1.f, 1.f, size, 1.f, 1.f};
-            using Emit = void(__thiscall*)(void*, const CVector&, const CVector&, float, const tMultiplier&,
-                                           float, float, float, bool);
+            using Emit = void(__thiscall*)(void*, const CVector&, const CVector&, float, const tMultiplier&, float,
+                                           float, float, bool);
             reinterpret_cast<Emit>(sa::addr::AddParticle)(system, at, velocity, 0.f, mult, -1.f, 1.2f, .6f, false);
             break;
         }
-        case COMMAND_SAVE_INT_TO_DEBUG_FILE:
+        case scm::eOperation::SaveIntToDebugFile:
             m_Scripts.m_Log << "SCM debug int=" << h << "\n";
             break;
-        case COMMAND_DISPLAY_FLOAT_VALUE:
-        case COMMAND_DISPLAY_3_FLOAT_VALUES:
+        case scm::eOperation::DisplayFloatValue:
+        case scm::eOperation::Display3FloatValues:
             m_Scripts.m_Log << "SCM debug " << Describe(t, d) << "\n";
             break;
-        case COMMAND_DISPLAY_ONSCREEN_TIMER_WITH_STRING:
-        case COMMAND_CLEAR_ONSCREEN_TIMER:
+        case scm::eOperation::DisplayOnscreenTimerWithString:
+        case scm::eOperation::ClearOnscreenTimer:
         {
             const auto& vars = m_Scripts.m_VM.m_aScriptSpace;
             if (unsigned(a[0].index) >= vars.size() || a[0].ptr != &vars[a[0].index])
                 return false;
-            if (d.op == COMMAND_CLEAR_ONSCREEN_TIMER)
+            if (d.operation == scm::eOperation::ClearOnscreenTimer)
             {
                 if (m_OnscreenTimer.index == a[0].index)
                     m_OnscreenTimer = {};
@@ -574,7 +578,7 @@ namespace stories
             m_OnscreenTimer = {a[0].index, I(1) != 0, t.m_nOwnerId, label->second};
             break;
         }
-        case COMMAND_DISPLAY_ONSCREEN_COUNTER_WITH_TWO_NUMBERS_PLACE:
+        case scm::eOperation::DisplayOnscreenCounterWithTwoNumbersPlace:
         {
             const auto& vars = m_Scripts.m_VM.m_aScriptSpace;
             for (int i : {0, 1})
@@ -594,19 +598,19 @@ namespace stories
             counter.text = place->second + " " + label->second;
             break;
         }
-        case COMMAND_SET_ONSCREEN_COUNTER_COLOUR:
-        case COMMAND_SET_ONSCREEN_COUNTER_BACKGROUND_COLOUR:
+        case scm::eOperation::SetOnscreenCounterColour:
+        case scm::eOperation::SetOnscreenCounterBackgroundColour:
         {
-            auto& field = d.op == COMMAND_SET_ONSCREEN_COUNTER_COLOUR ?
-                          m_CounterStyle.colour : m_CounterStyle.background;
+            auto& field = d.operation == scm::eOperation::SetOnscreenCounterColour ? m_CounterStyle.colour
+                                                                                   : m_CounterStyle.background;
             field = {u8(h), u8(I(1)), u8(I(2)), u8(I(3))};
             break;
         }
-        case COMMAND_DISPLAY_ONSCREEN_COUNTER_WITH_STRING_AND_MAX_NUMBER:
-        case COMMAND_DISPLAY_ONSCREEN_COUNTER_WITH_STRING:
-        case COMMAND_DISPLAY_NTH_ONSCREEN_COUNTER_WITH_STRING:
+        case scm::eOperation::DisplayOnscreenCounterWithStringAndMaxNumber:
+        case scm::eOperation::DisplayOnscreenCounterWithString:
+        case scm::eOperation::DisplayNthOnscreenCounterWithString:
         {
-            const int slot = d.op == COMMAND_DISPLAY_NTH_ONSCREEN_COUNTER_WITH_STRING ? I(2) : 0;
+            const int slot = d.operation == scm::eOperation::DisplayNthOnscreenCounterWithString ? I(2) : 0;
             const auto& vars = m_Scripts.m_VM.m_aScriptSpace;
             if (unsigned(a[0].index) >= vars.size() || a[0].ptr != &vars[a[0].index] || unsigned(slot) >= 4)
                 return false;
@@ -615,15 +619,16 @@ namespace stories
                 return false;
             std::erase_if(m_Counters, [slot](const auto& it) { return it.second.slot == slot; });
             auto& counter = m_Counters[a[0].index] = m_CounterStyle;
-            if (d.op == COMMAND_DISPLAY_ONSCREEN_COUNTER_WITH_STRING_AND_MAX_NUMBER)
+            if (d.operation == scm::eOperation::DisplayOnscreenCounterWithStringAndMaxNumber)
                 counter.maximum = I(1);
-            counter.type = d.op == COMMAND_DISPLAY_ONSCREEN_COUNTER_WITH_STRING_AND_MAX_NUMBER ? I(2) : I(1);
+            counter.type =
+                d.operation == scm::eOperation::DisplayOnscreenCounterWithStringAndMaxNumber ? I(2) : I(1);
             counter.slot = slot;
             counter.owner = t.m_nOwnerId;
             counter.text = label->second;
             break;
         }
-        case COMMAND_UNKNOWN_COMMAND_1382:
+        case scm::eOperation::UnknownCommand1382:
         {
             // SLUS 0x11D540 writes one standalone scalar at 0x489EC4. The US
             // executable has no direct reader. Keep the value available for
@@ -633,7 +638,7 @@ namespace stories
             m_Scripts.m_Log << "SCM scale 0556=" << m_fScriptScale0556 << " owner=" << m_nScriptScaleOwner << "\n";
             break;
         }
-        case COMMAND_SWITCH_SECURITY_CAMERA:
+        case scm::eOperation::SwitchSecurityCamera:
         {
             // SLUS 0x4056D0 switches the pre-HUD pass at 0x21F3BC.
             if (!h)
@@ -649,29 +654,30 @@ namespace stories
             }
             break;
         }
-        case COMMAND_SET_TEXT_BACKGROUND:
+        case scm::eOperation::SetTextBackground:
             m_TextStyle.background = h != 0;
             break;
-        case COMMAND_SET_TEXT_SCALE:
+        case scm::eOperation::SetTextScale:
             m_TextStyle.sx = F(0);
             m_TextStyle.sy = F(1);
             break;
-        case COMMAND_SET_TEXT_CENTRE:
+        case scm::eOperation::SetTextCentre:
             m_TextStyle.centred = h != 0;
             break;
-        case COMMAND_SET_TEXT_WRAPX:
+        case scm::eOperation::SetTextWrapx:
             m_TextStyle.wrap = F(0);
             break;
-        case COMMAND_SET_TEXT_COLOUR:
+        case scm::eOperation::SetTextColour:
             m_TextStyle.colour = {u8(h), u8(I(1)), u8(I(2)), u8(I(3))};
             break;
-        case COMMAND_DISPLAY_TEXT:
-        case COMMAND_DISPLAY_TEXT_WITHOUT_HIGHLIGHTING:
-        case COMMAND_DISPLAY_TEXT_WITH_NUMBER:
-        case COMMAND_DISPLAY_TEXT_WITH_2_NUMBERS:
+        case scm::eOperation::DisplayText:
+        case scm::eOperation::DisplayTextWithoutHighlighting:
+        case scm::eOperation::DisplayTextWithNumber:
+        case scm::eOperation::DisplayTextWith2Numbers:
         {
-            const auto& labels = d.op == COMMAND_DISPLAY_TEXT_WITHOUT_HIGHLIGHTING
-                                     ? m_CutsceneMgr.m_GameText : m_CutsceneMgr.m_Messages;
+            const auto& labels = d.operation == scm::eOperation::DisplayTextWithoutHighlighting
+                                     ? m_CutsceneMgr.m_GameText
+                                     : m_CutsceneMgr.m_Messages;
             const auto it = labels.find(a[2].val.str);
             if (it == labels.end() || m_DisplayText.size() >= 96)
                 return false;
@@ -684,12 +690,12 @@ namespace stories
                     line.text.replace(pos, 3, std::to_string(I(i)));
             break;
         }
-        case COMMAND_CLEAR_ONSCREEN_COUNTER:
+        case scm::eOperation::ClearOnscreenCounter:
             if (!a[0].ptr)
                 return false;
             m_Counters.erase(a[0].index);
             break;
-        case COMMAND_IS_POINT_ON_SCREEN:
+        case scm::eOperation::IsPointOnScreen:
         {
             auto p = xyz(0);
             if (p.z == -100.f || p.z <= -250.f)
@@ -698,16 +704,16 @@ namespace stories
                 reinterpret_cast<void*>(sa::addr::TheCamera), p, F(3)));
             break;
         }
-        case COMMAND_DISABLE_SPLASH_SCREEN_WHEN_MOVING_BETWEEN_LEVELS:
+        case scm::eOperation::DisableSplashScreenWhenMovingBetweenLevels:
             m_nDisableSplashOwner = h ? t.m_nOwnerId : 0;
             break;
-        case COMMAND_DELETE_PERMANENT_CORONA:
+        case scm::eOperation::DeletePermanentCorona:
             m_Markers.DeleteCorona(h);
             break;
-        case COMMAND_CREATE_PERMANENT_CORONA:
-        case COMMAND_DRAW_CORONA:
+        case scm::eOperation::CreatePermanentCorona:
+        case scm::eOperation::DrawCorona:
         {
-            const bool persistent = d.op == COMMAND_CREATE_PERMANENT_CORONA;
+            const bool persistent = d.operation == scm::eOperation::CreatePermanentCorona;
             if (a.size() != (persistent ? 10u : 9u) || !(persistent ? a[9].ptr : a[0].ptr) ||
                 unsigned(I(4)) >= m_apCoronaTextures.size() || unsigned(I(5)) > 2 || !std::isfinite(F(3)) ||
                 !m_apCoronaTextures[I(4)])
@@ -715,8 +721,8 @@ namespace stories
             auto at = ResolveScriptGround(xyz(0));
             if (persistent)
             {
-                a[9].Set(m_Markers.CreateCorona({t.m_nOwnerId, at, F(3), u8(I(4)), u8(I(5)),
-                                                u8(I(6)), u8(I(7)), u8(I(8))}));
+                a[9].Set(m_Markers.CreateCorona(
+                    {t.m_nOwnerId, at, F(3), u8(I(4)), u8(I(5)), u8(I(6)), u8(I(7)), u8(I(8))}));
                 break;
             }
             // 405250 keys single-frame lights by the source variable.
@@ -725,102 +731,105 @@ namespace stories
             return CCoronas::RegisterScriptLight(reinterpret_cast<uintptr_t>(a[0].ptr), at, F(3),
                                                  m_apCoronaTextures[I(4)], u8(I(5)), u8(I(6)), u8(I(7)), u8(I(8)));
         }
-        case COMMAND_SWITCH_DOLLAR_PARTICLE:
+        case scm::eOperation::SwitchDollarParticle:
             if (!m_DollarParticle.SetEnabled(h != 0, m_pDollarRaster))
                 return false;
             m_nDollarOwner = h ? t.m_nOwnerId : 0;
             break;
-        case COMMAND_UNKNOWN_COMMAND_3842:
+        case scm::eOperation::UnknownCommand3842:
             // SLUS 0x11D488 takes an unsigned count, two vectors and spread.
             return m_DollarParticle.Emit(static_cast<u8>(h), xyz(1), xyz(4), F(7));
-        case COMMAND_SWITCH_RUBBISH:
-            return m_Rubbish.SetVisibility(h != 0);
-        case COMMAND_UNKNOWN_PAD_COMMAND_52A7:
+        case scm::eOperation::SwitchRubbish:
+            return m_Rubbish.SetVisibility(h != 0, !IsVcs());
+        case scm::eOperation::UnknownPadCommand52a7:
             test((*reinterpret_cast<const uint16_t*>(sa::addr::ControlsDisabled) & 0x20) != 0);
             break;
-        case COMMAND_IS_THIS_VEHICLE_A_PLANE:
-        case COMMAND_IS_THIS_VEHICLE_A_BIKE:
-        case COMMAND_IS_THIS_VEHICLE_A_HELI:
-        case COMMAND_IS_BOAT:
-        case COMMAND_IS_CAR_ARMED_WITH_ANY_BOMB:
+        case scm::eOperation::IsThisVehicleAPlane:
+        case scm::eOperation::IsThisVehicleABike:
+        case scm::eOperation::IsThisVehicleAHeli:
+        case scm::eOperation::IsBoat:
+        case scm::eOperation::IsCarArmedWithAnyBomb:
         {
-            auto vehicle = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            auto vehicle =
+                IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
             if (!vehicle)
             {
                 test(false);
                 break;
             }
             int type = *reinterpret_cast<int*>(vehicle + sa::addr::VehicleType);
-            if (d.op == COMMAND_IS_CAR_ARMED_WITH_ANY_BOMB)
+            if (d.operation == scm::eOperation::IsCarArmedWithAnyBomb)
                 test((vehicle[sa::addr::VehicleBombFlags] & 7) != 0);
-            else if (d.op == COMMAND_IS_THIS_VEHICLE_A_BIKE)
+            else if (d.operation == scm::eOperation::IsThisVehicleABike)
                 test(type == 9 || type == 10);
-            else if (d.op == COMMAND_IS_THIS_VEHICLE_A_PLANE)
+            else if (d.operation == scm::eOperation::IsThisVehicleAPlane)
                 test(type == 4 || type == 8);
-            else if (d.op == COMMAND_IS_THIS_VEHICLE_A_HELI)
+            else if (d.operation == scm::eOperation::IsThisVehicleAHeli)
                 test(type == 3 || type == 7);
             else
                 test(type == 5);
             break;
         }
-        case COMMAND_SET_RESTART_MISSION_TAXI_START:
+        case scm::eOperation::SetRestartMissionTaxiStart:
             // The US script registers up to sixteen independent pickup sites.
             if (m_TaxiStarts.size() < 16)
                 m_TaxiStarts.push_back({xyz(0), F(3)});
             break;
-        case COMMAND_SET_RESTART_MISSION_TAXI_DESTINATION:
+        case scm::eOperation::SetRestartMissionTaxiDestination:
             m_TaxiDestination = tTaxiStop{xyz(0), F(3)};
             break;
-        case COMMAND_CLEAR_TAXI_SHORTCUT:
+        case scm::eOperation::VcsClearTaxiShortcut:
             m_TaxiDestination.reset();
             break;
-        case COMMAND_SET_CLOCK_EVENT:
+        case scm::eOperation::SetClockEvent:
             // The PS2 scheduler keeps the active event unless explicitly cleared.
             if (!m_ClockEvent.event || !I(2))
                 m_ClockEvent = {u8(h), u8(I(1)), uint16_t(I(2)), false};
             break;
-        case COMMAND_SWITCH_WORLD_PROCESSING:
+        case scm::eOperation::VcsSwitchWorldProcessing:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_WORLD_PROCESSING, int(!h));
             break;
-        case COMMAND_USE_TEXT_COMMANDS:
+        case scm::eOperation::UseTextCommands:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_USE_TEXT_COMMANDS, h);
             break;
-        case COMMAND_IS_DEVELOPER_FLAG_ACTIVE:
+        case scm::eOperation::IsDeveloperFlagActive:
             test(CFileMgr::HasArgument(" -stories-developer"));
             break;
-        case COMMAND_IS_WANTED_LEVEL_GREATER:
+        case scm::eOperation::IsWantedLevelGreater:
             if (h != m_Player.m_nActor)
                 return false;
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_WANTED_LEVEL_GREATER, m_Player.m_nPlayer, I(1)));
             break;
-        case COMMAND_HAS_PLAYER_BEEN_ARRESTED:
+        case scm::eOperation::HasPlayerBeenArrested:
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_ARRESTED, h));
             break;
-        case COMMAND_IS_CHAR_HEALTH_GREATER:
-        case COMMAND_IS_ARMOUR_HEALTH_GREATER:
+        case scm::eOperation::IsCharHealthGreater:
+        case scm::eOperation::IsArmourHealthGreater:
             if (!IsPedValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_IS_CHAR_HEALTH_GREATER ? sa::COMMAND_GET_CHAR_HEALTH :
-                                          sa::COMMAND_GET_CHAR_ARMOUR, h, sa::tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(d.operation == scm::eOperation::IsCharHealthGreater
+                                              ? sa::COMMAND_GET_CHAR_HEALTH
+                                              : sa::COMMAND_GET_CHAR_ARMOUR,
+                                          h, sa::tScriptOutput{0});
             test(m_ScriptEngine.GetResult() > I(1));
             break;
-        case COMMAND_IS_CHAR_ON_FOOT:
+        case scm::eOperation::IsCharOnFoot:
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_ON_FOOT, h));
             break;
-        case COMMAND_IS_CURRENT_CHAR_WEAPON:
+        case scm::eOperation::IsCurrentCharWeapon:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CURRENT_CHAR_WEAPON, h, sa::tScriptOutput{0});
             test(CWeapon::ToScript(m_ScriptEngine.GetResult(), -1) == I(1));
             break;
-        case COMMAND_IS_PLAYER_USING_FIRST_PERSON_CAMERA:
+        case scm::eOperation::IsPlayerUsingFirstPersonCamera:
             // SLUS 0x37C568 tests weapon camera modes, independent of zoom.
             if (h != m_Player.m_nActor)
                 return false;
             test(reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::Using1stPersonWeaponMode)(
                 reinterpret_cast<void*>(sa::addr::TheCamera)));
             break;
-        case COMMAND_IS_CHAR_HOLDING_SNIPER:
+        case scm::eOperation::IsCharHoldingSniper:
         {
             if (!IsPedValid(h))
                 return false;
@@ -834,17 +843,18 @@ namespace stories
             test(mode == 7 && (weapon == 30 || weapon == 31));
             break;
         }
-        case COMMAND_IS_LINE_OF_SIGHT_CLEAR:
+        case scm::eOperation::IsLineOfSightClear:
         {
             // SLUS 0x391C24 calls ProcessLineOfSight with the see-through flag
             // first in SCM. Its predicate is a hit (fraction < 1 at 0x19189C).
             // 8555 applies the script NOT bit to that result exactly once.
-            const auto clear = reinterpret_cast<bool(__cdecl*)(const CVector&, const CVector&, bool, bool,
-                bool, bool, bool, bool, bool)>(sa::addr::GetIsLineOfSightClear);
+            const auto clear =
+                reinterpret_cast<bool(__cdecl*)(const CVector&, const CVector&, bool, bool, bool, bool, bool, bool,
+                                                bool)>(sa::addr::GetIsLineOfSightClear);
             test(!clear(xyz(0), xyz(3), I(7), I(8), I(9), I(10), I(11), I(6), false));
             break;
         }
-        case COMMAND_GET_RANDOM_CAR_OF_TYPE_IN_AREA:
+        case scm::eOperation::GetRandomCarOfTypeInArea:
         {
             int model = I(4) < 0 ? -1 : m_ModelInfo.GetModelId(I(4));
             if ((model < 0 && I(4) >= 0) || !a[5].ptr)
@@ -859,55 +869,51 @@ namespace stories
             a[5].Set(car);
             break;
         }
-        case COMMAND_LOAD_SCENE:
-        {
-            auto p = xyz(0);
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_COLLISION, p.x, p.y);
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, p.x, p.y, p.z);
-            break;
-        }
-        case COMMAND_SET_AREA_VISIBLE:
+        case scm::eOperation::VcsSetAreaVisible:
         {
             // SLUS-21590 0x1E31A8 stores a mode, not an IPL area identifier.
             // Only world transitions and cutscene assets select the SA area.
             m_nVisibilityMode = h;
-            m_Scripts.m_Log << "VISIBILITY mode=" << m_nVisibilityMode << " area="
-                            << (m_CutsceneMgr.m_bPlaying ? m_CutsceneMgr.m_nSceneArea : m_nArea) << "\n";
+            m_Scripts.m_Log << "VISIBILITY mode=" << m_nVisibilityMode
+                            << " area=" << (m_CutsceneMgr.m_bPlaying ? m_CutsceneMgr.m_nSceneArea : m_nArea)
+                            << "\n";
             break;
         }
-        case COMMAND_SWITCH_ROADS_ON:
-        case COMMAND_SWITCH_PED_ROADS_ON:
-        case COMMAND_SWITCH_ROADS_OFF:
-        case COMMAND_SWITCH_PED_ROADS_OFF:
+        case scm::eOperation::SwitchRoadsOn:
+        case scm::eOperation::SwitchPedRoadsOn:
+        case scm::eOperation::SwitchRoadsOff:
+        case scm::eOperation::SwitchPedRoadsOff:
             m_PathFind.SwitchRoads({F(0), F(1), F(2)}, {F(3), F(4), F(5)},
-                                   d.op == COMMAND_SWITCH_PED_ROADS_ON || d.op == COMMAND_SWITCH_PED_ROADS_OFF,
-                                   d.op == COMMAND_SWITCH_ROADS_OFF || d.op == COMMAND_SWITCH_PED_ROADS_OFF);
+                                   d.operation == scm::eOperation::SwitchPedRoadsOn ||
+                                       d.operation == scm::eOperation::SwitchPedRoadsOff,
+                                   d.operation == scm::eOperation::SwitchRoadsOff ||
+                                       d.operation == scm::eOperation::SwitchPedRoadsOff);
             m_Population.m_Traffic.SyncClosures(m_PathFind, m_Zones.m_bGenerateBoats);
             break;
-        case COMMAND_CLEAR_AREA_OF_CARS:
-        case COMMAND_CLEAR_AREA_OF_CHARS:
+        case scm::eOperation::ClearAreaOfCars:
+        case scm::eOperation::ClearAreaOfChars:
         {
-            const auto op = d.op == COMMAND_CLEAR_AREA_OF_CARS ? sa::COMMAND_CLEAR_AREA_OF_CARS
-                                                               : sa::COMMAND_CLEAR_AREA_OF_CHARS;
+            const auto op = d.operation == scm::eOperation::ClearAreaOfCars ? sa::COMMAND_CLEAR_AREA_OF_CARS
+                                                                            : sa::COMMAND_CLEAR_AREA_OF_CHARS;
             m_ScriptEngine.ExecuteCommand(op, F(0), F(1), F(2), F(3), F(4), F(5));
             break;
         }
-        case COMMAND_FREEZE_CAR_POSITION:
+        case scm::eOperation::FreezeCarPosition:
             if (!IsVehicleValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CAR_POSITION, h, I(1));
             break;
-        case COMMAND_IS_PLAYER_SHOOTING_IN_AREA:
+        case scm::eOperation::IsPlayerShootingInArea:
             // Despite the command name, SLUS-21590 004158B0 looks up a ped
             // handle. 003A61B0 accepts both orders of each pair of bounds.
             if (!IsPedValid(h))
                 return false;
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_SHOOTING_IN_AREA, h,
-                                               std::min(F(1), F(3)), std::min(F(2), F(4)),
-                                               std::max(F(1), F(3)), std::max(F(2), F(4)), I(5)));
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_SHOOTING_IN_AREA, h, std::min(F(1), F(3)),
+                                               std::min(F(2), F(4)), std::max(F(1), F(3)), std::max(F(2), F(4)),
+                                               I(5)));
             break;
-        case COMMAND_IS_CHAR_TARGETTING_CHAR:
-        case COMMAND_GET_CHAR_CHAR_IS_TARGETTING:
+        case scm::eOperation::IsCharTargettingChar:
+        case scm::eOperation::GetCharCharIsTargetting:
         {
             // SLUS-21590 0x41C1B0 returns only ped references, even when aiming at a vehicle.
             auto actor = IsPedValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(h) : nullptr;
@@ -923,51 +929,53 @@ namespace stories
             {
                 for (const auto& [ped, owner] : m_Peds.m_Peds.Entries())
                     if (ped != h && IsPedValid(ped) &&
-                        m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_TARGETTING_CHAR, m_Player.m_nPlayer, ped))
+                        m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_TARGETTING_CHAR, m_Player.m_nPlayer,
+                                                      ped))
                     {
                         target = ped;
                         break;
                     }
             }
-            if (d.op == COMMAND_GET_CHAR_CHAR_IS_TARGETTING)
+            if (d.operation == scm::eOperation::GetCharCharIsTargetting)
                 a[1].Set(target);
             else
                 test(target >= 0 && target == I(1) && IsPedValid(target));
             break;
         }
-        case COMMAND_IS_CHAR_TOUCHING_OBJECT:
+        case scm::eOperation::IsCharTouchingObject:
             // Both commands test the occupied vehicle when the ped is seated.
             test(IsPedValid(h) && IsObjectValid(I(1)) &&
                  m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_TOUCHING_OBJECT, h, I(1)));
             break;
-        case COMMAND_IS_CHAR_TOUCHING_VEHICLE:
+        case scm::eOperation::IsCharTouchingVehicle:
             test(IsPedValid(h) && IsVehicleValid(I(1)) &&
                  m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_TOUCHING_VEHICLE, h, I(1)));
             break;
-        case COMMAND_HAS_CHAR_BEEN_DAMAGED_BY_CAR:
+        case scm::eOperation::HasCharBeenDamagedByCar:
             test(IsPedValid(h) && IsVehicleValid(I(1)) &&
                  m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_CHAR_BEEN_DAMAGED_BY_CAR, h, I(1)));
             break;
-        case COMMAND_HAS_CAR_BEEN_DAMAGED_BY_CAR:
+        case scm::eOperation::HasCarBeenDamagedByCar:
             test(IsVehicleValid(h) && IsVehicleValid(I(1)) &&
                  m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_CAR_BEEN_DAMAGED_BY_CAR, h, I(1)));
             break;
-        case COMMAND_HAS_CHAR_BEEN_DAMAGED_BY_CHAR:
-        case COMMAND_HAS_CAR_BEEN_DAMAGED_BY_CHAR:
+        case scm::eOperation::HasCharBeenDamagedByChar:
+        case scm::eOperation::HasCarBeenDamagedByChar:
         {
-            bool ped = d.op == COMMAND_HAS_CHAR_BEEN_DAMAGED_BY_CHAR;
+            bool ped = d.operation == scm::eOperation::HasCharBeenDamagedByChar;
             test((ped ? IsPedValid(h) : IsVehicleValid(h)) && IsPedValid(I(1)) &&
-                 m_ScriptEngine.ExecuteCommand(ped ? sa::COMMAND_HAS_CHAR_BEEN_DAMAGED_BY_CHAR :
-                                                     sa::COMMAND_HAS_CAR_BEEN_DAMAGED_BY_CHAR, h, I(1)));
+                 m_ScriptEngine.ExecuteCommand(ped ? sa::COMMAND_HAS_CHAR_BEEN_DAMAGED_BY_CHAR
+                                                   : sa::COMMAND_HAS_CAR_BEEN_DAMAGED_BY_CHAR,
+                                               h, I(1)));
             break;
         }
-        case COMMAND_SWITCH_STREAMING:
+        case scm::eOperation::SwitchStreaming:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_STREAMING, h);
             break;
-        case COMMAND_SET_RADAR_ZOOM:
+        case scm::eOperation::SetRadarZoom:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_RADAR_ZOOM, h);
             break;
-        case COMMAND_UNKNOWN_RADAR_COMMAND_1835:
+        case scm::eOperation::UnknownRadarCommand1835:
         {
             if (!m_Player.m_bSpawned || !std::isfinite(F(0)))
                 return false;
@@ -976,7 +984,7 @@ namespace stories
             m_Scripts.m_Log << "RADAR exterior radius=" << F(0) << " marked=" << count << "\n";
             break;
         }
-        case COMMAND_UNKNOWN_COMMAND_5721:
+        case scm::eOperation::UnknownCommand5721:
         {
             // SLUS-21590 0x2D5BB0 passes XYZ, a boolean and the island to 0x3AE8F8.
             const auto at = xyz(0);
@@ -987,26 +995,30 @@ namespace stories
                             << " flag=" << m_SaveLocation.flag << " level=" << m_SaveLocation.level << "\n";
             break;
         }
-        case COMMAND_SWITCH_EMERGENCY_SERVICES:
+        case scm::eOperation::SwitchEmergencyServices:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_EMERGENCY_SERVICES, h);
             break;
-        case COMMAND_ADD_HOSPITAL_RESTART:
-        case COMMAND_ADD_POLICE_RESTART:
-            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_ADD_HOSPITAL_RESTART ? sa::COMMAND_ADD_HOSPITAL_RESTART :
-                                          sa::COMMAND_ADD_POLICE_RESTART, F(0), F(1), F(2), F(3), 0);
+        case scm::eOperation::AddHospitalRestart:
+        case scm::eOperation::AddPoliceRestart:
+            m_ScriptEngine.ExecuteCommand(d.operation == scm::eOperation::AddHospitalRestart
+                                              ? sa::COMMAND_ADD_HOSPITAL_RESTART
+                                              : sa::COMMAND_ADD_POLICE_RESTART,
+                                          F(0), F(1), F(2), F(3), 0);
             break;
-        case COMMAND_GET_PROGRESS_PERCENTAGE:
-        case COMMAND_READ_KILL_FRENZY_STATUS:
+        case scm::eOperation::GetProgressPercentage:
+        case scm::eOperation::ReadKillFrenzyStatus:
             if (!a[0].ptr)
                 return false;
-            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_GET_PROGRESS_PERCENTAGE ?
-                    sa::COMMAND_GET_PROGRESS_PERCENTAGE : sa::COMMAND_READ_KILL_FRENZY_STATUS, sa::tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(d.operation == scm::eOperation::GetProgressPercentage
+                                              ? sa::COMMAND_GET_PROGRESS_PERCENTAGE
+                                              : sa::COMMAND_READ_KILL_FRENZY_STATUS,
+                                          sa::tScriptOutput{0});
             a[0].Set(m_ScriptEngine.GetResult());
             break;
-        case COMMAND_ARE_ANY_CAR_CHEATS_ACTIVATED:
+        case scm::eOperation::AreAnyCarCheatsActivated:
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_ARE_ANY_CAR_CHEATS_ACTIVATED));
             break;
-        case COMMAND_GET_NUM_OF_MODELS_KILLED_BY_PLAYER:
+        case scm::eOperation::GetNumOfModelsKilledByPlayer:
         {
             int model = m_ModelInfo.GetModelId(h);
             if (!a[1].ptr || model < 0 || !m_Player.m_bSpawned)
@@ -1016,12 +1028,12 @@ namespace stories
             a[1].Set(m_ScriptEngine.GetResult());
             break;
         }
-        case COMMAND_RESET_NUM_OF_MODELS_KILLED_BY_PLAYER:
+        case scm::eOperation::ResetNumOfModelsKilledByPlayer:
             if (!m_Player.m_bSpawned)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESET_NUM_OF_MODELS_KILLED_BY_PLAYER, m_Player.m_nPlayer);
             break;
-        case COMMAND_IS_CHAR_IN_MODEL:
+        case scm::eOperation::VcsIsCharInModel:
         {
             int model = m_ModelInfo.GetModelId(I(1));
             if (model < 400)
@@ -1029,17 +1041,18 @@ namespace stories
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_MODEL, h, model));
             break;
         }
-        case COMMAND_IS_CHAR_IN_ANY_BOAT:
-        case COMMAND_IS_CHAR_SITTING_IN_ANY_CAR:
-        case COMMAND_IS_CHAR_IN_FLYING_VEHICLE:
+        case scm::eOperation::IsCharInAnyBoat:
+        case scm::eOperation::IsCharSittingInAnyCar:
+        case scm::eOperation::IsCharInFlyingVehicle:
         {
-            auto op = d.op == COMMAND_IS_CHAR_IN_ANY_BOAT ? sa::COMMAND_IS_CHAR_IN_ANY_BOAT :
-                      d.op == COMMAND_IS_CHAR_IN_FLYING_VEHICLE ? sa::COMMAND_IS_CHAR_IN_FLYING_VEHICLE :
-                                                                 sa::COMMAND_IS_CHAR_SITTING_IN_ANY_CAR;
+            auto op = d.operation == scm::eOperation::IsCharInAnyBoat ? sa::COMMAND_IS_CHAR_IN_ANY_BOAT
+                      : d.operation == scm::eOperation::IsCharInFlyingVehicle
+                          ? sa::COMMAND_IS_CHAR_IN_FLYING_VEHICLE
+                          : sa::COMMAND_IS_CHAR_SITTING_IN_ANY_CAR;
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(op, h));
             break;
         }
-        case COMMAND_IS_AREA_OCCUPIED:
+        case scm::eOperation::IsAreaOccupied:
         {
             // SLUS 0x390A60 checks buildings on the sorted diagonal. Its
             // subsequent cube search explicitly excludes buildings. A large
@@ -1050,10 +1063,10 @@ namespace stories
             const CVector low{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)};
             const CVector high{std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)};
             using Clear = bool(__cdecl*)(const CVector&, const CVector&, bool, bool, bool, bool, bool, bool, bool);
-            using Query = void(__cdecl*)(const CVector&, const CVector&, int16_t*, int16_t, void**,
-                                          bool, bool, bool, bool, bool);
+            using Query = void(__cdecl*)(const CVector&, const CVector&, int16_t*, int16_t, void**, bool, bool,
+                                         bool, bool, bool);
             const bool blocked = I(6) == 1 && !reinterpret_cast<Clear>(sa::addr::GetIsLineOfSightClear)(
-                low, high, true, false, false, false, false, false, false);
+                                                  low, high, true, false, false, false, false, false, false);
             int16_t count = 0;
             void* found = nullptr;
             if (I(7) || I(8) || I(9) || I(10))
@@ -1062,26 +1075,21 @@ namespace stories
             test(blocked || count > 0);
             break;
         }
-        case COMMAND_ADD_SET_PIECE:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_SET_PIECE, h, F(1), F(2), F(3), F(4), F(5), F(6),
-                                          F(7), F(8), F(9), F(10), F(11), F(12));
+        case scm::eOperation::AddSetPiece:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_SET_PIECE, h, F(1), F(2), F(3), F(4), F(5), F(6), F(7),
+                                          F(8), F(9), F(10), F(11), F(12));
             break;
-        case COMMAND_GET_WHEELIE_STATS:
-            if (!m_Player.m_bSpawned || h != m_Player.m_nActor || a.size() != 7 ||
+        case scm::eOperation::GetWheelieStats:
+            if (!IsScriptPlayer(h) || a.size() != 7 ||
                 !std::all_of(a.begin() + 1, a.end(), [](auto& arg) { return arg.ptr != nullptr; }))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_WHEELIE_STATS, m_Player.m_nPlayer, sa::tScriptOutput{0},
-                                          sa::tScriptOutput{1}, sa::tScriptOutput{2}, sa::tScriptOutput{3}, sa::tScriptOutput{4},
-                                          sa::tScriptOutput{5});
+                                          sa::tScriptOutput{1}, sa::tScriptOutput{2}, sa::tScriptOutput{3},
+                                          sa::tScriptOutput{4}, sa::tScriptOutput{5});
             for (unsigned i = 1; i <= 6; i++)
                 a[i].Set(m_ScriptEngine.GetResult(i - 1));
             break;
-        case COMMAND_DECLARE_MISSION_FLAG:
-            if (!a[0].ptr || a[0].type < 0xcd)
-                return false;
-            m_nMissionFlag = a[0].index;
-            break;
-        case COMMAND_CREATE_MONEY_PICKUP:
+        case scm::eOperation::CreateMoneyPickup:
         {
             if (!a.at(4).ptr)
                 return false;
@@ -1105,10 +1113,10 @@ namespace stories
             m_StreetPickups.erase(pickup);
             break;
         }
-        case COMMAND_CREATE_PICKUP:
-        case COMMAND_CREATE_PICKUP_WITH_AMMO:
+        case scm::eOperation::VcsCreatePickup:
+        case scm::eOperation::VcsCreatePickupWithAmmo:
         {
-            const bool ammo = d.op == COMMAND_CREATE_PICKUP_WITH_AMMO;
+            const bool ammo = d.operation == scm::eOperation::VcsCreatePickupWithAmmo;
             const int model = m_ModelInfo.GetPickupModel(h), type = I(1);
             if (!a.back().ptr || model < 0 || (type != 11 && type != 3))
                 return false;
@@ -1121,8 +1129,8 @@ namespace stories
             else
             {
                 if (ammo)
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PICKUP_WITH_AMMO, model, kind, I(2),
-                                                  at.x, at.y, at.z, sa::tScriptOutput{0});
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PICKUP_WITH_AMMO, model, kind, I(2), at.x,
+                                                  at.y, at.z, sa::tScriptOutput{0});
                 else
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PICKUP, model, kind, at.x, at.y, at.z,
                                                   sa::tScriptOutput{0});
@@ -1138,12 +1146,13 @@ namespace stories
             if (model == m_ModelInfo.GetModelId(m_ModelInfo.m_nSaveModel))
             {
                 m_SavePickups[id] = {at, m_nArea};
-                m_Scripts.m_Log << "SAVE pickup id=" << id << " area=" << m_nArea << " pos=" << at.x << ","
-                                << at.y << "," << at.z << "\n" << std::flush;
+                m_Scripts.m_Log << "SAVE pickup id=" << id << " area=" << m_nArea << " pos=" << at.x << "," << at.y
+                                << "," << at.z << "\n"
+                                << std::flush;
             }
             break;
         }
-        case COMMAND_IS_ANY_PICKUP_AT_COORDS:
+        case scm::eOperation::IsAnyPickupAtCoords:
         {
             // VCS 0x2D8054 checks type and strict 3D distance, even while
             // waiting for regeneration. SA 048C lacks the radius operand.
@@ -1158,18 +1167,19 @@ namespace stories
             const auto entries = reinterpret_cast<const tPickup*>(sa::addr::PickupArray);
             const auto center = xyz(0);
             const float radius = F(3);
-            test(std::any_of(entries, entries + sa::addr::PickupCount, [&](const tPickup& item)
-            {
-                const CVector point{item.x / 8.f, item.y / 8.f, item.z / 8.f};
-                return item.type != 0 && (point - center).GetLength() < radius;
-            }));
+            test(std::any_of(entries, entries + sa::addr::PickupCount,
+                             [&](const tPickup& item)
+                             {
+                                 const CVector point{item.x / 8.f, item.y / 8.f, item.z / 8.f};
+                                 return item.type != 0 && (point - center).GetLength() < radius;
+                             }));
             break;
         }
-        case COMMAND_HAS_PICKUP_BEEN_COLLECTED:
-        case COMMAND_REMOVE_PICKUP:
+        case scm::eOperation::VcsHasPickupBeenCollected:
+        case scm::eOperation::VcsRemovePickup:
         {
             bool collected = false;
-            if (d.op == COMMAND_HAS_PICKUP_BEEN_COLLECTED)
+            if (d.operation == scm::eOperation::VcsHasPickupBeenCollected)
             {
                 collected = m_Pickups.Contains(h) &&
                             m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_PICKUP_BEEN_COLLECTED, h);
@@ -1183,17 +1193,18 @@ namespace stories
             m_StreetPickups.erase(h);
             if (m_SavePickups.erase(h))
                 m_Scripts.m_Log << "SAVE pickup event=" << (collected ? "collected" : "removed") << " id=" << h
-                                << "\n" << std::flush;
+                                << "\n"
+                                << std::flush;
             break;
         }
-        case COMMAND_ACTIVATE_SAVE_MENU:
+        case scm::eOperation::ActivateSaveMenu:
             m_bSavePending = true;
             m_Scripts.m_Log << "SAVE activate " << Describe(t, d) << "\n" << std::flush;
             break;
-        case COMMAND_HAS_SAVE_GAME_FINISHED:
+        case scm::eOperation::HasSaveGameFinished:
             test(!m_bSavePending);
             break;
-        case COMMAND_GET_CHAR_WEAPON_IN_SLOT:
+        case scm::eOperation::GetCharWeaponInSlot:
         {
             if (!IsPedValid(h) || I(1) < 1 || I(1) > 13)
                 return false;
@@ -1215,30 +1226,27 @@ namespace stories
             a[4].Set(source);
             break;
         }
-        case COMMAND_FREEZE_CHAR_POSITION:
+        case scm::eOperation::FreezeCharPosition:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CHAR_POSITION, h, I(1));
             break;
-        case COMMAND_GET_CHAR_ARMOUR:
+        case scm::eOperation::GetCharArmour:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_ARMOUR, h, sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult());
             break;
-        case COMMAND_ADD_ARMOUR_TO_CHAR:
+        case scm::eOperation::AddArmourToChar:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_ARMOUR_TO_CHAR, h, I(1));
             break;
-        case COMMAND_REGISTER_MISSION_GIVEN:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REGISTER_MISSION_GIVEN);
-            break;
-        case COMMAND_UNKNOWN_PAD_COMMAND_7421:
+        case scm::eOperation::UnknownPadCommand7421:
             m_Player.m_fPadParamCC = F(0);
             m_Player.m_fPadParamD0 = F(1);
             break;
-        case COMMAND_UNKNOWN_PLAYER_SET_COMMAND_1631:
+        case scm::eOperation::UnknownPlayerSetCommand1631:
         {
             if (h != m_Player.m_nActor || !IsPedValid(h))
                 return false;
@@ -1247,7 +1255,7 @@ namespace stories
             flags = (flags & ~mask) | (I(1) & 1 ? mask : 0);
             break;
         }
-        case COMMAND_UNKNOWN_PLAYER_SET_DRUNK_DELAY:
+        case scm::eOperation::UnknownPlayerSetDrunkDelay:
         {
             // SLUS 0x167C08 slows CTimer separately from CPad's input delay.
             const auto level = static_cast<u8>(h);
@@ -1258,7 +1266,7 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TIME_SCALE, level ? .7f : 1.f);
             break;
         }
-        case COMMAND_SET_TIME_SCALE:
+        case scm::eOperation::SetTimeScale:
             if (!std::isfinite(F(0)) || F(0) < 0.f)
                 return false;
             if (m_fPreviousTimeScale < 0.f)
@@ -1266,37 +1274,28 @@ namespace stories
             m_nTimeScaleOwner = t.m_nOwnerId;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TIME_SCALE, F(0));
             break;
-        case COMMAND_FREEZE_TIME:
+        case scm::eOperation::FreezeTime:
             m_bFreezeClock = h != 0;
             break;
-        case COMMAND_SET_EXTRA_COLOURS:
-            if (h < 0 || h >= 24)
-                return false;
-            m_Weather.Palette(h, I(1) != 0);
-            break;
-        case COMMAND_CLEAR_EXTRA_COLOURS:
-            m_Weather.Palette(-1, h != 0);
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_EXTRA_COLOURS, h);
-            break;
-        case COMMAND_SET_OBJECT_VELOCITY:
+        case scm::eOperation::SetObjectVelocity:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_VELOCITY, h, F(1), F(2), F(3));
             break;
-        case COMMAND_SET_OBJECT_COLLISION:
+        case scm::eOperation::SetObjectCollision:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_COLLISION, h, I(1));
             break;
-        case COMMAND_CLEAR_AREA:
+        case scm::eOperation::ClearArea:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_AREA, F(0), F(1), F(2), F(3), I(4));
             break;
-        case COMMAND_REMOVE_ALL_CHAR_WEAPONS:
+        case scm::eOperation::RemoveAllCharWeapons:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_ALL_CHAR_WEAPONS, h);
             break;
-        case COMMAND_HAS_CHAR_GOT_WEAPON:
+        case scm::eOperation::HasCharGotWeapon:
         {
             if (!IsPedValid(h))
                 return false;
@@ -1306,20 +1305,20 @@ namespace stories
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_CHAR_GOT_WEAPON, h, w));
             break;
         }
-        case COMMAND_GET_HASH_KEY:
+        case scm::eOperation::GetHashKey:
             // SLUS-21590 0x21B7A0 receives the hash already compiled into SCM.
             a.at(1).Set(h);
             break;
-        case COMMAND_GET_EMPIRE_FROM_BUILDING:
-        case COMMAND_UNKNOWN_EMPIRE_COMMAND_6726:
-        case COMMAND_UNKNOWN_EMPIRE_COMMAND_8382:
-        case COMMAND_UNKNOWN_EMPIRE_COMMAND_9726:
-        case COMMAND_UNKNOWN_EMPIRE_COMMAND_83F8:
+        case scm::eOperation::GetEmpireFromBuilding:
+        case scm::eOperation::UnknownEmpireCommand6726:
+        case scm::eOperation::UnknownEmpireCommand8382:
+        case scm::eOperation::UnknownEmpireCommand9726:
+        case scm::eOperation::UnknownEmpireCommand83f8:
             return m_Buildings.ProcessCommand(d, m_States);
-        case COMMAND_UNKNOWN_ENABLE_BUILDING_SWAP_FOR_MODEL:
+        case scm::eOperation::UnknownEnableBuildingSwapForModel:
             return SetSwap(u32(h), I(1));
-        case COMMAND_UNKNOWN_COMMAND_7395:
-        case COMMAND_UNKNOWN_GET_COORDS_COMMAND_8316:
+        case scm::eOperation::UnknownCommand7395:
+        case scm::eOperation::UnknownGetCoordsCommand8316:
         {
             const auto state = m_States.find(u32(h));
             auto it = state == m_States.end() ? m_Rooms.end() : m_Rooms.find(*state);
@@ -1328,7 +1327,7 @@ namespace stories
                 // The original building query (0x23D1F0) returns zero bounds on
                 // a miss, including the unset transient key after a save load.
                 a[1].Set(scm::SCRIPT_VAR::FromFloat(0.f));
-                if (d.op == COMMAND_UNKNOWN_GET_COORDS_COMMAND_8316)
+                if (d.operation == scm::eOperation::UnknownGetCoordsCommand8316)
                 {
                     a[2].Set(scm::SCRIPT_VAR::FromFloat(0.f));
                     a[3].Set(scm::SCRIPT_VAR::FromFloat(0.f));
@@ -1336,7 +1335,7 @@ namespace stories
                 break;
             }
             const auto& room = it->second;
-            if (d.op == COMMAND_UNKNOWN_COMMAND_7395)
+            if (d.operation == scm::eOperation::UnknownCommand7395)
                 a[1].Set(scm::SCRIPT_VAR::FromFloat(room.radius));
             else
             {
@@ -1346,7 +1345,7 @@ namespace stories
             }
             break;
         }
-        case COMMAND_GET_GROUND_Z_FOR_3D_COORD:
+        case scm::eOperation::GetGroundZFor3dCoord:
         {
             if (!a.at(3).ptr)
                 return false;
@@ -1357,21 +1356,22 @@ namespace stories
             a[3].Set(scm::SCRIPT_VAR::FromFloat(z));
             break;
         }
-        case COMMAND_GET_NUMBER_OF_DAYS_PASSED:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_INT_STAT, sa::addr::StatDaysPassed, sa::tScriptOutput{0});
+        case scm::eOperation::GetNumberOfDaysPassed:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_INT_STAT, sa::addr::StatDaysPassed,
+                                          sa::tScriptOutput{0});
             a[0].Set(m_ScriptEngine.GetResult());
             break;
-        case COMMAND_SET_LARGEST_EARNING_FROM_EMPIRE_BUILDING:
+        case scm::eOperation::SetLargestEarningFromEmpireBuilding:
             // 0x18627C uses an unsigned maximum. Payment itself is a separate SCM instruction.
             m_Player.m_nLargestEmpireEarning = std::max(m_Player.m_nLargestEmpireEarning, u32(h));
             break;
-        case COMMAND_ADD_MONEY_EARNT_FROM_EMPIRE_BUILDING:
+        case scm::eOperation::AddMoneyEarntFromEmpireBuilding:
             m_Player.m_nEmpireEarnings += u32(h);
             break;
-        case COMMAND_GET_GAME_TIMER:
+        case scm::eOperation::GetGameTimer:
             a[0].Set((i32)m_Scripts.m_VM.m_nClock);
             break;
-        case COMMAND_GET_PAD_STATE:
+        case scm::eOperation::GetPadState:
         {
             if (h == 0)
             {
@@ -1400,9 +1400,9 @@ namespace stories
                     const auto old = pad + 24;
                     const int button = h < 40 ? h - 28 : h - 32;
                     const int axis = h < 40 ? 0 : 1;
-                    const bool stick = h == 39 ? pad[axis] >= 26 && old[axis] <= 20 :
-                                       h == 41 ? pad[axis] >= 16 && old[axis] <= 5 :
-                                                 pad[axis] < -15 && old[axis] >= -5;
+                    const bool stick = h == 39   ? pad[axis] >= 26 && old[axis] <= 20
+                                       : h == 41 ? pad[axis] >= 16 && old[axis] <= 5
+                                                 : pad[axis] < -15 && old[axis] >= -5;
                     a[1].Set(int(stick || (pad[button] && !old[button])));
                 }
                 break;
@@ -1419,7 +1419,7 @@ namespace stories
             }
             break;
         }
-        case COMMAND_REQUEST_MODEL_NAME:
+        case scm::eOperation::RequestModelName:
         {
             int source = m_ModelInfo.FindModel(a[0].val.str);
             int model = source >= 0 ? m_ModelInfo.GetModelId(source) : -1;
@@ -1433,16 +1433,16 @@ namespace stories
                             << std::flush;
             break;
         }
-        case COMMAND_REQUEST_MODEL:
-        case COMMAND_HAS_MODEL_LOADED:
-        case COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED:
+        case scm::eOperation::RequestModel:
+        case scm::eOperation::HasModelLoaded:
+        case scm::eOperation::MarkModelAsNoLongerNeeded:
         {
             int id = m_ModelInfo.GetModelId(h);
             if (id < 0)
                 return false;
-            if (d.op == COMMAND_HAS_MODEL_LOADED)
+            if (d.operation == scm::eOperation::HasModelLoaded)
                 test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, id));
-            else if (d.op == COMMAND_REQUEST_MODEL)
+            else if (d.operation == scm::eOperation::RequestModel)
             {
                 m_Scripts.m_Log << "MODEL request " << h << " => " << id << "\n" << std::flush;
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, id);
@@ -1453,28 +1453,28 @@ namespace stories
                 ReleaseMissionModel(id, t.m_nOwnerId);
             break;
         }
-        case COMMAND_UNKNOWN_PLAYER_COMMAND_832D:
+        case scm::eOperation::UnknownPlayerCommand832d:
             return IsPedValid(m_Player.m_nActor) && CWeapon::SetActiveClip(m_Player.m_nActor, h);
-        case COMMAND_SET_CHAR_AMMO:
-        case COMMAND_GET_AMMO_IN_CHAR_WEAPON:
-        case COMMAND_SET_CURRENT_CHAR_WEAPON:
-        case COMMAND_GIVE_WEAPON_TO_CHAR:
+        case scm::eOperation::SetCharAmmo:
+        case scm::eOperation::GetAmmoInCharWeapon:
+        case scm::eOperation::SetCurrentCharWeapon:
+        case scm::eOperation::GiveWeaponToChar:
         {
             if (!IsPedValid(h))
                 return false;
-            if (d.op == COMMAND_GIVE_WEAPON_TO_CHAR && !I(1))
+            if (d.operation == scm::eOperation::GiveWeaponToChar && !I(1))
                 break;
             int w = CWeapon::Resolve(m_ScriptEngine, I(1));
             if (w < 0)
                 return false;
-            if (d.op == COMMAND_GET_AMMO_IN_CHAR_WEAPON)
+            if (d.operation == scm::eOperation::GetAmmoInCharWeapon)
             {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_AMMO_IN_CHAR_WEAPON, h, w, sa::tScriptOutput{0});
                 a[2].Set(m_ScriptEngine.GetResult());
             }
-            else if (d.op == COMMAND_SET_CHAR_AMMO)
+            else if (d.operation == scm::eOperation::SetCharAmmo)
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AMMO, h, w, I(2));
-            else if (d.op == COMMAND_SET_CURRENT_CHAR_WEAPON)
+            else if (d.operation == scm::eOperation::SetCurrentCharWeapon)
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, h, w);
             else
             {
@@ -1483,8 +1483,8 @@ namespace stories
             }
             break;
         }
-        case COMMAND_STORE_CAR_CHAR_IS_IN:
-        case COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE:
+        case scm::eOperation::StoreCarCharIsIn:
+        case scm::eOperation::StoreCarCharIsInNoSave:
         {
             if (!IsPedValid(h) || !a[1].ptr)
                 return false;
@@ -1502,59 +1502,59 @@ namespace stories
             if (car < 0 || !m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, car))
                 return false;
             if (!m_Vehicles.m_Cars.Contains(car))
-                m_Vehicles.m_Cars.Register(car, d.op == COMMAND_STORE_CAR_CHAR_IS_IN && t.m_bMissionScoped
-                                                   ? t.m_nOwnerId : 0);
+                m_Vehicles.m_Cars.Register(
+                    car,
+                    d.operation == scm::eOperation::StoreCarCharIsIn && t.m_bMissionScoped ? t.m_nOwnerId : 0);
             a[1].Set(car);
             break;
         }
-        case COMMAND_GET_DISTANCE_BETWEEN_COORDS_2D:
+        case scm::eOperation::GetDistanceBetweenCoords2d:
             a[4].Set(scm::SCRIPT_VAR::FromFloat(std::hypot(F(0) - F(2), F(1) - F(3))));
             break;
-        case COMMAND_IS_CHAR_ON_ANY_BIKE:
+        case scm::eOperation::IsCharOnAnyBike:
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_ON_ANY_BIKE, h));
             break;
-        case COMMAND_IS_PLAYER_CONTROL_ON:
+        case scm::eOperation::IsPlayerControlOn:
             if (h != m_Player.m_nActor)
                 return false;
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_CONTROL_ON, m_Player.m_nPlayer));
             break;
-        case COMMAND_IS_CHAR_IN_CONTROL:
+        case scm::eOperation::IsCharInControl:
         {
             // SLUS-21590 0x4178C8 resolves a ped handle, including mission NPCs.
             auto actor = IsPedValid(h) ? reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetPed)(h) : nullptr;
             test(actor && reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::IsPedInControl)(actor));
             break;
         }
-        case COMMAND_IS_CHAR_IN_WATER:
+        case scm::eOperation::IsCharInWater:
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_WATER, h));
             break;
-        case COMMAND_GET_CHAR_HEADING:
+        case scm::eOperation::GetCharHeading:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_HEADING, h, sa::tScriptOutput{0});
             a[1].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
             break;
-        case COMMAND_STORE_WANTED_LEVEL:
+        case scm::eOperation::VcsStoreWantedLevel:
             if (h != m_Player.m_nActor)
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_WANTED_LEVEL, m_Player.m_nPlayer, sa::tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_WANTED_LEVEL, m_Player.m_nPlayer,
+                                          sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult());
             break;
-        case COMMAND_ALTER_WANTED_LEVEL_NO_DROP:
-        case COMMAND_ALTER_WANTED_LEVEL:
+        case scm::eOperation::AlterWantedLevelNoDrop:
+        case scm::eOperation::AlterWantedLevel:
             if (h != m_Player.m_nActor)
                 return false;
-            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_ALTER_WANTED_LEVEL ? sa::COMMAND_ALTER_WANTED_LEVEL :
-                                                                             sa::COMMAND_ALTER_WANTED_LEVEL_NO_DROP,
+            m_ScriptEngine.ExecuteCommand(d.operation == scm::eOperation::AlterWantedLevel
+                                              ? sa::COMMAND_ALTER_WANTED_LEVEL
+                                              : sa::COMMAND_ALTER_WANTED_LEVEL_NO_DROP,
                                           m_Player.m_nPlayer, I(1));
             break;
-        case COMMAND_SET_WANTED_MULTIPLIER:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_WANTED_MULTIPLIER, F(0));
-            break;
-        case COMMAND_LOAD_ALL_MODELS_NOW:
+        case scm::eOperation::LoadAllModelsNow:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
             break;
-        case COMMAND_GET_CAR_COORDINATES:
+        case scm::eOperation::GetCarCoordinates:
         {
             if (!IsVehicleValid(h))
                 return false;
@@ -1564,7 +1564,7 @@ namespace stories
             a[3].Set(scm::SCRIPT_VAR::FromFloat(v.z));
             break;
         }
-        case COMMAND_GET_OBJECT_COORDINATES:
+        case scm::eOperation::GetObjectCoordinates:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_COORDINATES, h, sa::tScriptOutput{0},
@@ -1572,7 +1572,7 @@ namespace stories
             for (int i = 0; i < 3; i++)
                 a[i + 1].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(i)));
             break;
-        case COMMAND_SET_OBJECT_COORDINATES:
+        case scm::eOperation::SetObjectCoordinates:
             if (!IsObjectValid(h))
                 return false;
             if (HasExplicitHeight(xyz(1)))
@@ -1580,7 +1580,7 @@ namespace stories
             else
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_COORDINATES, h, F(1), F(2), F(3));
             break;
-        case COMMAND_SET_CHAR_COORDINATES_NO_OFFSET:
+        case scm::eOperation::SetCharCoordinatesNoOffset:
             if (!IsPedValid(h))
                 return false;
             if (HasExplicitHeight(xyz(1)))
@@ -1588,14 +1588,14 @@ namespace stories
             else
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_COORDINATES_NO_OFFSET, h, F(1), F(2), F(3));
             break;
-        case COMMAND_SET_CAR_COORDINATES_NO_OFFSET:
-        case COMMAND_SET_CAR_COORDINATES:
+        case scm::eOperation::SetCarCoordinatesNoOffset:
+        case scm::eOperation::SetCarCoordinates:
         {
             if (!IsVehicleValid(h))
                 return false;
             auto& route = m_Vehicles.m_Routes[h];
             const auto position = ResolveScriptGround(xyz(1));
-            PlaceVehicle(h, position, d.op == COMMAND_SET_CAR_COORDINATES);
+            PlaceVehicle(h, position, d.operation == scm::eOperation::SetCarCoordinates);
             if (route.flight)
                 route.flight->velocity = {};
             // Scene cuts can reposition a moving car far along the same route.
@@ -1606,7 +1606,7 @@ namespace stories
                 route.Rebuild(*this, h);
             break;
         }
-        case COMMAND_GET_CHAR_COORDINATES:
+        case scm::eOperation::GetCharCoordinates:
         {
             if (!IsPedValid(h))
                 return false;
@@ -1616,45 +1616,45 @@ namespace stories
             a[3].Set(scm::SCRIPT_VAR::FromFloat(p.z));
             break;
         }
-        case COMMAND_DOES_CHAR_EXIST:
+        case scm::eOperation::DoesCharExist:
             test(IsPedValid(h));
             break;
-        case COMMAND_DOES_VEHICLE_EXIST:
+        case scm::eOperation::DoesVehicleExist:
             test(IsVehicleValid(h));
             break;
-        case COMMAND_EXPLODE_CHAR_HEAD:
+        case scm::eOperation::ExplodeCharHead:
             if (!IsPedValid(h))
                 return false;
             // SLUS 0x416548 applies sniper damage to the head. Let SA evaluate damage and death.
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_EXPLODE_CHAR_HEAD, h);
             break;
-        case COMMAND_IS_CHAR_DEAD:
+        case scm::eOperation::IsCharDead:
             test(!IsPedValid(h) || m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, h));
             break;
-        case COMMAND_IS_CHAR_STILL_ALIVE:
+        case scm::eOperation::IsCharStillAlive:
             test(IsPedValid(h) && !m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, h));
             break;
-        case COMMAND_IS_CHAR_IN_CAR:
+        case scm::eOperation::IsCharInCar:
             test(IsPedValid(h) && IsVehicleValid(I(1)) &&
                  m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_CAR, h, I(1)));
             break;
-        case COMMAND_IS_CHAR_IN_ANY_CAR:
+        case scm::eOperation::IsCharInAnyCar:
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, h));
             break;
-        case COMMAND_SET_CAMERA_BEHIND_PLAYER:
+        case scm::eOperation::SetCameraBehindPlayer:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAMERA_BEHIND_PLAYER);
             break;
-        case COMMAND_IS_CAR_STILL_ALIVE:
+        case scm::eOperation::IsCarStillAlive:
             test(IsVehicleValid(h) && !m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, h));
             break;
-        case COMMAND_SET_CHAR_HEADING:
+        case scm::eOperation::SetCharHeading:
             if (IsPedValid(h))
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEADING, h, F(1));
             else
                 return false;
             break;
-        case COMMAND_SET_CHAR_COORDINATES:
-        case COMMAND_WARP_CHAR_FROM_CAR_TO_COORD:
+        case scm::eOperation::SetCharCoordinates:
+        case scm::eOperation::WarpCharFromCarToCoord:
             if (!IsPedValid(h))
                 return false;
             if (h == m_Player.m_nActor)
@@ -1669,7 +1669,7 @@ namespace stories
                 // Stream before resolving either placement or a vehicle exit.
                 at = ResolveScriptGround(at);
                 Ground(at, "destination");
-                PlacePed(h, at, d.op == COMMAND_WARP_CHAR_FROM_CAR_TO_COORD);
+                PlacePed(h, at, d.operation == scm::eOperation::WarpCharFromCarToCoord);
                 const auto placed = GetPosition(m_Player.m_nActor);
                 m_EntryExitMgr.OnScriptPlacement(placed);
                 Ground(placed, "placed");
@@ -1678,50 +1678,51 @@ namespace stories
             {
                 const auto at = xyz(1);
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, h, GetActiveArea(at));
-                PlacePed(h, ResolveScriptGround(at), d.op == COMMAND_WARP_CHAR_FROM_CAR_TO_COORD);
+                PlacePed(h, ResolveScriptGround(at), d.operation == scm::eOperation::WarpCharFromCarToCoord);
             }
             break;
-        case COMMAND_SET_CHAR_VISIBLE:
+        case scm::eOperation::SetCharVisible:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, h, I(1));
             break;
-        case COMMAND_SET_EVERYONE_IGNORE_PLAYER:
+        case scm::eOperation::SetEveryoneIgnorePlayer:
             if (h != m_Player.m_nActor)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_EVERYONE_IGNORE_PLAYER, m_Player.m_nPlayer, I(1));
             break;
-        case COMMAND_SET_POLICE_IGNORE_PLAYER:
+        case scm::eOperation::SetPoliceIgnorePlayer:
             if (h != m_Player.m_nActor)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_POLICE_IGNORE_PLAYER, m_Player.m_nPlayer, I(1));
             break;
-        case COMMAND_SET_CHAR_HEALTH:
+        case scm::eOperation::SetCharHealth:
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEALTH, h, I(1));
             break;
-        case COMMAND_SET_CAR_DENSITY_MULTIPLIER:
+        case scm::eOperation::SetCarDensityMultiplier:
             m_Population.m_fCarDensity = F(0);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_DENSITY_MULTIPLIER, F(0));
             break;
-        case COMMAND_SET_PED_DENSITY_MULTIPLIER:
+        case scm::eOperation::SetPedDensityMultiplier:
             m_Population.m_fPedDensity = F(0);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PED_DENSITY_MULTIPLIER, F(0));
             break;
-        case COMMAND_SET_TIME_OF_DAY:
+        case scm::eOperation::SetTimeOfDay:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TIME_OF_DAY, h, I(1));
             break;
-        case COMMAND_APPLY_BRAKES_TO_PLAYERS_CAR:
+        case scm::eOperation::ApplyBrakesToPlayersCar:
             // SLUS 0x2D3228 addresses pad zero, even when SCM passes a ped handle.
             m_nBrakeOwner = I(1) ? t.m_nOwnerId : 0;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_APPLY_BRAKES_TO_PLAYERS_CAR, m_Player.m_nPlayer, int(I(1) != 0));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_APPLY_BRAKES_TO_PLAYERS_CAR, m_Player.m_nPlayer,
+                                          int(I(1) != 0));
             break;
-        case COMMAND_SET_WANTS_TO_DRAW_HUD:
+        case scm::eOperation::SetWantsToDrawHud:
             m_nHiddenHudOwner = h ? 0 : t.m_nOwnerId;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_DISPLAY_HUD, int(h != 0));
             break;
-        case COMMAND_GET_ACTIVE_CAMERA_COORDINATES:
+        case scm::eOperation::GetActiveCameraCoordinates:
         {
             const auto p = CCoronas::CameraPosition();
             a[0].Set(scm::SCRIPT_VAR::FromFloat(p.x));
@@ -1729,39 +1730,63 @@ namespace stories
             a[2].Set(scm::SCRIPT_VAR::FromFloat(p.z));
             break;
         }
-        case COMMAND_ALLOW_PAUSE_IN_WIDESCREEN:
+        case scm::eOperation::AllowPauseInWidescreen:
             m_Hud.m_Empire.AllowPause(t.m_nOwnerId, h != 0);
             break;
-        case COMMAND_UNKNOWN_COMMAND_83E5:
+        case scm::eOperation::UnknownCommand83e5:
             // SLUS 0x31C850 draws help while the surrounding HUD is hidden.
             m_Hud.m_Empire.m_nHelpOwner = h ? t.m_nOwnerId : 0;
             break;
-        case COMMAND_SWITCH_WIDESCREEN:
-            m_bHudHidden = h;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_WIDESCREEN, h);
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_DISPLAY_HUD, int(!h && !m_nHiddenHudOwner));
-            UpdateRadar();
-            break;
-        case COMMAND_DISPLAY_RADAR:
+        case scm::eOperation::DisplayRadar:
             m_bRadarHidden = !h;
             UpdateRadar();
             break;
-        case COMMAND_SET_RADAR_DISPLAY_MODE:
+        case scm::eOperation::SetRadarDisplayMode:
             // Interior mode (1) and shop menu mode (2) both suppress the SA map.
             if (h < 0 || h > 2)
                 return false;
             m_bInteriorRadarHidden = h != 0;
             UpdateRadar();
             break;
-        case COMMAND_RESTORE_CAMERA:
-        case COMMAND_RESTORE_CAMERA_JUMPCUT:
+        case scm::eOperation::RestoreCamera:
+        case scm::eOperation::RestoreCameraJumpcut:
             m_Camera.CancelPan();
-            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_RESTORE_CAMERA ? sa::COMMAND_RESTORE_CAMERA
-                                                                        : sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
+            m_ScriptEngine.ExecuteCommand(d.operation == scm::eOperation::RestoreCamera
+                                              ? sa::COMMAND_RESTORE_CAMERA
+                                              : sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
             break;
         default:
             return m_Zones.ProcessCommand(*this, t, d) || ProcessExtendedCommands(t, d);
         }
+        return true;
+    }
+} // namespace stories
+
+namespace stories
+{
+    bool CWorld::ProcessPickupCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command)
+    {
+        const auto& args = command.args;
+        const bool withAmmo = command.operation == scm::eOperation::CreatePickupWithAmmo;
+        const int model = args.at(0).AsInt();
+        const int slot =
+            model < 0 ? m_ModelInfo.Store().FindModel(m_Scripts.m_VM.m_Image.GetModelName(model)) : model;
+        const int host = m_ModelInfo.Store().GetPickupModel(slot);
+        const int kind = args.at(1).AsInt();
+        if (!args.back().ptr || (kind != 2 && kind != 3 && kind != 15))
+            return false;
+        if (withAmmo)
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PICKUP_WITH_AMMO, host, kind, args[2].AsInt(),
+                                          args[3].AsFloat(), args[4].AsFloat(), args[5].AsFloat(),
+                                          sa::tScriptOutput{0});
+        else
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PICKUP, host, kind, args[2].AsFloat(),
+                                          args[3].AsFloat(), args[4].AsFloat(), sa::tScriptOutput{0});
+        const int handle = m_ScriptEngine.GetResult();
+        Require(handle > 0, "LCS pickup allocation failed");
+        m_Pickups.Register(handle, thread.m_nOwnerId);
+        args.back().Set(handle);
+        m_Scripts.m_Log << "PICKUP slot=" << slot << " sa=" << host << " handle=" << handle << "\n";
         return true;
     }
 } // namespace stories

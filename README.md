@@ -4,7 +4,7 @@
 
 **SALF.STORIES** extends the San Andreas Legacy Framework with one SCM runtime for *Grand Theft Auto: Vice City Stories* (VCS) and *Grand Theft Auto: Liberty City Stories* (LCS). Select a game in SALF's New Game menu. The virtual machine executes the original US PS2 `MAIN.SCM` bytecode.
 
-VCS runs in the San Andreas engine with converted VCS assets. Some opcodes and missions remain unsupported. The [LCS installer](docs/lcs-conversion.md) converts the US PS2 ISO from the New Game menu. LCS currently loads the first original initialization script and its first requested model. World activation and player control are still pending.
+The [LCS installer](docs/lcs-conversion.md) reads the US PS2 ISO from the New Game menu. After verification SALF starts MPACK5 and loads the converted world. Both titles use the same world, scheduler and host command handlers. Script coverage and gameplay fidelity remain incomplete. See [script verification](docs/stories.md) for test modes and limitations.
 
 ## Build instructions
 

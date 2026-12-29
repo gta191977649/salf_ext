@@ -6,10 +6,11 @@ namespace stories
 {
     using namespace sa::addr;
 
-    bool CRubbish::LoadTextures()
+    bool CRubbish::LoadTextures(bool lcs)
     {
-        auto path = fs::path(rootDir) / "models/vcparticle.txd";
-        if (auto it = host::activeMods.find("vcparticle.txd"); it != host::activeMods.end())
+        auto path = lcs ? fs::path(CFileMgr::LcsGame) / "models/lcparticle.txd"
+                        : fs::path(rootDir) / "models/vcparticle.txd";
+        if (auto it = host::activeMods.find("vcparticle.txd"); !lcs && it != host::activeMods.end())
             path = fs::path(CFileMgr::Lab) / it->second;
         if (!fs::is_regular_file(path))
             return false;
@@ -18,7 +19,8 @@ namespace stories
             return false;
         constexpr const char* names[]{"gameleaf01_64", "gameleaf02_64", "newspaper01_64", "newspaper02_64"};
         for (size_t i = 0; i < m_Rasters.size(); ++i)
-            m_Rasters[i] = reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(m_pDictionary, names[i]);
+            m_Rasters[i] =
+                reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(m_pDictionary, names[i]);
         return std::all_of(m_Rasters.begin(), m_Rasters.end(), [](void* tex) { return tex != nullptr; });
     }
 
@@ -28,9 +30,9 @@ namespace stories
             reinterpret_cast<int(__cdecl*)(void*)>(DestroyTxd)(m_pDictionary);
     }
 
-    bool CRubbish::SetVisibility(bool show)
+    bool CRubbish::SetVisibility(bool show, bool lcs)
     {
-        if (show && !m_pDictionary && !LoadTextures())
+        if (show && !m_pDictionary && !LoadTextures(lcs))
             return false;
         if (show && std::find(m_Rasters.begin(), m_Rasters.end(), nullptr) != m_Rasters.end())
             return false;
@@ -47,10 +49,10 @@ namespace stories
 
     void CRubbish::Process(CVector center, unsigned dt)
     {
-        // SA's CRubbish::SetVisibility is empty. Project the VCS leaf and paper
+        // SA's CRubbish::SetVisibility is empty. Project the Stories leaf and paper
         // rasters onto real road surfaces using the native translucent decal queue.
-        using Project = void(__cdecl*)(u8, void*, const CVector&, float, float, float, float, int16_t,
-                                        u8, u8, u8, float, bool, float, void*, bool);
+        using Project = void(__cdecl*)(u8, void*, const CVector&, float, float, float, float, int16_t, u8, u8, u8,
+                                       float, bool, float, void*, bool);
         float drift = std::min(dt, 100u) * .001f * std::clamp(*reinterpret_cast<float*>(Wind), 0.f, 1.f);
         for (size_t i = 0; i < m_Sheets.size(); ++i)
         {
@@ -80,8 +82,8 @@ namespace stories
             sheet.angle += drift * .7f;
             const float extent = i % 4 < 2 ? .1f : .19f;
             float x = std::cos(sheet.angle) * extent, y = std::sin(sheet.angle) * extent;
-            reinterpret_cast<Project>(StoreShadow)(1, m_Rasters[i % 4], pos, x, y, y, -x, 175,
-                                                   160, 160, 160, .85f, false, 1.f, nullptr, false);
+            reinterpret_cast<Project>(StoreShadow)(1, m_Rasters[i % 4], pos, x, y, y, -x, 175, 160, 160, 160, .85f,
+                                                   false, 1.f, nullptr, false);
         }
     }
 } // namespace stories

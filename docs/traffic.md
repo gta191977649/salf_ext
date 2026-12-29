@@ -85,6 +85,31 @@ ambient spawning, driving, lights, pedestrian tasks and removal. Scripted
 road destinations use SA car missions. VCS coordinate queries retain access
 to the original graph. The script image and save layout are unchanged.
 
+### Scripted placement and parking
+
+Both coordinate commands in SLUS-21590 call `0x3D0C80`. Automobile teleport
+at `0x1402D8` resets the rotation before rejoining a route. SA retains the
+old basis on these coordinate commands, so `CWorld::PlaceVehicle` supplies
+the identity quaternion during placement. Later heading commands still take
+effect. SA owns steering, braking, contact and route selection throughout
+the drive. In particular, both the PS2 and SA can use direct driving when
+fewer than two path nodes remain.
+
+The VCS and LCS generator instructions share a handler. It resolves the
+title's model ID and calls the SA factory with population limits enabled.
+SA's script command would exempt every such vehicle. The native budget
+allows five parked cars by day and ten at night, compared with the ten-car
+limit in the Stories games. This is a host difference. The camera must also
+have a valid field of view before streaming evaluates generator distances.
+
+To check the convoy, run `.\run.ps1 -MenuTest -Strict -VerifyCommands -Probe`.
+Allow the drive to finish, then run
+`python -B -m tools.Validation.check_wheels`. Compare `ROUTE second=` in
+`build/runtime.log` with the numbered frames in `build/sandbox/probe`.
+Check movement through the entrance and the stop in the final exterior shot.
+The wheel test detects sustained slip but cannot establish the final position
+or prove mission completion.
+
 ## Reproduction
 
 Run these commands at the project root.

@@ -1,11 +1,9 @@
 #include "World/TheZones.h"
-#include "Game/VCS/ScriptCommands.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
 
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     using namespace sa::addr;
 
     bool CTheZones::tZone::Contains(CVector p) const
@@ -101,6 +99,13 @@ namespace stories
 
     int CTheZones::Level(CVector p) const
     {
+        if (m_bExplicitLevels)
+        {
+            for (const auto& zone : m_LevelZones)
+                if (zone.Contains(p))
+                    return zone.level;
+            return 0;
+        }
         // SLUS-21590 0x367880. Prefer the currently streamed island in
         // overlapping boxes. Transition boxes (4/5) never force a switch.
         if (!m_LevelZones.front().Contains(p))
@@ -156,9 +161,9 @@ namespace stories
         auto I = [&](int i) { return a.at(i).AsInt(); };
         auto F = [&](int i) { return a.at(i).AsFloat(); };
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };
-        switch (d.op)
+        switch (d.operation)
         {
-        case COMMAND_UNKNOWN_COMMAND_8258:
+        case scm::eOperation::UnknownCommand8258:
         {
             // 0x1860C8 updates the three unlock flags queried by 0x2FA2C0.
             // The fourth selector copies the progress denominator, not a bit.
@@ -174,31 +179,31 @@ namespace stories
                 return false;
             break;
         }
-        case COMMAND_SET_GANG_PED_MODELS:
-        case COMMAND_SET_GANG_CAR_MODEL:
-        case COMMAND_SET_GANG_ATTACK_PLAYER_WITH_COPS:
-        case COMMAND_SET_GANG:
-        case COMMAND_UNKNOWN_GANG_SET_COMMAND_2891:
-        case COMMAND_UNKNOWN_GANG_SET_COMMAND_6393:
-        case COMMAND_UNKNOWN_GANG_SET_COMMAND_9365:
-        case COMMAND_SET_GANG_EMPIRE_BUILDING_COLOUR:
+        case scm::eOperation::SetGangPedModels:
+        case scm::eOperation::SetGangCarModel:
+        case scm::eOperation::SetGangAttackPlayerWithCops:
+        case scm::eOperation::SetGang:
+        case scm::eOperation::UnknownGangSetCommand2891:
+        case scm::eOperation::UnknownGangSetCommand6393:
+        case scm::eOperation::UnknownGangSetCommand9365:
+        case scm::eOperation::SetGangEmpireBuildingColour:
         {
             if (unsigned(h) >= m_Gangs.size())
                 return false;
             auto& gang = m_Gangs[h];
-            switch (d.op)
+            switch (d.operation)
             {
-            case COMMAND_SET_GANG_PED_MODELS:
+            case scm::eOperation::SetGangPedModels:
                 gang.model[0] = I(1);
                 gang.model[1] = I(2);
                 break;
-            case COMMAND_SET_GANG_CAR_MODEL:
+            case scm::eOperation::SetGangCarModel:
                 gang.car = I(1);
                 break;
-            case COMMAND_SET_GANG_ATTACK_PLAYER_WITH_COPS:
+            case scm::eOperation::SetGangAttackPlayerWithCops:
                 reinterpret_cast<u8*>(GangAttackWithCops)[h] = I(1) != 0;
                 break;
-            case COMMAND_SET_GANG:
+            case scm::eOperation::SetGang:
             {
                 const int first = CWeapon::ToNative(I(1)), second = CWeapon::ToNative(I(2));
                 if (first < 0 || second < 0)
@@ -209,23 +214,25 @@ namespace stories
                 slots[3] = 0;
                 break;
             }
-            case COMMAND_UNKNOWN_GANG_SET_COMMAND_2891:
+            case scm::eOperation::UnknownGangSetCommand2891:
                 gang.percent = std::min<int>(u8(I(1)), 100);
                 break;
-            case COMMAND_UNKNOWN_GANG_SET_COMMAND_6393:
+            case scm::eOperation::UnknownGangSetCommand6393:
                 gang.values[0] = uint16_t(I(1));
                 gang.values[1] = uint16_t(I(2));
                 break;
-            case COMMAND_UNKNOWN_GANG_SET_COMMAND_9365:
+            case scm::eOperation::UnknownGangSetCommand9365:
                 gang.ratio = u8(int(F(1) * 100.f));
                 break;
-            case COMMAND_SET_GANG_EMPIRE_BUILDING_COLOUR:
+            case scm::eOperation::SetGangEmpireBuildingColour:
                 m_Colours[h] = {u8(I(1)), u8(I(2)), u8(I(3)), 255};
                 break;
+            default:
+                return false;
             }
             break;
         }
-        case COMMAND_GET_ZONE_PED_INFO:
+        case scm::eOperation::GetZonePedInfo:
         {
             if (unsigned(I(1)) > 1 || a.size() != 13)
                 return false;
@@ -248,10 +255,10 @@ namespace stories
             a[12].Set(int(values[34]));
             break;
         }
-        case COMMAND_SET_ZONE_PED_INFO:
-        case COMMAND_SET_ZONE_CAR_INFO:
-        case COMMAND_SET_ZONE_CIVILIAN_CAR_INFO:
-        case COMMAND_SET_ZONE_PEDGROUP_INFO:
+        case scm::eOperation::SetZonePedInfo:
+        case scm::eOperation::SetZoneCarInfo:
+        case scm::eOperation::SetZoneCivilianCarInfo:
+        case scm::eOperation::SetZonePedgroupInfo:
         {
             if (unsigned(I(1)) > 1)
                 return false;
@@ -261,13 +268,13 @@ namespace stories
                 if (zone.type != 2 || zone.name != a[0].val.str)
                     continue;
                 auto& data = m_Records[zone.population[I(1)]];
-                if (d.op == COMMAND_SET_ZONE_PEDGROUP_INFO)
+                if (d.operation == scm::eOperation::SetZonePedgroupInfo)
                 {
                     if (unsigned(I(2)) >= world.m_PathFind.Data().pedestrians.size())
                         return false;
                     data[35] = uint16_t(I(2));
                 }
-                else if (d.op == COMMAND_SET_ZONE_CIVILIAN_CAR_INFO)
+                else if (d.operation == scm::eOperation::SetZoneCivilianCarInfo)
                 {
                     Require(a.size() == 15, "invalid civilian vehicle distribution");
                     uint16_t sum = 0;
@@ -277,7 +284,7 @@ namespace stories
                 else
                 {
                     Require(a.size() == 13, "invalid zone population data");
-                    const bool ped = d.op == COMMAND_SET_ZONE_PED_INFO;
+                    const bool ped = d.operation == scm::eOperation::SetZonePedInfo;
                     data[ped ? 24 : 0] = uint16_t(I(2));
                     uint16_t sum = data[ped ? 34 : 23] = uint16_t(I(12));
                     for (int i = 0; i < 9; ++i)
@@ -286,50 +293,50 @@ namespace stories
             }
             break;
         }
-        case COMMAND_GET_NAME_OF_ZONE:
-        case COMMAND_GET_NAME_OF_INFO_ZONE:
+        case scm::eOperation::GetNameOfZone:
+        case scm::eOperation::GetNameOfInfoZone:
         {
             scm::SCRIPT_VAR result;
-            result.str = ZoneAt({F(0), F(1), F(2)}, d.op == COMMAND_GET_NAME_OF_INFO_ZONE).name;
+            result.str = ZoneAt({F(0), F(1), F(2)}, d.operation == scm::eOperation::GetNameOfInfoZone).name;
             a[3].Set(result);
             break;
         }
-        case COMMAND_IS_CHAR_IN_ZONE:
-        case COMMAND_IS_PLAYER_IN_INFO_ZONE:
+        case scm::eOperation::IsCharInZone:
+        case scm::eOperation::IsPlayerInInfoZone:
         {
             if (!world.IsPedValid(h))
                 return false;
             auto p = world.GetPosition(h);
-            if (d.op == COMMAND_IS_PLAYER_IN_INFO_ZONE)
+            if (d.operation == scm::eOperation::IsPlayerInInfoZone)
                 test(Info(p).name == a[1].val.str);
             else
                 test(std::any_of(m_Zones.begin(), m_Zones.end(), [&](const auto& z)
                                  { return z.type == 0 && z.name == a[1].val.str && z.Contains(p); }));
             break;
         }
-        case COMMAND_IS_PLAYER_IN_THIS_LEVEL:
+        case scm::eOperation::IsPlayerInThisLevel:
             test(m_nLevel == h);
             break;
-        case COMMAND_IS_3D_COORD_IN_CURRENT_LEVEL:
+        case scm::eOperation::Is3dCoordInCurrentLevel:
             test(Level({F(0), F(1), F(2)}) == m_nLevel);
             break;
-        case COMMAND_MARK_ROADS_BETWEEN_LEVELS:
+        case scm::eOperation::VcsMarkRoadsBetweenLevels:
             m_Crossings.emplace_back(CVector{std::min(F(0), F(3)), std::min(F(1), F(4)), std::min(F(2), F(5))},
                                      CVector{std::max(F(0), F(3)), std::max(F(1), F(4)), std::max(F(2), F(5))});
             break;
-        case COMMAND_ALLOW_PLANES_TO_MOVE:
+        case scm::eOperation::AllowPlanesToMove:
             *reinterpret_cast<bool*>(PlaneGeneration) = m_bAllowPlanes = h != 0;
             break;
-        case COMMAND_UNKNOWN_GENERATE_CARS_SET_COMMAND_7421:
+        case scm::eOperation::UnknownGenerateCarsSetCommand7421:
             // 430998 tests the flag only on the water branch.
             m_bGenerateBoats = h != 0;
             break;
-        case COMMAND_ADD:
+        case scm::eOperation::Add:
             // SLUS 0x184F80 -> 0x28B000 adds a signed purchase price to the
             // float statistic. ADD_SCORE is responsible for the cash debit.
             m_Stats.weaponSpending += float(h);
             break;
-        case COMMAND_UNKNOWN_COMMAND_6745:
+        case scm::eOperation::UnknownCommand6745:
             // SLUS 0x31F430. Slots 0..7 are independent of the radar,
             // mission text and timers. Slot 12 also gates the ammo count.
             if (h < 0 || (h > CHud::VehicleName && h != CHud::Ammo))
@@ -341,7 +348,7 @@ namespace stories
             if (h == CHud::AreaName)
                 DisplayAreaLabel(I(1) != 0);
             break;
-        case COMMAND_SET_AREA_NAME:
+        case scm::eOperation::SetAreaName:
         {
             const char* name = nullptr;
             if (I(1) > 0)
@@ -369,66 +376,66 @@ namespace stories
                 DisplayAreaLabel(true);
             break;
         }
-        case COMMAND_ADD_MONEY_SPENT_ON_EMPIRE_DEVELOPMENT:
+        case scm::eOperation::AddMoneySpentOnEmpireDevelopment:
             m_Stats.empireDevelopment += u32(h);
             break;
-        case COMMAND_ADD_MONEY_SPENT_ON_EMPIRE_REPAIR:
+        case scm::eOperation::AddMoneySpentOnEmpireRepair:
             m_Stats.empireRepair += u32(h);
             break;
-        case COMMAND_SET_EMPIRE_VISUAL_DAMAGE:
-        case COMMAND_SET_EMPIRE_OWNERSHIP:
-        case COMMAND_SET_EMPIRE_TYPE:
-        case COMMAND_SET_EMPIRE_SCALE:
-        case COMMAND_SET_EMPIRE_CONDITION:
-        case COMMAND_SET_EMPIRE_STATE:
-        case COMMAND_UNKNOWN_EMPIRE_GET_COMMAND_7418:
-        case COMMAND_GET_EMPIRE_COORDS:
-        case COMMAND_GET_EMPIRE_HEADING:
-        case COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING:
-        case COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING_2:
+        case scm::eOperation::SetEmpireVisualDamage:
+        case scm::eOperation::SetEmpireOwnership:
+        case scm::eOperation::SetEmpireType:
+        case scm::eOperation::SetEmpireScale:
+        case scm::eOperation::SetEmpireCondition:
+        case scm::eOperation::SetEmpireState:
+        case scm::eOperation::UnknownEmpireGetCommand7418:
+        case scm::eOperation::GetEmpireCoords:
+        case scm::eOperation::GetEmpireHeading:
+        case scm::eOperation::AddSpriteBlipForEmpireBuilding:
+        case scm::eOperation::AddSpriteBlipForEmpireBuilding2:
         {
             if (unsigned(h) >= m_Sites.size())
                 return false;
             auto& site = m_Sites[h];
-            switch (d.op)
+            switch (d.operation)
             {
-            case COMMAND_SET_EMPIRE_VISUAL_DAMAGE:
+            case scm::eOperation::SetEmpireVisualDamage:
                 site.damaged = I(1) != 0;
                 break;
-            case COMMAND_SET_EMPIRE_OWNERSHIP:
+            case scm::eOperation::SetEmpireOwnership:
                 site.owner = I(1);
                 break;
-            case COMMAND_SET_EMPIRE_TYPE:
+            case scm::eOperation::SetEmpireType:
                 site.type = I(1);
                 break;
-            case COMMAND_SET_EMPIRE_SCALE:
+            case scm::eOperation::SetEmpireScale:
                 site.scale = I(1);
                 break;
-            case COMMAND_SET_EMPIRE_CONDITION:
+            case scm::eOperation::SetEmpireCondition:
                 site.condition = I(1);
                 break;
-            case COMMAND_SET_EMPIRE_STATE:
+            case scm::eOperation::SetEmpireState:
                 site.state = I(1);
                 break;
-            case COMMAND_UNKNOWN_EMPIRE_GET_COMMAND_7418:
+            case scm::eOperation::UnknownEmpireGetCommand7418:
                 a[1].Set(StreamSite(world, h));
                 break;
-            case COMMAND_GET_EMPIRE_COORDS:
+            case scm::eOperation::GetEmpireCoords:
                 a[1].Set(scm::SCRIPT_VAR::FromFloat(site.pos.x));
                 a[2].Set(scm::SCRIPT_VAR::FromFloat(site.pos.y));
                 a[3].Set(scm::SCRIPT_VAR::FromFloat(site.pos.z));
                 break;
-            case COMMAND_GET_EMPIRE_HEADING:
+            case scm::eOperation::GetEmpireHeading:
                 a[1].Set(scm::SCRIPT_VAR::FromFloat(site.radians * 57.295776f));
                 break;
-            case COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING:
-            case COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING_2:
+            case scm::eOperation::AddSpriteBlipForEmpireBuilding:
+            case scm::eOperation::AddSpriteBlipForEmpireBuilding2:
             {
                 const int sprite = site.state == 5 ? 31 : site.damaged ? 30 : 29;
                 const int slot = world.m_Radar.Resolve(sprite, t, d);
                 auto& engine = world.m_ScriptEngine;
                 // 049E uses 0x115150 (same as 00C7), 04CB uses 0x114F00 (00C6).
-                const auto opcode = d.op == COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING
+                const auto opcode = d.operation == scm::eOperation::AddSpriteBlipForEmpireBuilding
                                         ? sa::COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD
                                         : sa::COMMAND_ADD_SPRITE_BLIP_FOR_COORD;
                 engine.ExecuteCommand(opcode, site.pos.x, site.pos.y, site.pos.z, slot, sa::tScriptOutput{0});
@@ -440,86 +447,175 @@ namespace stories
                 world.m_Scripts.m_Log << "EMPIRE site=" << h << " sprite=" << sprite << " handle=" << id << "\n";
                 break;
             }
+            default:
+                return false;
             }
             break;
         }
-        case COMMAND_ADD_NUMBER_OF_EXPORTED_CARS:
+        case scm::eOperation::AddNumberOfExportedCars:
             m_Stats.exported += h;
             break;
-        case COMMAND_SET_TOTAL_NUMBER_OF_EXPORTED_CARS:
+        case scm::eOperation::SetTotalNumberOfExportedCars:
             m_Stats.totalExports = h;
             break;
-        case COMMAND_SET_TOTAL_RAMPAGES_TO:
+        case scm::eOperation::SetTotalRampagesTo:
             m_Stats.totalRampages = h;
             break;
-        case COMMAND_SET_TOTAL_UNIQUE_JUMPS_TO:
+        case scm::eOperation::SetTotalUniqueJumpsTo:
             m_Stats.totalJumps = h;
             break;
-        case COMMAND_SET_UNIQUE_JUMPS_FOUND:
+        case scm::eOperation::VcsSetUniqueJumpsFound:
             world.m_Player.m_Driving.uniqueJumps = u32(h);
             break;
-        case COMMAND_SAVE_JUMP_DISTANCE:
-        case COMMAND_SAVE_JUMP_HEIGHT:
+        case scm::eOperation::SaveJumpDistance:
+        case scm::eOperation::SaveJumpHeight:
         {
             // SLUS 184AC8..184C48 keeps each best result separately.
             auto& stats = world.m_Player.m_Driving;
-            auto& best = d.op == COMMAND_SAVE_JUMP_DISTANCE ? stats.distance : stats.height;
+            auto& best = d.operation == scm::eOperation::SaveJumpDistance ? stats.distance : stats.height;
             best = std::max(best, F(0));
             break;
         }
-        case COMMAND_SAVE_JUMP_FLIPS:
-        case COMMAND_SAVE_JUMP_ROTATION:
-        case COMMAND_SAVE_JUMP_TYPE:
+        case scm::eOperation::SaveJumpFlips:
+        case scm::eOperation::SaveJumpRotation:
+        case scm::eOperation::SaveJumpType:
         {
             auto& stats = world.m_Player.m_Driving;
-            auto& best = d.op == COMMAND_SAVE_JUMP_FLIPS ? stats.flips :
-                         d.op == COMMAND_SAVE_JUMP_ROTATION ? stats.rotation : stats.jumpType;
+            auto& best = d.operation == scm::eOperation::SaveJumpFlips      ? stats.flips
+                         : d.operation == scm::eOperation::SaveJumpRotation ? stats.rotation
+                                                                            : stats.jumpType;
             best = std::max(best, h);
             break;
         }
-        case COMMAND_INCREMENT_UNIQUE_JUMPS_FOUND:
+        case scm::eOperation::IncrementUniqueJumpsFound:
             ++world.m_Player.m_Driving.uniqueJumps;
             break;
-        case COMMAND_REGISTER_PASSENGER_DROPPED_OFF_TAXI:
+        case scm::eOperation::RegisterPassengerDroppedOffTaxi:
             ++world.m_Player.m_Driving.taxiPassengers;
             break;
-        case COMMAND_REGISTER_MONEY_MADE_TAXI:
+        case scm::eOperation::RegisterMoneyMadeTaxi:
             world.m_Player.m_Driving.taxiEarnings += u32(h);
             break;
-        case COMMAND_GET_NUMBER_OF_BALLONS_BURST:
+        case scm::eOperation::GetNumberOfBallonsBurst:
             m_Stats.balloons = uint16_t(h);
             break;
-        case COMMAND_SET_TOTAL_BALLOONS_TO:
+        case scm::eOperation::SetTotalBalloonsTo:
             m_Stats.totalBalloons = uint16_t(h);
             break;
         // SLUS 185548..1855A4 increments separate counters. The SCM
         // applies ownership, money and progress changes independently.
-        case COMMAND_REGISTER_EMPIRE_ATTACK_SUCCESSFUL:
+        case scm::eOperation::RegisterEmpireAttackSuccessful:
             ++world.m_Player.m_Empire.attacksWon;
             break;
-        case COMMAND_REGISTER_EMPIRE_ATTACK_UNSUCCESSFUL:
+        case scm::eOperation::RegisterEmpireAttackUnsuccessful:
             ++world.m_Player.m_Empire.attacksLost;
             break;
-        case COMMAND_REGISTER_SITE_WAS_DEFENDED_SUCCESSFULLY:
+        case scm::eOperation::RegisterSiteWasDefendedSuccessfully:
             ++world.m_Player.m_Empire.defencesWon;
             break;
-        case COMMAND_REGISTER_SITE_WAS_NOT_DEFENDED_SUCCESSFULLY:
+        case scm::eOperation::RegisterSiteWasNotDefendedSuccessfully:
             ++world.m_Player.m_Empire.defencesLost;
             break;
-        case COMMAND_ENABLE_EMPIRE_STATS:
+        case scm::eOperation::EnableEmpireStats:
             m_Stats.showEmpire = h != 0;
             break;
-        case COMMAND_SET_NUMBER_OF_EMPIRE_BUSINESS_SITES_OWNED_BY_PLAYER:
+        case scm::eOperation::SetNumberOfEmpireBusinessSitesOwnedByPlayer:
             if (h < 1 || size_t(h) > m_Stats.businessSites.size() || I(1) < 0 || size_t(I(1)) > m_Sites.size())
                 return false;
             m_Stats.businessSites[h - 1] = u8(I(1));
             break;
-        case COMMAND_SET_AMOUNTS_EMPIRE_SITES_OWNED:
+        case scm::eOperation::SetAmountsEmpireSitesOwned:
             m_Stats.owned = {u8(h), u8(I(1)), u8(I(2)), u8(I(3))};
             break;
         default:
             return false;
         }
         return true;
+    }
+
+    void CTheZones::Initialise(const fs::path& root)
+    {
+        auto read = [&](const char* file, int type, std::vector<tZone>& zones)
+        {
+            const auto before = zones.size();
+            std::ifstream input(root / "data" / file);
+            std::string key;
+            Require(input >> key && key == "zone", "Missing LCS zone header");
+            while (input >> key && key != "end")
+            {
+                auto& z = zones.emplace_back();
+                z.name = key;
+                Require(
+                    input >> z.type >> z.min.x >> z.min.y >> z.min.z >> z.max.x >> z.max.y >> z.max.z >> z.level &&
+                        (z.type == type || (type == 0 && z.type == 1)) && key.size() <= 8 && zones.size() <= 1024,
+                    "Invalid LCS zone");
+            }
+            Require(key == "end" && zones.size() > before, "Incomplete LCS zone file");
+        };
+        read("navig.zon", 0, m_Zones);
+        read("info.zon", 2, m_Zones);
+        read("map.zon", 3, m_LevelZones);
+        m_bExplicitLevels = true;
+        m_nLevel = 0;
+    }
+
+    bool CTheZones::InZone(const std::string& label, CVector p) const
+    {
+        for (const auto& z : m_Zones)
+            if (z.type != 2 && z.name == label)
+                return z.Contains(p);
+        throw std::runtime_error("Unknown LCS navigation zone " + label);
+    }
+
+    void CTheZones::ProcessCommand(const scm::tScriptCommand& command, std::ostream& log)
+    {
+        using enum scm::eOperation;
+        const auto& args = command.args;
+        auto value = [&](size_t n) { return args.at(n).AsInt(); };
+        const auto op = command.operation;
+        if (op == SetGangPeds || op == SetGangWeapons || op == SetGangCar)
+        {
+            Require(unsigned(value(0)) < 9, "Invalid LCS gang");
+            auto& gang = m_Gangs.at(value(0));
+            if (op == SetGangCar)
+                gang.car = value(1);
+            else
+            {
+                auto& pair = op == SetGangPeds ? gang.model : gang.weapons;
+                pair[0] = value(1);
+                pair[1] = value(2);
+            }
+            return;
+        }
+        auto accumulate = [&](auto& thresholds, int start, size_t first)
+        {
+            for (auto& threshold : thresholds)
+                threshold = (start += value(first++));
+        };
+        unsigned matches = 0;
+        const auto& label = args.at(0).val.str;
+        for (auto& zone : m_Zones)
+        {
+            if (zone.type != 2 || label != zone.name)
+                continue;
+            ++matches;
+            auto& population = m_Densities[zone.name][value(1) != 0];
+            if (op == ZoneGroup)
+                population.group = value(2);
+            else if (op == ZoneCivilianCars)
+            {
+                accumulate(population.civilian, 0, 2);
+                accumulate(population.boats, 0, 2 + population.civilian.size());
+            }
+            else
+            {
+                Require(op == ZoneCars || op == ZonePeds, "Invalid LCS zone operation");
+                auto& density = op == ZoneCars ? population.cars : population.peds;
+                density.total = value(2);
+                density.police = value(12);
+                accumulate(density.gangs, density.police, 3);
+            }
+        }
+        log << "ZONE label=" << label << " day=" << value(1) << " matches=" << matches << "\n";
     }
 } // namespace stories

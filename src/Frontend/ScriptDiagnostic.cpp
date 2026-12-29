@@ -82,19 +82,12 @@ namespace stories::host::setup
         const float savedProgress = progress;
         unsigned verified = 0;
         bool pauseDisabled = false;
-        std::vector<CWorld::tTaxiStop> pickups;
         sa::CScriptEngine engine;
         scripts.m_Dispatch = [&](scm::CRunningScript& thread, const scm::tScriptCommand& d)
         {
             // Only session state and restorable SA services are available before world activation.
-            if (d.operation == TaxiPickup)
-            {
-                if (pickups.size() < 16)
-                    pickups.push_back(
-                        {{d.args[0].AsFloat(), d.args[1].AsFloat(), d.args[2].AsFloat()}, d.args[3].AsFloat()});
-                log << "SESSION taxiPickups=" << pickups.size() << "\n";
+            if (session->ProcessSessionCommand(thread, d))
                 return true;
-            }
             if (d.operation == CreateObjectNoOffset && !m_bDiagnostic)
             {
                 // Resolve the original SCM model reference and exercise the actual SA
@@ -106,25 +99,6 @@ namespace stories::host::setup
                 log << "MODEL name=" << name << " slot=" << asset.slot << " txd=" << asset.texture
                     << " renderware=" << loaded << "\n";
                 return false;
-            }
-            if (d.operation == ClockWarning)
-            {
-                auto& event = session->m_ClockWarning;
-                int minutes = d.args.at(2).AsInt();
-                if (event.warningMinutes || minutes)
-                    event = {d.args.at(0).AsInt(), d.args.at(1).AsInt(), minutes, 0};
-                log << "SESSION clockWarning=" << event.warningMinutes << "\n";
-                return true;
-            }
-            if (d.operation == IsE3Build || d.operation == IsMultiplayer)
-            {
-                const bool value = d.operation == IsE3Build
-                                       ? session->m_Profile.build == eStoryBuild::E3
-                                       : session->m_SessionType == CGame::eSessionType::Multiplayer;
-                thread.UpdateCompareFlag(value, d.neg);
-                log << "SESSION op=" << Hex(d.op) << " value=" << value << " condition=" << thread.m_bCondition
-                    << "\n";
-                return true;
             }
             if (d.operation != scm::eOperation::MissionTotal && d.operation != scm::eOperation::ProgressTotal &&
                 d.operation != DisablePause && d.operation != MaxWanted && d.operation != Fade)

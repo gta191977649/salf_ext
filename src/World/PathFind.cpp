@@ -4,88 +4,208 @@
 
 namespace stories
 {
+    void CPathFind::AddNode(CVector position, bool pedestrian, unsigned first, unsigned flags, unsigned width)
+    {
+        m_Layout.push_back({first, flags, width});
+        m_Closed.push_back((flags & 0x20) != 0);
+        if (pedestrian)
+            m_PedNodes.push_back(position);
+        else
+            m_Nodes.push_back({position, bool(flags & 0x100), {}});
+    }
+
+    void CPathFind::AddEdge(unsigned from, unsigned word, unsigned cost, unsigned anchorAndSignal,
+                            unsigned laneFlags)
+    {
+        const auto& n = m_Layout.at(from);
+        const unsigned j = unsigned(m_Edges.size());
+        tEdge edge{from, word & 0x3fff, j, 0, 0, 0, bool(word & 0x8000), bool(word & 0x4000)};
+        Require(j >= n.first && j < n.first + (n.flags & 15) && edge.to < m_Layout.size() &&
+                    (from < FirstPed()) == (edge.to < FirstPed()),
+                "Invalid path connection");
+        if (from < FirstPed())
+        {
+            const bool anchor = (anchorAndSignal & 0x3fff) == from;
+            edge.lanes = (laneFlags >> (anchor ? 3 : 0)) & 7;
+            edge.opposite = (laneFlags >> (anchor ? 0 : 3)) & 7;
+            if (anchor == bool(laneFlags & 0x40))
+                edge.signal = anchorAndSignal >> 14;
+            if (edge.lanes)
+                m_Nodes[from].links.emplace_back(edge.to, std::max(1u, cost));
+        }
+        m_Edges.push_back(edge);
+    }
+
     void CPathFind::Initialise(std::ostream& log)
     {
-        m_Data = tTrafficData::Read(fs::path(rootDir) / tTrafficData::FileName);
-        m_Nodes.assign(FirstPed, {});
-        m_Edges.clear();
-        m_Edges.reserve(m_Data->connections.size());
-        m_PedNodes.clear();
-        m_Closed.clear();
+        Initialise(rootDir, log);
+    }
+
+    void CPathFind::Initialise(const fs::path& root, std::ostream& log)
+    {
+        const auto paths = root / "data/paths";
+        Require(m_Layout.empty(), "Paths already loaded");
         ++m_nGeneration;
-        for (unsigned id = 0; id < m_Data->nodes.size(); ++id)
+        if (fs::is_regular_file(root / tTrafficData::FileName))
         {
-            const auto& n = m_Data->nodes[id];
-            const CVector pos{n.x / 8.f, n.y / 8.f, float(n.z < 0 ? n.z - 100 : n.z)};
-            m_Closed.push_back((n.flags & 0x20) != 0);
-            if (id < FirstPed)
+            m_Data = tTrafficData::Read(root / tTrafficData::FileName);
+            const auto& data = *m_Data;
+            for (const auto& n : data.nodes)
+                AddNode({n.x / 8.f, n.y / 8.f, float(n.z < 0 ? n.z - 100 : n.z)},
+                        n.first >= data.laneIndices.size(), n.first, n.flags, n.width);
+            for (unsigned id = 0; id < data.nodes.size(); ++id)
             {
-                m_Nodes[id].pos = pos;
-                m_Nodes[id].water = Water(id);
-            }
-            else
-                m_PedNodes.push_back(pos);
-            for (unsigned j = n.first; j < n.first + (n.flags & 15); ++j)
-            {
-                const unsigned word = m_Data->connections[j];
-                tEdge edge{id, word & 0x3fff, j, 0, 0, 0, bool(word & 0x8000), bool(word & 0x4000)};
-                if (id < FirstPed)
+                const auto& n = data.nodes[id];
+                for (unsigned j = n.first; j < n.first + (n.flags & 15); ++j)
                 {
-                    const auto& lane = m_Data->lanes[m_Data->laneIndices[j]];
-                    const bool anchor = (lane.anchorAndSignal & 0x3fff) == id;
-                    edge.lanes = (lane.flags >> (anchor ? 3 : 0)) & 7;
-                    edge.opposite = (lane.flags >> (anchor ? 0 : 3)) & 7;
-                    if (anchor == bool(lane.flags & 0x40))
-                        edge.signal = lane.anchorAndSignal >> 14;
-                    if (edge.lanes)
-                        m_Nodes[id].links.emplace_back(edge.to, std::max(1u, unsigned(m_Data->weights[j])));
+                    const auto lane = id < FirstPed() ? data.lanes[data.laneIndices[j]] : tTrafficData::tLane{};
+                    AddEdge(id, data.connections[j], data.weights[j], lane.anchorAndSignal, lane.flags);
                 }
-                m_Edges.push_back(edge);
             }
+            log << "PATHS nodes=" << m_Nodes.size() << " edges=" << data.laneIndices.size()
+                << " pedestrians=" << m_PedNodes.size() << " pedEdges=" << m_Edges.size() - data.laneIndices.size()
+                << " source=data/paths/traffic.dat version=1\n";
+            return;
         }
-        log << "PATHS nodes=" << m_Nodes.size() << " edges=" << m_Data->laneIndices.size()
-            << " pedestrians=" << m_PedNodes.size() << " pedEdges=" << m_Edges.size() - m_Data->laneIndices.size()
-            << " source=data/paths/traffic.dat version=1\n";
+        unsigned expected = 0;
+        auto read = [&](const char* file, bool ped)
+        {
+            std::ifstream input(paths / file);
+            unsigned id, first, count, width, group, flags, behavior, spawn;
+            CVector p;
+            while (input >> id)
+            {
+                Require(input >> p.x >> p.y >> p.z >> first >> count >> width >> group >> flags >> behavior >>
+                                spawn &&
+                            count == (flags & 15) && first == expected && id == m_Layout.size() && id < 16384 &&
+                            flags <= 255 && behavior <= 255,
+                        "Invalid path node");
+                AddNode(p, ped, first, flags | (behavior << 8), width);
+                expected += count;
+            }
+            Require(input.eof(), "Incomplete path data");
+        };
+        read("roads.dat", false);
+        read("ped.dat", true);
+        Require(FirstPed() && !m_PedNodes.empty(), "Missing path nodes");
+        std::ifstream lanes(paths / "lanes.bin", std::ios::binary);
+        std::ifstream edges(paths / "edges.tsv");
+        unsigned from, to, flags, cost;
+        int index;
+        while (edges >> from)
+        {
+            Require(edges >> to >> flags >> cost >> index && flags < 4 && to < 16384 && cost < 256 &&
+                        ((from < FirstPed()) == (index >= 0)),
+                    "Invalid path link");
+            std::array<u8, 12> lane{};
+            if (index >= 0)
+                Require(index < 65536 &&
+                            lanes.seekg(index * 12).read(reinterpret_cast<char*>(lane.data()), lane.size()),
+                        "Missing lane");
+            AddEdge(from, to | (flags << 14), cost, lane[4] | (unsigned(lane[5]) << 8) | ((lane[9] & 3u) << 14),
+                    lane[8]);
+        }
+        Require(edges.eof() && m_Edges.size() == expected, "Incomplete path links");
+        log << "PATHS nodes=" << FirstPed() << " pedestrians=" << m_PedNodes.size() << " edges=" << m_Edges.size()
+            << "\n";
     }
 
     std::span<const CPathFind::tEdge> CPathFind::Edges(unsigned id) const
     {
-        const auto& n = m_Data->nodes.at(id);
+        const auto& n = m_Layout.at(id);
         return std::span<const tEdge>(m_Edges).subspan(n.first, n.flags & 15);
     }
 
     CVector CPathFind::Position(unsigned id) const
     {
-        return id < FirstPed ? m_Nodes.at(id).pos : m_PedNodes.at(id - FirstPed);
+        return id < FirstPed() ? m_Nodes.at(id).pos : m_PedNodes.at(id - FirstPed());
     }
 
-    void CPathFind::SwitchRoads(CVector a, CVector b, bool pedestrians, bool off)
+    void CPathFind::SetBridgeState(int state)
     {
-        // SLUS 26A388 / 26A530 select by inclusive bounds. 26AB80 then
-        // follows the original adjacency, even against traffic and outside the box.
-        const unsigned end = pedestrians ? unsigned(m_Closed.size()) : FirstPed;
-        std::vector<unsigned> stack;
-        auto inside = [](float n, float x, float y) { return n >= std::min(x, y) && n <= std::max(x, y); };
-        for (unsigned id = pedestrians ? FirstPed : 0; id < end; ++id)
+        Require(state >= 0 && state <= 2, "Invalid bridge state");
+        // LCS CBridge::ForceBridgeState controls the lift span's traffic links
+        // independently from road closures requested by the script.
+        if (m_BridgeNodes.empty())
         {
-            const auto p = Position(id);
-            if (Closed(id) != off && inside(p.x, a.x, b.x) && inside(p.y, a.y, b.y) && inside(p.z, a.z, b.z))
-                stack.push_back(id);
+            for (unsigned i = 0; i < FirstPed(); ++i)
+            {
+                const auto p = Position(i);
+                if (!Water(i) && p.x >= -330 && p.x <= -230 && p.y >= -700 && p.y <= -588)
+                    m_BridgeNodes.insert(i);
+            }
         }
-        if (!stack.empty())
+        if (state != m_nBridgeState)
+            m_nBridgeTime = m_nBridgeState == 1 ? 80000 : 0;
+        m_nBridgeState = state;
+        UpdateBridge(0);
+    }
+    void CPathFind::UpdateBridge(unsigned elapsed)
+    {
+        if (m_nBridgeState < 0)
+            return;
+        m_nBridgeTime = (m_nBridgeTime + elapsed) % 0x20000;
+        const bool lights =
+            m_nBridgeState == 0 || (m_nBridgeState == 2 && (m_nBridgeTime < 20000 || m_nBridgeTime >= 80000));
+        if (lights != m_bBridgeLights)
+        {
+            m_bBridgeLights = lights;
             ++m_nGeneration;
-        while (!stack.empty())
-        {
-            const auto id = stack.back();
-            stack.pop_back();
-            if (Closed(id) == off)
-                continue;
-            m_Closed[id] = off;
-            if (Edges(id).size() < 3)
-                for (auto& edge : Edges(id))
-                    if (Closed(edge.to) != off && Edges(edge.to).size() < 3)
-                        stack.push_back(edge.to);
         }
+    }
+
+    unsigned CPathFind::SwitchRoads(CVector a, CVector b, bool ped, bool disabled, bool betweenLevels, float width)
+    {
+        const CVector axis = b - a;
+        const float length = std::hypot(axis.x, axis.y);
+        Require(!width || length > 0, "Degenerate LCS road area");
+        const auto inside = [](float v, float lo, float hi)
+        { return v >= std::min(lo, hi) && v <= std::max(lo, hi); };
+        std::vector<unsigned> pending;
+        for (unsigned i = ped ? FirstPed() : 0; i < (ped ? m_Layout.size() : FirstPed()); ++i)
+        {
+            const auto p = Position(i);
+            if (!inside(p.z, a.z, b.z))
+                continue;
+            if (width)
+            {
+                const auto d = p - a;
+                const float along = (d.x * axis.x + d.y * axis.y) / length;
+                const float across = (d.y * axis.x - d.x * axis.y) / length;
+                if (!inside(along, 0, length) || !inside(across, 0, width))
+                    continue;
+            }
+            else if (!inside(p.x, a.x, b.x) || !inside(p.y, a.y, b.y))
+                continue;
+            pending.push_back(i);
+        }
+        unsigned changed = 0;
+        // The original graph propagates each change along links up to a junction.
+        while (!pending.empty())
+        {
+            const auto id = pending.back();
+            pending.pop_back();
+            if (betweenLevels)
+            {
+                if (m_Layout[id].flags & 0x40)
+                    continue;
+                m_Layout[id].flags |= 0x40;
+            }
+            else
+            {
+                if (bool(m_Closed[id]) == disabled)
+                    continue;
+                m_Closed[id] = disabled;
+            }
+            ++changed;
+            if (Edges(id).size() < 3)
+                for (const auto& edge : Edges(id))
+                    if (Edges(edge.to).size() < 3)
+                        pending.push_back(edge.to);
+        }
+        if (changed)
+            ++m_nGeneration;
+        return changed;
     }
 
     unsigned CPathFind::Nearest(CVector p, bool pedestrian, bool water, bool allowClosed) const
@@ -95,8 +215,8 @@ namespace stories
         // heading for its destination, even when the nearest node is distant.
         float distance = 100.f;
         unsigned best = Invalid;
-        const unsigned end = pedestrian ? unsigned(m_Closed.size()) : FirstPed;
-        for (unsigned id = pedestrian ? FirstPed : 0; id < end; ++id)
+        const unsigned end = pedestrian ? unsigned(m_Closed.size()) : FirstPed();
+        for (unsigned id = pedestrian ? FirstPed() : 0; id < end; ++id)
         {
             if (Water(id) != water || (!allowClosed && Closed(id)))
                 continue;
@@ -115,10 +235,7 @@ namespace stories
     {
         // SLUS-21590 268880 searches the 80 m grid twice, preferring
         // a local match before widening the search. Water ignores closures.
-        auto cell = [](float coord, float origin)
-        {
-            return std::clamp(int(coord * .0125f + origin), 0, 49);
-        };
+        auto cell = [](float coord, float origin) { return std::clamp(int(coord * .0125f + origin), 0, 49); };
         for (const float range : {100.f, 800.f})
         {
             unsigned best = Invalid;
@@ -127,7 +244,7 @@ namespace stories
             const int bottom = cell(point.y - range, 25.f), top = cell(point.y + range, 25.f);
             for (unsigned i = 0; i < m_Nodes.size(); ++i)
             {
-                if (!m_Nodes[i].water || (m_Data->nodes[i].flags & 0x240))
+                if (!m_Nodes[i].water || (m_Layout[i].flags & 0x240))
                     continue;
                 const auto pos = Position(i);
                 const int x = cell(pos.x, 30.f), y = cell(pos.y, 25.f);
@@ -145,7 +262,7 @@ namespace stories
                 continue;
             // 26B200 uses the first stored connection, even against traffic.
             auto p = Position(best);
-            const auto width = m_Data->nodes[best].width;
+            const auto width = m_Layout[best].width;
             if (width && !Edges(best).empty())
             {
                 auto d = Position(Edges(best).front().to) - p;
@@ -207,7 +324,7 @@ namespace stories
     unsigned CPathFind::Closest(CVector point, bool useClosedRoads) const
     {
         auto node = Nearest(point, false, false, useClosedRoads);
-        return node == Invalid ? FirstPed : node;
+        return node == Invalid ? FirstPed() : node;
     }
 
     bool CPathFind::IsStraightRoute(CVector start, CVector destination, const std::vector<CVector>& nodes)

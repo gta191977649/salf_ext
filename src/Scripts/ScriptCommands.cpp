@@ -1,59 +1,40 @@
 #include "World/World.h"
 #include "Scripts/CommandsShared.h"
-#include "Game/VCS/ScriptCommands.h"
 #include "Core/FileMgr.h"
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     bool CWorld::ProcessScriptCommand(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         if (scm::ProcessSharedCommand(m_ScriptEngine, m_bPauseDisabled, t, d))
             return true;
         auto& a = d.args;
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };
-        switch (d.op)
+        switch (d.operation)
         {
-        case COMMAND_IS_CURRENT_SCRIPT_A_MISSION:
+        case scm::eOperation::IsCurrentScriptAMission:
             test(t.m_nMissionId >= 0);
             break;
-        case COMMAND_CLEAR_WANTED_LEVEL:
+        case scm::eOperation::VcsClearWantedLevel:
             if (!m_Player.m_bSpawned || a.at(0).AsInt() != m_Player.m_nActor)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_WANTED_LEVEL, m_Player.m_nPlayer);
             break;
-        case COMMAND_CREATE_PLAYER:
+        case scm::eOperation::VcsCreatePlayer:
             CreatePlayer(a);
             break;
 
-        case COMMAND_SET_PLAYER_CONTROL:
-            if (m_Player.m_bSpawned)
-            {
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_CONTROL, m_Player.m_nPlayer, a[1].AsInt());
-                m_bHandedOff = m_bControlReady && a[1].AsInt() == 1;
-                if (m_bHandedOff)
-                {
-                    m_bSkipPending = false;
-                    m_bPadWasDown = false;
-                }
-                m_Scripts.m_Log << "CONTROL " << a[1].AsInt() << " " << Describe(t, d) << "\n" << std::flush;
-            }
-            break;
-        case COMMAND_SET_FADING_COLOUR:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_FADING_COLOUR, a[0].AsInt(), a[1].AsInt(), a[2].AsInt());
-            break;
-        case COMMAND_SET_MUSIC_DOES_FADE:
-            // Both handlers store the inverse disable flag.
+        case scm::eOperation::SetMusicDoesFade:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_MUSIC_DOES_FADE, a.at(0).AsInt());
             break;
-        case COMMAND_UNLOCK_THE_COSTUME:
-        case COMMAND_LOCK_THE_COSTUME:
+        case scm::eOperation::UnlockTheCostume:
+        case scm::eOperation::LockTheCostume:
         {
             // US 0028B020 / 0028B060 take the low byte and update a 16-bit mask.
             const auto id = u8(a[0].AsInt());
             if (id < 16)
             {
                 const uint16_t bit = uint16_t(1u << id);
-                if (d.op == COMMAND_UNLOCK_THE_COSTUME)
+                if (d.operation == scm::eOperation::UnlockTheCostume)
                     m_Player.m_nUnlockedCostumes |= bit;
                 else
                     m_Player.m_nUnlockedCostumes &= ~bit;
@@ -61,454 +42,795 @@ namespace stories
             m_Scripts.m_Log << "COSTUME id=" << int(id) << " available=" << m_Player.m_nUnlockedCostumes << "\n";
             break;
         }
-        case COMMAND_STORE_PLAYER_OUTFIT:
+        case scm::eOperation::VcsStorePlayerOutfit:
             m_Player.m_Outfit = a[0].val.str.substr(0, 8);
             break;
-        case COMMAND_LOAD_MISSION_TEXT:
-            m_CutsceneMgr.LoadMissionText(a[0].val.str);
-            m_Scripts.m_Log << "MISSION_TEXT " << a[0].val.str << "\n" << std::flush;
-            break;
-        case COMMAND_IS_AUDIO_CHANNEL_PLAYING:
+        case scm::eOperation::IsAudioChannelPlaying:
             if (a.size() != 1)
                 return false;
             test(m_Radio.IsStreamPlaying(u8(a[0].AsInt())));
             break;
-        case COMMAND_UNKNOWN_AUDIO_GET_COMMAND_7219:
+        case scm::eOperation::UnknownAudioGetCommand7219:
             // SLUS 0x367130 reads the current hardware stream, including spatial streams.
             if (a.size() != 1 || !a[0].ptr)
                 return false;
             a[0].Set(m_Radio.ToScript(m_Radio.ActiveStreamPosition()));
             break;
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_2762:
+        case scm::eOperation::UnknownAudioCommand2762:
             return a.size() == 2 && m_Radio.SetStreamPosition(a[0].AsInt(), a[1].AsInt());
-        case COMMAND_PLAY_BRIDGE_STATUS_MP3:
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_7532:
-        case COMMAND_UNKNOWN_AUDIO_COMMAND_8451:
-        case COMMAND_SWITCH_CAR_RADIO:
-        case COMMAND_GET_RADIO_CHANNEL_ALL_VALUES:
-        case COMMAND_SET_RADIO_CHANNEL:
-        case COMMAND_GET_RADIO_CHANNEL:
+        case scm::eOperation::PlayBridgeStatusMp3:
+        case scm::eOperation::UnknownAudioCommand7532:
+        case scm::eOperation::UnknownAudioCommand8451:
+        case scm::eOperation::SwitchCarRadio:
+        case scm::eOperation::GetRadioChannelAllValues:
+        case scm::eOperation::SetRadioChannel:
+        case scm::eOperation::GetRadioChannel:
             return m_Radio.ProcessAudioCommand(d, m_Peds.m_Attached.contains(m_Player.m_nActor));
         default:
-            return m_CutsceneMgr.ProcessCutsceneCommands(t, d);
+            return ProcessOperation(t, d);
         }
         return true;
     }
     bool CWorld::ProcessExtendedCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
-        switch (d.op)
+        switch (d.operation)
         {
-        case COMMAND_ADD_BLIP_FOR_COORD_OLD:
-        case COMMAND_DIM_BLIP:
-        case COMMAND_DRAW_CHECKPOINT:
-        case COMMAND_CREATE_CHECKPOINT_ARROW_DEPRECATED:
-        case COMMAND_CHANGE_BLIP_SCALE:
-        case COMMAND_ADD_BLIP_FOR_PICKUP:
-        case COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_CONTACT_POINT:
-        case COMMAND_ADD_SPRITE_BLIP_FOR_CONTACT_POINT:
-        case COMMAND_ADD_SPRITE_BLIP_FOR_COORD:
-        case COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD:
-        case COMMAND_ADD_BLIP_FOR_CAR:
-        case COMMAND_ADD_BLIP_FOR_CHAR:
-        case COMMAND_ADD_BLIP_FOR_OBJECT:
-        case COMMAND_ADD_BLIP_FOR_COORD:
-        case COMMAND_CHANGE_BLIP_DISPLAY:
-        case COMMAND_REMOVE_BLIP:
-        case COMMAND_CHANGE_BLIP_COLOUR:
-        case COMMAND_ADD_SPHERE:
-        case COMMAND_REMOVE_SPHERE:
-        case COMMAND_DRAW_SPHERE:
-        case COMMAND_ADD_SPHERE_0172:
-        case COMMAND_REMOVE_SPHERE_0172:
-        case COMMAND_GENERATE_RANDOM_FLOAT_IN_RANGE:
-        case COMMAND_GENERATE_RANDOM_INT_IN_RANGE:
-        case COMMAND_ADD_EXPLOSION:
-        case COMMAND_CLEAR_SMALL_PRINTS:
-        case COMMAND_ADD_SCORE:
-        case COMMAND_STORE_SCORE:
-        case COMMAND_PLAYER_MADE_PROGRESS:
-        case COMMAND_REGISTER_MISSION_PASSED:
-        case COMMAND_GET_PLAYER_SAVED_WEAPON:
-        case COMMAND_GET_CURRENT_CHAR_WEAPON:
-        case COMMAND_FLASH_HUD_OBJECT:
-        case COMMAND_MISSION_HAS_FINISHED:
-        case COMMAND_GET_MINUTES_TO_TIME_OF_DAY:
-        case COMMAND_FORCE_WEATHER:
-        case COMMAND_FORCE_WEATHER_NOW:
-        case COMMAND_RELEASE_WEATHER:
-        case COMMAND_STORE_WEATHER:
-        case COMMAND_RESTORE_WEATHER:
-        case COMMAND_IS_SCORE_GREATER:
-        case COMMAND_STORE_CLOCK:
-        case COMMAND_RESTORE_CLOCK:
+        case scm::eOperation::AddBlipForCoordOld:
+        case scm::eOperation::DimBlip:
+        case scm::eOperation::DrawCheckpoint:
+        case scm::eOperation::CreateCheckpointArrowDeprecated:
+        case scm::eOperation::ChangeBlipScale:
+        case scm::eOperation::AddBlipForPickup:
+        case scm::eOperation::AddShortRangeSpriteBlipForContactPoint:
+        case scm::eOperation::AddSpriteBlipForContactPoint:
+        case scm::eOperation::AddSpriteBlipForCoord:
+        case scm::eOperation::AddShortRangeSpriteBlipForCoord:
+        case scm::eOperation::AddBlipForCar:
+        case scm::eOperation::AddBlipForChar:
+        case scm::eOperation::AddBlipForObject:
+        case scm::eOperation::AddBlipForCoord:
+        case scm::eOperation::ChangeBlipDisplay:
+        case scm::eOperation::RemoveBlip:
+        case scm::eOperation::ChangeBlipColour:
+        case scm::eOperation::AddSphere:
+        case scm::eOperation::RemoveSphere:
+        case scm::eOperation::DrawSphere:
+        case scm::eOperation::AddSphere0172:
+        case scm::eOperation::RemoveSphere0172:
+        case scm::eOperation::GenerateRandomFloatInRange:
+        case scm::eOperation::GenerateRandomIntInRange:
+        case scm::eOperation::AddExplosion:
+        case scm::eOperation::ClearSmallPrints:
+        case scm::eOperation::AddScore:
+        case scm::eOperation::StoreScore:
+        case scm::eOperation::PlayerMadeProgress:
+        case scm::eOperation::RegisterMissionPassed:
+        case scm::eOperation::GetPlayerSavedWeapon:
+        case scm::eOperation::GetCurrentCharWeapon:
+        case scm::eOperation::FlashHudObject:
+        case scm::eOperation::MissionHasFinished:
+        case scm::eOperation::ForceWeather:
+        case scm::eOperation::VcsForceWeatherNow:
+        case scm::eOperation::ReleaseWeather:
+        case scm::eOperation::StoreWeather:
+        case scm::eOperation::RestoreWeather:
+        case scm::eOperation::IsScoreGreater:
+        case scm::eOperation::StoreClock:
+        case scm::eOperation::RestoreClock:
             return ProcessMissionCommands(t, d);
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_7528:
-        case COMMAND_SET_CHAR_PROOFS:
-        case COMMAND_SET_CAR_PROOFS:
-        case COMMAND_SET_CHAR_ONLY_DAMAGED_BY_PLAYER:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_2682:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_87C3:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_3120:
-        case COMMAND_UNKNOWN_COMMAND_6817:
-        case COMMAND_UNKNOWN_COMMAND_4681:
-        case COMMAND_SET_CHAR_HEED_THREATS:
-        case COMMAND_UNKNOWN_COMMAND_AC7B:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_2FE6:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_7283:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_C728:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_8319:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_6416:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_2782:
-        case COMMAND_SET_CHAR_STOP_SHOOT_DONT_SEEK_ENTITY:
-        case COMMAND_UNKNOWN_CHAR_AREA_COMMAND_15F2:
-        case COMMAND_SET_CHAR_SEARCH_THREAT:
-        case COMMAND_CLEAR_CHAR_THREAT_SEARCH:
-        case COMMAND_SET_ANIM_GROUP_FOR_CHAR:
-        case COMMAND_GET_ANIM_GROUP_FROM_CHAR:
-        case COMMAND_IS_CHAR_ON_FIRE:
-        case COMMAND_HAS_CHAR_BEEN_PHOTOGRAPHED:
-        case COMMAND_UNKNOWN_CHAR_CHECK_COMMAND_3553:
-        case COMMAND_IS_CHAR_SURRENDERING:
-        case COMMAND_SET_CHAR_ANIM_0220:
-        case COMMAND_PEDTYPE_REMOVE_THREAT:
-        case COMMAND_PEDTYPE_ADD_THREAT:
-        case COMMAND_CLEAR_ALL_THREATS_FOR_PED_TYPE:
-        case COMMAND_SET_ENTER_CAR_RANGE_MULTIPLIER:
-        case COMMAND_SET_THREAT_REACTION_RANGE_MULTIPLIER:
-        case COMMAND_IS_PLAYER_WEARING:
-        case COMMAND_WANTED_STARS_ARE_FLASHING:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_1167:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_2618:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_76F6:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_2463:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_2691:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_47E1:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_4384:
-        case COMMAND_UNKNOWN_PLAYER_COMMAND_4832:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_1736:
-        case COMMAND_UNKNOWN_CHAR_UNSET_COMMAND_1736:
-        case COMMAND_UNKNOWN_CHAR_CLEAR_COMMAND_1736:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_4828:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_9621:
-        case COMMAND_POINT_CAMERA_AT_CHAR:
-        case COMMAND_CHAR_EXIT_CAR:
-        case COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT:
-        case COMMAND_WARP_CHAR_INTO_CAR:
-        case COMMAND_WARP_CHAR_INTO_CAR_AS_PASSENGER:
-        case COMMAND_SET_CHAR_OBJ_SPRINT_TO_COORD:
-        case COMMAND_SET_CHAR_OBJ_FLEE_ON_FOOT_TILL_SAFE:
-        case COMMAND_MARK_CHAR_AS_NO_LONGER_NEEDED:
-        case COMMAND_SET_CHAR_USE_PEDNODE_SEEK:
-        case COMMAND_SET_CHAR_OBJ_RUN_TO_COORD:
-        case COMMAND_SET_CHAR_OBJ_FLEE_CHAR_ON_FOOT_ALWAYS:
-        case COMMAND_SET_CHAR_OBJ_WAIT_IN_CAR:
-        case COMMAND_SET_CHAR_CANT_BE_DRAGGED_OUT:
-        case COMMAND_SET_CHAR_FRIGHTENED_IN_JACKED_CAR:
-        case COMMAND_REMOVE_CHAR_ELEGANTLY:
-        case COMMAND_HAS_CHAR_BEEN_DAMAGED_BY_WEAPON:
-        case COMMAND_SET_CHAR_ACCURACY:
-        case COMMAND_IS_CHAR_SITTING_IN_CAR:
-        case COMMAND_SET_CHAR_OBJ_ENTER_CAR_AS_DRIVER:
-        case COMMAND_SET_CHAR_OBJ_ENTER_CAR_AS_PASSENGER:
-        case COMMAND_SET_CHAR_OBJ_KILL_CHAR_ON_FOOT:
-        case COMMAND_SET_CHAR_STAY_IN_SAME_PLACE:
-        case COMMAND_SHUT_CHAR_UP:
-        case COMMAND_SET_CHAR_OBJ_KILL_CHAR_ANY_MEANS:
-        case COMMAND_SET_CHAR_MAX_HEALTH:
-        case COMMAND_SET_CHAR_SUFFERS_CRITICAL_HITS:
-        case COMMAND_SET_CHAR_CAN_BE_SHOT_IN_VEHICLE:
-        case COMMAND_SET_CHAR_STAY_IN_CAR_WHEN_JACKED:
-        case COMMAND_SET_CHAR_CROUCH:
-        case COMMAND_UNKNOWN_CHAR_COORD_CHECK_COMMAND_6382:
-        case COMMAND_SET_CHAR_OBJ_WAIT_ON_FOOT:
-        case COMMAND_SET_CHAR_RUNNING:
-        case COMMAND_CLEAR_CHAR_WAIT_STATE:
-        case COMMAND_STOP_CHAR_LOOKING:
-        case COMMAND_CREATE_CHAR:
-        case COMMAND_DELETE_CHAR:
-        case COMMAND_ATTACH_PED_TO_CAR:
-        case COMMAND_DETACH_CHAR_FROM_CAR:
-        case COMMAND_CHAR_SET_IDLE:
-        case COMMAND_SET_CHAR_OBJ_NO_OBJ:
-        case COMMAND_STOP_CHAR:
-        case COMMAND_TURN_CHAR_TO_FACE_COORD:
-        case COMMAND_CHAR_LOOK_AT_CHAR_ALWAYS:
-        case COMMAND_TURN_CHAR_TO_FACE_CHAR:
-        case COMMAND_IS_CHAR_OBJECTIVE_PASSED:
-        case COMMAND_CHAR_WALK_TO:
-        case COMMAND_SET_CHAR_OBJ_LEAVE_CAR:
-        case COMMAND_SET_COLL_OBJ_DESTROY_CAR:
-        case COMMAND_UNKNOWN_COLL_COMMAND_6433:
-        case COMMAND_UNKNOWN_COLL_COMMAND_6423:
-        case COMMAND_UNKNOWN_COLL_SET_COMMAND_4627:
-        case COMMAND_UNKNOWN_COLL_SET_COMMAND_5171:
-        case COMMAND_UNKNOWN_COMMAND_1693:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_8248:
-        case COMMAND_ATTACH_CHAR_TO_OBJECT:
-        case COMMAND_SET_CHAR_OBJ_GUARD_AREA:
-        case COMMAND_SET_CHAR_ANIM_03FB:
-        case COMMAND_UNKNOWN_PLAYER_COMMAND_6421:
-        case COMMAND_UNKNOWN_COMMAND_7441:
-        case COMMAND_UNKNOWN_ATTACHED_PLAYER_SET_ANGLE_COMMAND_B516:
-        case COMMAND_UNKNOWN_ATTACHED_PLAYER_SET_ANGLE_COMMAND_1969:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_7359:
-        case COMMAND_IS_CHAR_WANDER_PATH_CLEAR:
-        case COMMAND_UNKNOWN_CHAR_CHECK_COMMAND_7892:
-        case COMMAND_UNKNOWN_COMMAND_2951:
-        case COMMAND_SET_CHAR_OBJ_DESTROY_CAR:
-        case COMMAND_CREATE_RANDOM_CHAR:
-        case COMMAND_CREATE_RANDOM_CHAR_AS_DRIVER:
-        case COMMAND_SET_CHAR_OBJ_GOTO_CHAR_ON_FOOT:
-        case COMMAND_SET_CAR_OBJ_FLEE_CAR:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_8375:
-        case COMMAND_CAN_CHAR_SEE_DEAD_CHAR:
-        case COMMAND_SET_CHAR_OBJ_WALK_TO_CHAR:
-        case COMMAND_SET_CHAR_OBJ_AIM_GUN_AT_CHAR:
-        case COMMAND_IS_CHAR_ON_SCREEN:
-        case COMMAND_IS_CHAR_SHOOTING:
-        case COMMAND_CLEAR_CHAR_LAST_DAMAGE_ENTITY:
-        case COMMAND_SET_CHAR_NEVER_TARGETTED:
-        case COMMAND_MAKE_CHAR_INVISIBLE:
-        case COMMAND_TIE_CHAR:
-        case COMMAND_CLEAR_LEADER:
-        case COMMAND_CHAR_IN_RANGE_OF_PLAYER:
-        case COMMAND_UNDRESS_CHAR:
-        case COMMAND_UNKNOWN_COMMAND_7272:
-        case COMMAND_GET_RANDOM_CHAR_OF_SPECIFIED_MODEL_IN_AREA_3D:
-        case COMMAND_GET_RANDOM_CHAR_IN_AREA:
-        case COMMAND_GET_RANDOM_CHAR_IN_AREA_NO_CHECKS:
-        case COMMAND_SET_CHAR_PED_STATS_TO:
-        case COMMAND_MAKE_CHARS:
-        case COMMAND_SET_CHAR_AS_PLAYER_FRIEND:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_7845:
-        case COMMAND_NOP_CHAR_VCS_0504:
-        case COMMAND_UNKNOWN_CHAR_AUDIO_COMMAND_5171:
-        case COMMAND_UNKNOWN_CHAR_AUDIO_COMMAND_8157:
-        case COMMAND_SET_CHAR_MONEY:
-        case COMMAND_IS_CHAR_MODEL:
-        case COMMAND_SET_CHAR_ANSWERING_MOBILE:
-        case COMMAND_SET_CHAR_IGNORE_THREATS_BEHIND_OBJECTS:
-        case COMMAND_UNKNOWN_CHAR_CHECK_COMMAND_8517:
-        case COMMAND_UNKNOWN_IS_SPECIFIED_AREA_FOR_CHAR_SET_UP:
-        case COMMAND_HAS_CHAR_SPOTTED_CHAR:
-        case COMMAND_GET_DEAD_CHAR_PICKUP_COORDS:
-        case COMMAND_GET_DEAD_CHAR_COORDINATES:
-        case COMMAND_CHAR_WANDER_DIR:
-        case COMMAND_SET_CHAR_IN_PLAYERS_GROUP_CAN_FIGHT:
-        case COMMAND_SET_CHAR_CROUCH_WHEN_THREATENED:
-        case COMMAND_SET_CHAR_CAN_BE_DAMAGED_BY_MEMBERS_OF_GANG:
-        case COMMAND_SET_CHAR_CEASE_ATTACK_TIMER:
-        case COMMAND_DONT_REMOVE_CHAR:
-        case COMMAND_UNKNOWN_CHAR_COMMAND_5618:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_3747:
-        case COMMAND_IS_CHAR_STUCK:
-        case COMMAND_IS_CHAR_PED_TYPE:
-        case COMMAND_CLEAR_CHAR_LEADERSHIP:
-        case COMMAND_SET_CHAR_EVASIVE_DIVE:
-        case COMMAND_SET_CHAR_DROWNS_IN_WATER:
-        case COMMAND_IS_CHAR_STOPPED:
+        case scm::eOperation::UnknownCharSetCommand7528:
+        case scm::eOperation::SetCharProofs:
+        case scm::eOperation::SetCarProofs:
+        case scm::eOperation::SetCharOnlyDamagedByPlayer:
+        case scm::eOperation::UnknownCharCommand2682:
+        case scm::eOperation::UnknownCharSetCommand87c3:
+        case scm::eOperation::UnknownCharSetCommand3120:
+        case scm::eOperation::UnknownCommand6817:
+        case scm::eOperation::UnknownCommand4681:
+        case scm::eOperation::SetCharHeedThreats:
+        case scm::eOperation::UnknownCommandAc7b:
+        case scm::eOperation::UnknownCharCommand2fe6:
+        case scm::eOperation::UnknownCharSetCommand7283:
+        case scm::eOperation::UnknownCharSetCommandC728:
+        case scm::eOperation::UnknownCharSetCommand8319:
+        case scm::eOperation::UnknownCharSetCommand6416:
+        case scm::eOperation::UnknownCharSetCommand2782:
+        case scm::eOperation::SetCharStopShootDontSeekEntity:
+        case scm::eOperation::UnknownCharAreaCommand15f2:
+        case scm::eOperation::SetCharSearchThreat:
+        case scm::eOperation::ClearCharThreatSearch:
+        case scm::eOperation::SetAnimGroupForChar:
+        case scm::eOperation::GetAnimGroupFromChar:
+        case scm::eOperation::IsCharOnFire:
+        case scm::eOperation::HasCharBeenPhotographed:
+        case scm::eOperation::UnknownCharCheckCommand3553:
+        case scm::eOperation::IsCharSurrendering:
+        case scm::eOperation::SetCharAnim0220:
+        case scm::eOperation::PedtypeRemoveThreat:
+        case scm::eOperation::PedtypeAddThreat:
+        case scm::eOperation::ClearAllThreatsForPedType:
+        case scm::eOperation::SetEnterCarRangeMultiplier:
+        case scm::eOperation::SetThreatReactionRangeMultiplier:
+        case scm::eOperation::IsPlayerWearing:
+        case scm::eOperation::WantedStarsAreFlashing:
+        case scm::eOperation::UnknownCharCommand1167:
+        case scm::eOperation::UnknownCharCommand2618:
+        case scm::eOperation::UnknownCharCommand76f6:
+        case scm::eOperation::UnknownCharSetCommand2463:
+        case scm::eOperation::UnknownCharSetCommand2691:
+        case scm::eOperation::UnknownCharSetCommand47e1:
+        case scm::eOperation::UnknownCharCommand4384:
+        case scm::eOperation::UnknownPlayerCommand4832:
+        case scm::eOperation::UnknownCharSetCommand1736:
+        case scm::eOperation::UnknownCharUnsetCommand1736:
+        case scm::eOperation::UnknownCharClearCommand1736:
+        case scm::eOperation::UnknownCharSetCommand4828:
+        case scm::eOperation::UnknownCharSetCommand9621:
+        case scm::eOperation::PointCameraAtChar:
+        case scm::eOperation::CharExitCar:
+        case scm::eOperation::GetCharInCarPassengerSeat:
+        case scm::eOperation::WarpCharIntoCar:
+        case scm::eOperation::WarpCharIntoCarAsPassenger:
+        case scm::eOperation::SetCharObjSprintToCoord:
+        case scm::eOperation::SetCharObjFleeOnFootTillSafe:
+        case scm::eOperation::MarkCharAsNoLongerNeeded:
+        case scm::eOperation::SetCharUsePednodeSeek:
+        case scm::eOperation::SetCharObjRunToCoord:
+        case scm::eOperation::SetCharObjFleeCharOnFootAlways:
+        case scm::eOperation::SetCharObjWaitInCar:
+        case scm::eOperation::SetCharCantBeDraggedOut:
+        case scm::eOperation::SetCharFrightenedInJackedCar:
+        case scm::eOperation::RemoveCharElegantly:
+        case scm::eOperation::HasCharBeenDamagedByWeapon:
+        case scm::eOperation::SetCharAccuracy:
+        case scm::eOperation::IsCharSittingInCar:
+        case scm::eOperation::SetCharObjEnterCarAsDriver:
+        case scm::eOperation::SetCharObjEnterCarAsPassenger:
+        case scm::eOperation::SetCharObjKillCharOnFoot:
+        case scm::eOperation::SetCharStayInSamePlace:
+        case scm::eOperation::ShutCharUp:
+        case scm::eOperation::SetCharObjKillCharAnyMeans:
+        case scm::eOperation::SetCharMaxHealth:
+        case scm::eOperation::SetCharSuffersCriticalHits:
+        case scm::eOperation::SetCharCanBeShotInVehicle:
+        case scm::eOperation::SetCharOnlyAllowedToSitBehind:
+        case scm::eOperation::SetCharStayInCarWhenJacked:
+        case scm::eOperation::SetCharCrouch:
+        case scm::eOperation::UnknownCharCoordCheckCommand6382:
+        case scm::eOperation::SetCharObjWaitOnFoot:
+        case scm::eOperation::SetCharRunning:
+        case scm::eOperation::ClearAllCharAnims:
+        case scm::eOperation::SetCharWaitState:
+        case scm::eOperation::ClearCharWaitState:
+        case scm::eOperation::StopCharLooking:
+        case scm::eOperation::CreateChar:
+        case scm::eOperation::DeleteChar:
+        case scm::eOperation::AttachPedToCar:
+        case scm::eOperation::DetachCharFromCar:
+        case scm::eOperation::CharSetIdle:
+        case scm::eOperation::SetCharObjNoObj:
+        case scm::eOperation::StopChar:
+        case scm::eOperation::TurnCharToFaceCoord:
+        case scm::eOperation::CharLookAtCharAlways:
+        case scm::eOperation::TurnCharToFaceChar:
+        case scm::eOperation::IsCharObjectivePassed:
+        case scm::eOperation::CharWalkTo:
+        case scm::eOperation::SetCharObjLeaveCar:
+        case scm::eOperation::SetCollObjDestroyCar:
+        case scm::eOperation::UnknownCollCommand6433:
+        case scm::eOperation::UnknownCollCommand6423:
+        case scm::eOperation::UnknownCollSetCommand4627:
+        case scm::eOperation::UnknownCollSetCommand5171:
+        case scm::eOperation::UnknownCommand1693:
+        case scm::eOperation::UnknownCharSetCommand8248:
+        case scm::eOperation::AttachCharToObject:
+        case scm::eOperation::SetCharObjGuardArea:
+        case scm::eOperation::SetCharAnim03fb:
+        case scm::eOperation::UnknownPlayerCommand6421:
+        case scm::eOperation::UnknownCommand7441:
+        case scm::eOperation::UnknownAttachedPlayerSetAngleCommandB516:
+        case scm::eOperation::UnknownAttachedPlayerSetAngleCommand1969:
+        case scm::eOperation::UnknownCharCommand7359:
+        case scm::eOperation::IsCharWanderPathClear:
+        case scm::eOperation::UnknownCharCheckCommand7892:
+        case scm::eOperation::UnknownCommand2951:
+        case scm::eOperation::SetCharObjDestroyCar:
+        case scm::eOperation::CreateRandomChar:
+        case scm::eOperation::CreateRandomCharAsDriver:
+        case scm::eOperation::SetCharObjGotoCharOnFoot:
+        case scm::eOperation::SetCarObjFleeCar:
+        case scm::eOperation::UnknownCharCommand8375:
+        case scm::eOperation::CanCharSeeDeadChar:
+        case scm::eOperation::SetCharObjWalkToChar:
+        case scm::eOperation::SetCharObjAimGunAtChar:
+        case scm::eOperation::IsCharOnScreen:
+        case scm::eOperation::IsCharShooting:
+        case scm::eOperation::ClearCharLastDamageEntity:
+        case scm::eOperation::SetCharNeverTargetted:
+        case scm::eOperation::MakeCharInvisible:
+        case scm::eOperation::TieChar:
+        case scm::eOperation::ClearLeader:
+        case scm::eOperation::CharInRangeOfPlayer:
+        case scm::eOperation::UndressChar:
+        case scm::eOperation::UnknownCommand7272:
+        case scm::eOperation::GetRandomCharOfSpecifiedModelInArea3d:
+        case scm::eOperation::VcsGetRandomCharInArea:
+        case scm::eOperation::GetRandomCharInAreaNoChecks:
+        case scm::eOperation::SetCharPedStatsTo:
+        case scm::eOperation::MakeChars:
+        case scm::eOperation::SetCharAsPlayerFriend:
+        case scm::eOperation::UnknownCharCommand7845:
+        case scm::eOperation::NopCharVcs0504:
+        case scm::eOperation::UnknownCharAudioCommand5171:
+        case scm::eOperation::UnknownCharAudioCommand8157:
+        case scm::eOperation::SetCharMoney:
+        case scm::eOperation::IsCharModel:
+        case scm::eOperation::SetCharAnsweringMobile:
+        case scm::eOperation::SetCharIgnoreThreatsBehindObjects:
+        case scm::eOperation::UnknownCharCheckCommand8517:
+        case scm::eOperation::UnknownIsSpecifiedAreaForCharSetUp:
+        case scm::eOperation::HasCharSpottedChar:
+        case scm::eOperation::GetDeadCharPickupCoords:
+        case scm::eOperation::GetDeadCharCoordinates:
+        case scm::eOperation::CharWanderDir:
+        case scm::eOperation::SetCharInPlayersGroupCanFight:
+        case scm::eOperation::SetCharCrouchWhenThreatened:
+        case scm::eOperation::SetCharCanBeDamagedByMembersOfGang:
+        case scm::eOperation::SetCharCeaseAttackTimer:
+        case scm::eOperation::DontRemoveChar:
+        case scm::eOperation::UnknownCharCommand5618:
+        case scm::eOperation::UnknownCharSetCommand3747:
+        case scm::eOperation::IsCharStuck:
+        case scm::eOperation::IsCharPedType:
+        case scm::eOperation::ClearCharLeadership:
+        case scm::eOperation::SetCharEvasiveDive:
+        case scm::eOperation::SetCharDrownsInWater:
+        case scm::eOperation::IsCharStopped:
             return ProcessPedCommands(t, d);
-        case COMMAND_CREATE_CAR_GENERATOR:
-        case COMMAND_SWITCH_CAR_GENERATOR:
-        case COMMAND_GET_CAR_HEADING:
-        case COMMAND_GET_CAR_SPEED:
-        case COMMAND_IS_CAR_DEAD:
-        case COMMAND_IS_CAR_UPRIGHT:
-        case COMMAND_IS_CAR_IN_WATER:
-        case COMMAND_UNKNOWN_VEHICLE_COMMAND_532C:
-        case COMMAND_UNKNOWN_CAR_DOOR_COMMAND_2714:
-        case COMMAND_CREATE_ROPE_FOR_CAR:
-        case COMMAND_DELETE_ROPE_FROM_CAR:
-        case COMMAND_UNKNOWN_GET_OBJECT_FROM_CAR_COMMAND_8457:
-        case COMMAND_UNKNOWN_GET_CAR_FROM_CAR_COMMAND_7457:
-        case COMMAND_UNKNOWN_OBJECT_SET_COMMAND_5758:
-        case COMMAND_UNKNOWN_CAR_SET_COMMAND_5758:
-        case COMMAND_UNKNOWN_GET_OBJECT_FROM_CAR_COMMAND_7393:
-        case COMMAND_UNKNOWN_CAR_SET_COMMAND_9338:
-        case COMMAND_GET_CAR_COLOURS:
-        case COMMAND_UNKNOWN_COMMAND_5271:
-        case COMMAND_FIRE_HUNTER_GUN:
-        case COMMAND_IS_CAR_IN_AIR_PROPER:
-        case COMMAND_GET_DRIVER_OF_CAR:
-        case COMMAND_SET_CAR_HEAVY:
-        case COMMAND_LOCK_CAR_DOORS:
-        case COMMAND_EXPLODE_CAR:
-        case COMMAND_SET_CAR_HEALTH:
-        case COMMAND_GET_CAR_HEALTH:
-        case COMMAND_BOAT_STOP:
-        case COMMAND_BOAT_GOTO_COORDS:
-        case COMMAND_SET_BOAT_CRUISE_SPEED:
-        case COMMAND_ANCHOR_BOAT:
-        case COMMAND_CAR_WANDER_RANDOMLY:
-        case COMMAND_START_CHAR_FIRE:
-        case COMMAND_SET_ALL_OCCUPANTS_OF_CAR_LEAVE_CAR:
-        case COMMAND_START_CAR_FIRE:
-        case COMMAND_REMOVE_SCRIPT_FIRE:
-        case COMMAND_IS_CAR_ON_FIRE:
-        case COMMAND_SET_CAR_CAN_BE_DAMAGED:
-        case COMMAND_SET_CAR_ONLY_DAMAGED_BY_PLAYER:
-        case COMMAND_SET_CAR_MAX_HEALTH:
-        case COMMAND_MARK_CAR_AS_NO_LONGER_NEEDED:
-        case COMMAND_CREATE_CAR:
-        case COMMAND_DELETE_CAR:
-        case COMMAND_CAR_SET_IDLE:
-        case COMMAND_SET_CAR_TEMP_ACTION:
-        case COMMAND_CAR_GOTO_COORDINATES_ACCURATE:
-        case COMMAND_CAR_GOTO_COORDINATES:
-        case COMMAND_SET_CAR_CRUISE_SPEED:
-        case COMMAND_SET_CAR_FORWARD_SPEED:
-        case COMMAND_SET_CAR_HEADING:
-        case COMMAND_TURN_CAR_TO_FACE_COORD:
-        case COMMAND_CREATE_CHAR_INSIDE_CAR:
-        case COMMAND_GET_OFFSET_FROM_CAR_IN_WORLD_COORDS:
-        case COMMAND_GET_OFFSET_FROM_CHAR_IN_WORLD_COORDS:
-        case COMMAND_SET_CAR_DRIVING_STYLE:
-        case COMMAND_HELI_GOTO_COORDS:
-        case COMMAND_SET_HELI_ORIENTATION:
-        case COMMAND_CLEAR_HELI_ORIENTATION:
-        case COMMAND_SET_HELI_STABILISER:
-        case COMMAND_UNKNOWN_HELI_COMMAND_7314:
-        case COMMAND_SET_CAR_AVOID_LEVEL_TRANSITIONS:
-        case COMMAND_SET_CAR_MISSION:
-        case COMMAND_IS_CAR_HEALTH_GREATER:
-        case COMMAND_IS_CAR_STUCK_ON_ROOF:
-        case COMMAND_ADD_UPSIDEDOWN_CAR_CHECK:
-        case COMMAND_GET_NUMBER_OF_PASSENGERS:
-        case COMMAND_GET_MAXIMUM_NUMBER_OF_PASSENGERS:
-        case COMMAND_IS_CAR_UPSIDEDOWN:
-        case COMMAND_CHANGE_CAR_COLOUR:
-        case COMMAND_IS_CAR_ON_SCREEN:
-        case COMMAND_GET_CAR_FORWARD_X:
-        case COMMAND_GET_CAR_FORWARD_Y:
-        case COMMAND_SET_CAR_STATUS:
-        case COMMAND_UNKNOWN_CAR_SET_COMMAND_2872:
-        case COMMAND_APPLY_VISIBLE_DAMAGE_TO_CAR:
-        case COMMAND_IS_CAR_MODEL:
-        case COMMAND_IS_CAR_STOPPED:
-        case COMMAND_IS_CAR_VISIBLY_DAMAGED:
-        case COMMAND_SET_TAXI_LIGHTS:
-        case COMMAND_SWITCH_CAR_SIREN:
-        case COMMAND_SET_CAR_WATERTIGHT:
-        case COMMAND_SET_UPSIDEDOWN_CAR_NOT_DAMAGED:
-        case COMMAND_GET_CAR_MODEL:
-        case COMMAND_IS_CAR_TYRE_BURST:
-        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_9817:
-        case COMMAND_SET_CAR_STRONG:
-        case COMMAND_ADD_STUCK_CAR_CHECK:
-        case COMMAND_REMOVE_STUCK_CAR_CHECK:
-        case COMMAND_IS_CAR_STUCK:
-        case COMMAND_SET_CAR_TRACTION:
-        case COMMAND_IS_CAR_PASSENGER_SEAT_FREE:
-        case COMMAND_SET_CAR_STAY_IN_FAST_LANE:
-        case COMMAND_CLEAR_CAR_LAST_WEAPON_DAMAGE:
-        case COMMAND_SET_CAR_STRAIGHT_LINE_DISTANCE:
-        case COMMAND_POP_CAR_BOOT:
-        case COMMAND_CLOSE_ALL_CAR_DOORS:
-        case COMMAND_SET_CAN_BURST_CAR_TYRES:
-        case COMMAND_CLEAR_CAR_LAST_DAMAGE_ENTITY:
-        case COMMAND_SET_VEHICLE_TO_FADE_IN:
-        case COMMAND_POP_CAR_BONNET:
-        case COMMAND_START_SCRIPT_FIRE:
-        case COMMAND_IS_SCRIPT_FIRE_EXTINGUISHED:
-        case COMMAND_REMOVE_ALL_SCRIPT_FIRES:
-        case COMMAND_CREATE_CHAR_AS_PASSENGER:
-        case COMMAND_HAS_CAR_BEEN_DAMAGED_BY_WEAPON:
-        case COMMAND_GET_CAR_MAX_HEALTH:
-        case COMMAND_SET_CAR_INITIAL_ROTATION_VELOCITY:
-        case COMMAND_SET_CAR_INITIAL_VELOCITY:
-        case COMMAND_GIVE_CAR_ALARM:
-        case COMMAND_GET_RANDOM_CAR_IN_AREA_NO_SAVE:
-        case COMMAND_GET_RANDOM_CAR_OF_TYPE_IN_AREA_NO_SAVE:
-        case COMMAND_GET_RANDOM_ALIVE_CAR_OF_TYPE_IN_AREA_NO_SAVE:
-        case COMMAND_STORE_CAR_COLLIDED_WITH_NO_SAVE:
-        case COMMAND_CAR:
-        case COMMAND_UNKNOWN_CAR_PATH_COORD_COMMAND_6291:
-        case COMMAND_REMOVE_UPSIDEDOWN_CAR_CHECK:
-        case COMMAND_GET_CAR_ROTATION:
-        case COMMAND_SET_CAR_ROTATION:
-        case COMMAND_PROCESS_CAR_OPEN_DOOR:
-        case COMMAND_POP_CAR_BOOT_USING_PHYSICS:
-        case COMMAND_DAMAGE_CAR_BOOT:
-        case COMMAND_DAMAGE_CAR:
-        case COMMAND_MAKE_VEHICLE_INVISIBLE:
-        case COMMAND_REMOVE_CAR_FROM_MISSION_CLEANUP_LIST:
-        case COMMAND_SET_CAR_VISIBLE:
+        case scm::eOperation::GetCarHeading:
+        case scm::eOperation::GetCarSpeed:
+        case scm::eOperation::IsCarDead:
+        case scm::eOperation::IsCarUpright:
+        case scm::eOperation::IsCarInWater:
+        case scm::eOperation::UnknownVehicleCommand532c:
+        case scm::eOperation::UnknownCarDoorCommand2714:
+        case scm::eOperation::CreateRopeForCar:
+        case scm::eOperation::DeleteRopeFromCar:
+        case scm::eOperation::UnknownGetObjectFromCarCommand8457:
+        case scm::eOperation::UnknownGetCarFromCarCommand7457:
+        case scm::eOperation::UnknownObjectSetCommand5758:
+        case scm::eOperation::UnknownCarSetCommand5758:
+        case scm::eOperation::UnknownGetObjectFromCarCommand7393:
+        case scm::eOperation::UnknownCarSetCommand9338:
+        case scm::eOperation::GetCarColours:
+        case scm::eOperation::UnknownCommand5271:
+        case scm::eOperation::FireHunterGun:
+        case scm::eOperation::IsCarInAirProper:
+        case scm::eOperation::GetDriverOfCar:
+        case scm::eOperation::SetCarHeavy:
+        case scm::eOperation::LockCarDoors:
+        case scm::eOperation::ExplodeCar:
+        case scm::eOperation::SetCarHealth:
+        case scm::eOperation::GetCarHealth:
+        case scm::eOperation::BoatStop:
+        case scm::eOperation::BoatGotoCoords:
+        case scm::eOperation::SetBoatCruiseSpeed:
+        case scm::eOperation::AnchorBoat:
+        case scm::eOperation::CarWanderRandomly:
+        case scm::eOperation::StartCharFire:
+        case scm::eOperation::SetAllOccupantsOfCarLeaveCar:
+        case scm::eOperation::StartCarFire:
+        case scm::eOperation::RemoveScriptFire:
+        case scm::eOperation::IsCarOnFire:
+        case scm::eOperation::SetCarCanBeDamaged:
+        case scm::eOperation::SetCarOnlyDamagedByPlayer:
+        case scm::eOperation::SetCarMaxHealth:
+        case scm::eOperation::MarkCarAsNoLongerNeeded:
+        case scm::eOperation::CreateCar:
+        case scm::eOperation::DeleteCar:
+        case scm::eOperation::CarSetIdle:
+        case scm::eOperation::SetCarTempAction:
+        case scm::eOperation::CarGotoCoordinatesAccurate:
+        case scm::eOperation::CarGotoCoordinates:
+        case scm::eOperation::SetCarCruiseSpeed:
+        case scm::eOperation::SetCarForwardSpeed:
+        case scm::eOperation::SetCarHeading:
+        case scm::eOperation::TurnCarToFaceCoord:
+        case scm::eOperation::CreateCharInsideCar:
+        case scm::eOperation::GetOffsetFromCarInWorldCoords:
+        case scm::eOperation::GetOffsetFromCharInWorldCoords:
+        case scm::eOperation::SetCarDrivingStyle:
+        case scm::eOperation::HeliGotoCoords:
+        case scm::eOperation::SetHeliOrientation:
+        case scm::eOperation::ClearHeliOrientation:
+        case scm::eOperation::SetHeliStabiliser:
+        case scm::eOperation::UnknownHeliCommand7314:
+        case scm::eOperation::SetCarAvoidLevelTransitions:
+        case scm::eOperation::SetCarMission:
+        case scm::eOperation::IsCarHealthGreater:
+        case scm::eOperation::IsCarStuckOnRoof:
+        case scm::eOperation::AddUpsidedownCarCheck:
+        case scm::eOperation::GetNumberOfPassengers:
+        case scm::eOperation::GetMaximumNumberOfPassengers:
+        case scm::eOperation::IsCarUpsidedown:
+        case scm::eOperation::ChangeCarColour:
+        case scm::eOperation::IsCarOnScreen:
+        case scm::eOperation::GetCarForwardX:
+        case scm::eOperation::GetCarForwardY:
+        case scm::eOperation::SetCarStatus:
+        case scm::eOperation::UnknownCarSetCommand2872:
+        case scm::eOperation::ApplyVisibleDamageToCar:
+        case scm::eOperation::IsCarModel:
+        case scm::eOperation::IsCarStopped:
+        case scm::eOperation::IsCarVisiblyDamaged:
+        case scm::eOperation::SetTaxiLights:
+        case scm::eOperation::SwitchCarSiren:
+        case scm::eOperation::SetCarWatertight:
+        case scm::eOperation::SetUpsidedownCarNotDamaged:
+        case scm::eOperation::GetCarModel:
+        case scm::eOperation::IsCarTyreBurst:
+        case scm::eOperation::UnknownCharSetCommand9817:
+        case scm::eOperation::SetCarStrong:
+        case scm::eOperation::AddStuckCarCheck:
+        case scm::eOperation::RemoveStuckCarCheck:
+        case scm::eOperation::IsCarStuck:
+        case scm::eOperation::SetCarTraction:
+        case scm::eOperation::IsCarPassengerSeatFree:
+        case scm::eOperation::SetCarStayInFastLane:
+        case scm::eOperation::ClearCarLastWeaponDamage:
+        case scm::eOperation::SetCarStraightLineDistance:
+        case scm::eOperation::PopCarBoot:
+        case scm::eOperation::CloseAllCarDoors:
+        case scm::eOperation::SetCanBurstCarTyres:
+        case scm::eOperation::ClearCarLastDamageEntity:
+        case scm::eOperation::SetVehicleToFadeIn:
+        case scm::eOperation::PopCarBonnet:
+        case scm::eOperation::StartScriptFire:
+        case scm::eOperation::IsScriptFireExtinguished:
+        case scm::eOperation::RemoveAllScriptFires:
+        case scm::eOperation::CreateCharAsPassenger:
+        case scm::eOperation::HasCarBeenDamagedByWeapon:
+        case scm::eOperation::GetCarMaxHealth:
+        case scm::eOperation::SetCarInitialRotationVelocity:
+        case scm::eOperation::SetCarInitialVelocity:
+        case scm::eOperation::GiveCarAlarm:
+        case scm::eOperation::GetRandomCarInAreaNoSave:
+        case scm::eOperation::GetRandomCarOfTypeInAreaNoSave:
+        case scm::eOperation::GetRandomAliveCarOfTypeInAreaNoSave:
+        case scm::eOperation::StoreCarCollidedWithNoSave:
+        case scm::eOperation::Car:
+        case scm::eOperation::UnknownCarPathCoordCommand6291:
+        case scm::eOperation::RemoveUpsidedownCarCheck:
+        case scm::eOperation::GetCarRotation:
+        case scm::eOperation::SetCarRotation:
+        case scm::eOperation::ProcessCarOpenDoor:
+        case scm::eOperation::PopCarBootUsingPhysics:
+        case scm::eOperation::DamageCarBoot:
+        case scm::eOperation::DamageCar:
+        case scm::eOperation::MakeVehicleInvisible:
+        case scm::eOperation::RemoveCarFromMissionCleanupList:
+        case scm::eOperation::SetCarVisible:
             return ProcessVehicleCommands(t, d);
-        case COMMAND_SET_TARGET_CAR_FOR_MISSION_GARAGE:
-        case COMMAND_CAR_INSIDE_GARAGE:
-        case COMMAND_GARAGE_CONTAIN_CAR:
-        case COMMAND_IS_GARAGE_OPEN:
-        case COMMAND_IS_GARAGE_CLOSED:
-        case COMMAND_LOCK_GARAGE:
-        case COMMAND_OPEN_GARAGE:
-        case COMMAND_CLOSE_GARAGE:
-        case COMMAND_SET_GARAGE:
-        case COMMAND_CHANGE_GARAGE_TYPE:
-        case COMMAND_GARAGE_RESPRAY_DONE:
-        case COMMAND_SET_GARAGE_DOOR_TYPE_TO_SWING_OPEN:
-        case COMMAND_SET_GARAGE_MAX_CARS_TO:
+        case scm::eOperation::SetTargetCarForMissionGarage:
+        case scm::eOperation::CarInsideGarage:
+        case scm::eOperation::GarageContainCar:
+        case scm::eOperation::IsGarageOpen:
+        case scm::eOperation::IsGarageClosed:
+        case scm::eOperation::VcsLockGarage:
+        case scm::eOperation::OpenGarage:
+        case scm::eOperation::CloseGarage:
+        case scm::eOperation::VcsSetGarage:
+        case scm::eOperation::VcsChangeGarageType:
+        case scm::eOperation::GarageResprayDone:
+        case scm::eOperation::SetGarageDoorTypeToSwingOpen:
+        case scm::eOperation::SetGarageMaxCarsTo:
             return m_Garages.ProcessCommand(t, d, m_Scripts.m_Log);
-        case COMMAND_ROTATE_OBJECT:
-        case COMMAND_SLIDE_OBJECT:
-        case COMMAND_UNKNOWN_OBJECT_SET_COMMAND_7418:
-        case COMMAND_SET_OBJECT_HEALTH:
-        case COMMAND_IS_OBJECT_STILL_ALIVE:
-        case COMMAND_HAS_OBJECT_BEEN_DAMAGED:
-        case COMMAND_UNKNOWN_OBJECT_COMMAND_8421:
-        case COMMAND_DONT_REMOVE_OBJECT:
-        case COMMAND_CREATE_OBJECT:
-        case COMMAND_GET_OFFSET_FROM_OBJECT_IN_WORLD_COORDS:
-        case COMMAND_CREATE_OBJECT_NO_OFFSET:
-        case COMMAND_DELETE_OBJECT:
-        case COMMAND_GET_OBJECT_HEADING:
-        case COMMAND_IS_OBJECT_IN_WATER:
-        case COMMAND_IS_OBJECT_ON_SCREEN:
-        case COMMAND_SET_OBJECT_HEADING:
-        case COMMAND_DOES_OBJECT_EXIST:
-        case COMMAND_SET_OBJECT_DYNAMIC:
-        case COMMAND_SET_OBJECT_INITIAL_VELOCITY:
-        case COMMAND_SET_CAR_MODEL_COMPONENTS:
-        case COMMAND_ADD_TO_OBJECT_VELOCITY:
-        case COMMAND_SORT_OUT_OBJECT_COLLISION_WITH_CAR:
-        case COMMAND_FREEZE_OBJECT_POSITION:
-        case COMMAND_SET_OBJECT_PROOFS:
-        case COMMAND_ATTACH_OBJECT_TO_CAR:
-        case COMMAND_DETACH_OBJECT_FROM_CHAR:
-        case COMMAND_DETACH_OBJECT_FROM_CAR:
-        case COMMAND_MARK_OBJECT_AS_NO_LONGER_NEEDED:
-        case COMMAND_SET_OBJECT_INITIAL_ROTATION_VELOCITY:
-        case COMMAND_SET_OBJECT_ROTATION:
-        case COMMAND_SET_OBJECT_ROTATION_DONT_UPDATE_FRAME:
-        case COMMAND_CLEAR_AREA_OF_OBJECTS:
-        case COMMAND_ATTACH_OBJECT_TO_CHAR:
-        case COMMAND_UNKNOWN_OBJECT_COMMAND_0167:
-        case COMMAND_MAKE_OBJECT_TARGETTABLE:
-        case COMMAND_UNKNOWN_COMMAND_4981:
-        case COMMAND_UNKNOWN_COMMAND_6282:
-        case COMMAND_UNKNOWN_GET_OBJECT_COMMAND_4814:
-        case COMMAND_HAS_OBJECT_COLLIDED_WITH_CAR:
-        case COMMAND_RESET_CAR_NUM_COLLIDED_ENTITIES:
-        case COMMAND_SET_VISIBILITY_OF_CLOSEST_OBJECT_OF_TYPE:
-        case COMMAND_SET_OBJECT_RECORDS_COLLISIONS:
-        case COMMAND_HAS_OBJECT_COLLIDED_WITH_ANYTHING:
-        case COMMAND_GET_OBJECT_ROTATION:
+        case scm::eOperation::RotateObject:
+        case scm::eOperation::SlideObject:
+        case scm::eOperation::UnknownObjectSetCommand7418:
+        case scm::eOperation::SetObjectHealth:
+        case scm::eOperation::IsObjectStillAlive:
+        case scm::eOperation::HasObjectBeenDamaged:
+        case scm::eOperation::UnknownObjectCommand8421:
+        case scm::eOperation::VcsDontRemoveObject:
+        case scm::eOperation::VcsCreateObject:
+        case scm::eOperation::GetOffsetFromObjectInWorldCoords:
+        case scm::eOperation::VcsCreateObjectNoOffset:
+        case scm::eOperation::VcsDeleteObject:
+        case scm::eOperation::GetObjectHeading:
+        case scm::eOperation::IsObjectInWater:
+        case scm::eOperation::IsObjectOnScreen:
+        case scm::eOperation::VcsSetObjectHeading:
+        case scm::eOperation::VcsDoesObjectExist:
+        case scm::eOperation::SetObjectDynamic:
+        case scm::eOperation::SetObjectInitialVelocity:
+        case scm::eOperation::SetCarModelComponents:
+        case scm::eOperation::AddToObjectVelocity:
+        case scm::eOperation::SortOutObjectCollisionWithCar:
+        case scm::eOperation::FreezeObjectPosition:
+        case scm::eOperation::SetObjectProofs:
+        case scm::eOperation::AttachObjectToCar:
+        case scm::eOperation::DetachObjectFromChar:
+        case scm::eOperation::DetachObjectFromCar:
+        case scm::eOperation::MarkObjectAsNoLongerNeeded:
+        case scm::eOperation::SetObjectInitialRotationVelocity:
+        case scm::eOperation::SetObjectRotation:
+        case scm::eOperation::SetObjectRotationDontUpdateFrame:
+        case scm::eOperation::ClearAreaOfObjects:
+        case scm::eOperation::AttachObjectToChar:
+        case scm::eOperation::UnknownObjectCommand0167:
+        case scm::eOperation::MakeObjectTargettable:
+        case scm::eOperation::UnknownCommand4981:
+        case scm::eOperation::UnknownCommand6282:
+        case scm::eOperation::UnknownGetObjectCommand4814:
+        case scm::eOperation::HasObjectCollidedWithCar:
+        case scm::eOperation::ResetCarNumCollidedEntities:
+        case scm::eOperation::SetVisibilityOfClosestObjectOfType:
+        case scm::eOperation::SetObjectRecordsCollisions:
+        case scm::eOperation::HasObjectCollidedWithAnything:
+        case scm::eOperation::GetObjectRotation:
             return ProcessObjectCommands(t, d);
-        case COMMAND_UNKNOWN_CAMERA_COMMAND_6E11:
-        case COMMAND_UNKNOWN_CAMERA_COMMAND_7521:
-        case COMMAND_SHAKE_CAM:
-        case COMMAND_GET_CAMERA_VEHICLE_ZOOM_BASE:
-        case COMMAND_HAS_PHOTOGRAPH_BEEN_TAKEN:
-        case COMMAND_SET_PHOTOGRAPH_HAS_NOT_BEEN_TAKEN:
-        case COMMAND_UNKNOWN_COMMAND_7264:
-        case COMMAND_CAMERA_LOOK_AT_ENTITY:
-        case COMMAND_SET_CAMERA_VEHICLE_ZOOM_BASE:
-        case COMMAND_SET_NEAR_CLIP:
-        case COMMAND_SET_INTERPOLATION_PARAMETERS:
-        case COMMAND_SET_FIXED_CAMERA_POSITION:
-        case COMMAND_POINT_CAMERA_AT_POINT:
+        case scm::eOperation::UnknownCameraCommand6e11:
+        case scm::eOperation::UnknownCameraCommand7521:
+        case scm::eOperation::ShakeCam:
+        case scm::eOperation::GetCameraVehicleZoomBase:
+        case scm::eOperation::HasPhotographBeenTaken:
+        case scm::eOperation::SetPhotographHasNotBeenTaken:
+        case scm::eOperation::UnknownCommand7264:
+        case scm::eOperation::CameraLookAtEntity:
+        case scm::eOperation::SetCameraVehicleZoomBase:
+        case scm::eOperation::VcsSetNearClip:
+        case scm::eOperation::SetInterpolationParameters:
+        case scm::eOperation::SetFixedCameraPosition:
+        case scm::eOperation::PointCameraAtPoint:
             return ProcessCameraCommands(t, d);
         default:
             return ProcessLocateCommands(t, d);
+        }
+    }
+} // namespace stories
+
+namespace stories
+{
+    void CWorld::SetPlayerControl(int enabled, scm::CRunningScript& thread, const scm::tScriptCommand& command)
+    {
+        if (!m_Player.m_bSpawned)
+            return;
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_CONTROL, m_Player.m_nPlayer, enabled);
+        m_bHandedOff = m_bControlReady && enabled == 1;
+        if (m_bHandedOff)
+        {
+            m_bSkipPending = false;
+            m_bPadWasDown = false;
+        }
+        m_Scripts.m_Log << "CONTROL " << enabled << " " << Describe(thread, command) << "\n";
+        m_Scripts.m_Log << "PLAYER control requested=" << enabled << " observed="
+                        << m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_CONTROL_ON, m_Player.m_nPlayer)
+                        << "\n"
+                        << std::flush;
+    }
+    bool CWorld::ProcessOperation(scm::CRunningScript& thread, const scm::tScriptCommand& command)
+    {
+        if (command.operation == scm::eOperation::GrabPhone)
+        {
+            const auto& args = command.args;
+            Require(args.at(2).ptr, "Missing phone output");
+            args[2].Set(GrabPhone(args[0].AsFloat(), args[1].AsFloat()));
+            return true;
+        }
+        using enum scm::eOperation;
+        const auto& a = command.args;
+        switch (command.operation)
+        {
+        case DeathArrestState:
+            thread.m_bDeathArrestEnabled = a.at(0).AsInt() == 1;
+            return true;
+        case DeclareMissionFlag:
+        case DeclareFortStauntonFlag:
+            if (!a[0].ptr || a[0].type < (IsVcs() ? 0xcd : 0xcc))
+                return false;
+            if (command.operation == DeclareMissionFlag)
+                m_nMissionFlag = a[0].index;
+            else
+                m_pFortStauntonFlag = a[0].ptr;
+            return true;
+        case SwitchWorldProcessing:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_WORLD_PROCESSING, a[0].AsInt());
+            return true;
+        case SetPlayerControl:
+            this->SetPlayerControl(a.at(1).AsInt(), thread, command);
+            return true;
+        case RegisterMissionGiven:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REGISTER_MISSION_GIVEN);
+            return true;
+        case DeathArrestExecuted:
+            thread.UpdateCompareFlag(thread.m_bDeathArrestExecuted, command.neg);
+            return true;
+        case LoadMissionText:
+            m_CutsceneMgr.LoadMissionText(a[0].val.str);
+            m_Scripts.m_Log << "MISSION_TEXT " << a[0].val.str << std::endl;
+            return true;
+        case RemovePlayerWeapons:
+            if (!m_Player.m_bSpawned || a.at(0).AsInt() != m_Player.m_nPlayer)
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_ALL_CHAR_WEAPONS, m_Player.m_nActor);
+            return true;
+        case WantedMultiplier:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_WANTED_MULTIPLIER, a.at(0).AsFloat());
+            return true;
+        case ClearHelp:
+            m_CutsceneMgr.m_PermanentHelp.clear();
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_HELP);
+            return true;
+        case ClearPrints:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_PRINTS);
+            return true;
+        case RestoreCameraJump:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
+            return true;
+        case CameraBehind:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAMERA_BEHIND_PLAYER);
+            return true;
+        case SetExtraColours:
+            if (unsigned(a.at(0).AsInt()) >= 24)
+                return false;
+            m_Weather.Palette(a[0].AsInt(), a[1].AsInt() != 0);
+            if (!IsVcs())
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_EXTRA_COLOURS, a[0].AsInt(), a[1].AsInt());
+            return true;
+        case MinutesToTime:
+        {
+            // SLUS 0x2287A8 truncates both arguments and rolls past midnight only once.
+            const int target = 60 * u8(a[0].AsInt()) + u8(a[1].AsInt());
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_TIME_OF_DAY, sa::tScriptOutput{0}, sa::tScriptOutput{1});
+            const int now = 60 * m_ScriptEngine.GetResult() + m_ScriptEngine.GetResult(1);
+            a[2].Set(target - now + (target < now ? 1440 : 0));
+            return true;
+        }
+        case SetExtraLight:
+        {
+            // US 0x1E3390 normalises the extra-colour light independently
+            // of the moving outdoor sun. The zero vector defaults to +X.
+            const auto dir = CVector{a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()};
+            const float length = dir.GetLength();
+            if (!std::isfinite(length))
+                return false;
+            m_Weather.m_ExtraLight = length > 0.f ? dir * (1.f / length) : CVector{1.f, 0.f, 0.f};
+            return true;
+        }
+        case LoadScene:
+        {
+            auto p = CVector{a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()};
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_COLLISION, p.x, p.y);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, p.x, p.y, p.z);
+            return true;
+        }
+        case Widescreen:
+        {
+            const int h = a.at(0).AsInt();
+            m_bHudHidden = h;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_WIDESCREEN, h);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_DISPLAY_HUD, int(!h && !m_nHiddenHudOwner));
+            UpdateRadar();
+            return true;
+        }
+        case LoadCutscene:
+            m_CutsceneMgr.LoadCutsceneData(a.at(0).val.str);
+            return true;
+        case HasCutsceneLoaded:
+            thread.UpdateCompareFlag(m_CutsceneMgr.m_bLoaded, command.neg);
+            return true;
+        case StartCutscene:
+            m_CutsceneMgr.StartCutscene(m_CutsceneMgr.m_nPreviewOffset);
+            return true;
+        case CutsceneTime:
+            a.at(0).Set(i32(m_CutsceneMgr.m_Sample * 1000. / CCutsceneClock::SamplesPerSecond));
+            return true;
+        case HasCutsceneFinished:
+            thread.UpdateCompareFlag(m_CutsceneMgr.HasCutsceneFinished(), command.neg);
+            return true;
+        case ClearCutscene:
+            m_CutsceneMgr.DeleteCutsceneData();
+            return true;
+        case scm::eOperation::GetRandomCharInArea:
+            return this->GetRandomCharInArea(thread, command);
+        case TurnPhoneOn:
+        case TurnPhoneOff:
+        {
+            const int index = a.at(0).AsInt();
+            Require(unsigned(index) < m_nAllocatedPhones, "Invalid LCS phone");
+            m_Phones[index].state = command.operation == TurnPhoneOn ? 9 : 0;
+            return true;
+        }
+        case HospitalRestart:
+        case PoliceRestart:
+        {
+            const float x = a.at(0).AsFloat(), y = a[1].AsFloat();
+            float z = a[2].AsFloat();
+            if (z <= -100.f)
+                z = reinterpret_cast<float(__cdecl*)(float, float)>(sa::addr::FindGroundZForCoord)(x, y);
+            m_ScriptEngine.ExecuteCommand(command.operation == HospitalRestart ? sa::COMMAND_ADD_HOSPITAL_RESTART
+                                                                               : sa::COMMAND_ADD_POLICE_RESTART,
+                                          x, y, z, a[3].AsFloat(), 0);
+            return true;
+        }
+        case AnyCarCheats:
+            thread.UpdateCompareFlag(m_ScriptEngine.ExecuteCommand(sa::COMMAND_ARE_ANY_CAR_CHEATS_ACTIVATED),
+                                     command.neg);
+            return true;
+        case IsPlayerMadeSafe:
+            thread.UpdateCompareFlag((*reinterpret_cast<const uint16_t*>(sa::addr::ControlsDisabled) & 0x20) != 0,
+                                     command.neg);
+            return true;
+        case GetControllerMode:
+            a.at(0).Set(int(*reinterpret_cast<const int16_t*>(sa::addr::ControllerMode)));
+            return true;
+        case GameTimer:
+            a.at(0).Set(i32(m_Scripts.m_VM.m_nClock));
+            return true;
+        case RandomIntInRange:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GENERATE_RANDOM_INT_IN_RANGE, a[0].AsInt(), a[1].AsInt(),
+                                          sa::tScriptOutput{0});
+            a.at(2).Set(m_ScriptEngine.GetResult());
+            return true;
+        case KillFrenzyStatus:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_READ_KILL_FRENZY_STATUS, sa::tScriptOutput{0});
+            a.at(0).Set(m_ScriptEngine.GetResult());
+            return true;
+        case GetRandomCarInArea:
+            return ProcessVehicleCommand(thread, command);
+        case SetTotalRampages:
+            m_nTotalRampages = a.at(0).AsInt();
+            return true;
+        case SetTotalExports:
+            m_nTotalExports = a.at(0).AsInt();
+            return true;
+        case HasPickupBeenCollected:
+        {
+            const int handle = a.at(0).AsInt();
+            thread.UpdateCompareFlag(
+                m_Pickups.Contains(handle) &&
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_PICKUP_BEEN_COLLECTED, handle),
+                command.neg);
+            return true;
+        }
+        case RemovePickup:
+        {
+            const int handle = a.at(0).AsInt();
+            if (m_Pickups.Remove(handle))
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_PICKUP, handle);
+            return true;
+        }
+        case SetFadingColour:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_FADING_COLOUR, a[0].AsInt(), a[1].AsInt(), a[2].AsInt());
+            return true;
+        case SetNearClip:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_NEAR_CLIP, a[0].AsFloat());
+            return true;
+        case ForceWeatherNow:
+        {
+            // Map sunny, cloudy, rainy, foggy and extra sunny to the corresponding SA presets.
+            constexpr std::array weather{1, 4, 8, 9, 0};
+            if (unsigned(a.at(0).AsInt()) >= weather.size())
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_FORCE_WEATHER_NOW, weather[a[0].AsInt()]);
+            return true;
+        }
+        case BuildWorldGeometry:
+            // This is a query for a developer geometry build, not a request to load a scene.
+            // The retail installation streams prebuilt IPLs and has no in-game geometry builder.
+            Require(m_Buildings.HasPhysicalBuildings(), "Missing LCS world geometry");
+            thread.UpdateCompareFlag(m_Scripts.m_VM.m_Image.Profile().build != eStoryBuild::Retail, command.neg);
+            return true;
+        case IsCollisionInMemory:
+            thread.UpdateCompareFlag(m_Zones.Level() == a.at(0).AsInt(), command.neg);
+            return true;
+        case SetGangPeds:
+        case SetGangCar:
+        case SetGangWeapons:
+        case ZonePeds:
+        case ZoneCars:
+        case ZoneGroup:
+        case ZoneCivilianCars:
+            m_Zones.ProcessCommand(command, m_Scripts.m_Log);
+            return true;
+        case RoadsOn:
+        case RoadsOff:
+        case PedRoadsOn:
+        case PedRoadsOff:
+        case PedRoadsOffAngled:
+        case MarkRoadsBetweenLevels:
+        {
+            const auto op = command.operation;
+            const bool ped = op == PedRoadsOn || op == PedRoadsOff || op == PedRoadsOffAngled;
+            const bool off = op == RoadsOff || op == PedRoadsOff || op == PedRoadsOffAngled;
+            const float width = op == PedRoadsOffAngled ? a.at(6).AsFloat() : 0.f;
+            Require(op != PedRoadsOffAngled || width > 0, "Invalid LCS angled road width");
+            const auto count = m_PathFind.SwitchRoads({a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()},
+                                                      {a[3].AsFloat(), a[4].AsFloat(), a[5].AsFloat()}, ped, off,
+                                                      op == MarkRoadsBetweenLevels, width);
+            m_Scripts.m_Log << "PATHS changed=" << count << " pedestrians=" << ped << "\n";
+            return true;
+        }
+        case EnableFerryPath:
+            m_Ferry.EnableFerryPath(a[0].AsInt(), m_Root, m_ModelInfo);
+            return true;
+        case SetBridgeState:
+            m_PathFind.SetBridgeState(a[0].AsInt());
+            return true;
+        case SetTime:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TIME_OF_DAY, a[0].AsInt(), a[1].AsInt());
+            return true;
+        case ClearExtraColours:
+            m_Weather.Palette(-1, a.at(0).AsInt() != 0);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_EXTRA_COLOURS, a[0].AsInt());
+            return true;
+        case SetCarDensity:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_DENSITY_MULTIPLIER, a[0].AsFloat());
+            return true;
+        case SetAreaVisible:
+            SetVisibleArea(a[0].AsInt());
+            return true;
+        case FreezePedZoom:
+            m_nFrozenPedZoom = a[0].AsInt() ? *reinterpret_cast<int*>(sa::addr::PedZoom) : -1;
+            return true;
+        case GetCameraPedZoom:
+        case CameraPedZoom:
+        {
+            const int index = *reinterpret_cast<const u8*>(sa::addr::ActiveCam);
+            if (index >= 3)
+                return false;
+            auto mode = *reinterpret_cast<const uint16_t*>(sa::addr::CameraMode + index * sa::addr::CamSize);
+            if (command.operation == GetCameraPedZoom)
+            {
+                Require(a[0].ptr, "Missing LCS zoom output");
+                a[0].Set(mode == 4 ? *reinterpret_cast<int*>(sa::addr::PedZoom) : -1);
+            }
+            else if (mode == 4 && a[0].AsInt() != -1)
+            {
+                Require(a[0].AsInt() >= 0 && a[0].AsInt() <= 3, "LCS ped zoom out of range");
+                *reinterpret_cast<int*>(sa::addr::PedZoom) = a[0].AsInt();
+                if (m_nFrozenPedZoom >= 0)
+                    m_nFrozenPedZoom = a[0].AsInt();
+            }
+            return true;
+        }
+        case SetHiddenPackagesCollected:
+            m_nHiddenPackages = a.at(0).AsInt();
+            return true;
+        case SetUniqueJumpsTotal:
+            m_nJumpsTotal = a.at(0).AsInt();
+            return true;
+        case SetUniqueJumpsFound:
+            m_nJumpsFound = a.at(0).AsInt();
+            return true;
+        case ProgressPercentage:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_PROGRESS_PERCENTAGE, sa::tScriptOutput{0});
+            a.at(0).Set(m_ScriptEngine.GetResult());
+            return true;
+        case CreatePickup:
+        case CreatePickupWithAmmo:
+            return ProcessPickupCommand(thread, command);
+        case CreateCarGenerator:
+        case SwitchCarGenerator:
+            return ProcessGeneratorCommand(command);
+        case ActivateCrusherCrane:
+            ActivateCrusher(command);
+            return true;
+        case SetClosestObjectVisibility:
+        case SwapNearestBuilding:
+        case scm::eOperation::SwapBuildings:
+            return m_Buildings.ProcessCommand(command, m_Scripts);
+        case SetGarage:
+        case RotatingGarageDoor:
+        case DisableGarageCamera:
+        case GarageCapacity:
+        case ChangeGarageType:
+        case LockGarage:
+            return m_Garages.ProcessCommand(thread, command, m_Scripts.m_Log);
+        default:
+            return ProcessObjectCommand(thread, command) || ProcessPlayerCommand(thread, command) ||
+                   m_CutsceneMgr.ProcessCutsceneCommands(thread, command);
         }
     }
 } // namespace stories

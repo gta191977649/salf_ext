@@ -12,9 +12,13 @@ namespace stories::host
     extern install::Overrides activeMods;
     extern BYTE& packId;
     inline constexpr BYTE vcsPack = 4;
+    inline constexpr BYTE lcsPack = 5;
+    extern bool lcsSelected;
     void LogLine(const char*, ...);
+    void* ReadStream(Bytes& data, int type, uintptr_t reader);
     void* LoadDictionary(const fs::path& path);
     bool CheckModel(Bytes& dff, Bytes& txd);
+    bool HasCollisionModel(int saModel);
     [[noreturn]] void Stop(const char*);
     bool RegularDirectory(const char*);
     bool DirectsTo(uintptr_t, uintptr_t);

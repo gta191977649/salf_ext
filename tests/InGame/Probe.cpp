@@ -470,16 +470,33 @@ namespace stories::host
                 setup::menu[0x33] = 1;
             return;
         }
+        static bool playing = false;
+        static unsigned sequence = 0;
+        if (office && !playing && strstr(GetCommandLineA(), " -stories-lcs-story"))
+        {
+            if (probe::next)
+                ++sequence;
+            probe::next = 0;
+        }
+        playing = office;
         if (office && probe::next < sizeof(probe::sampleMs) / sizeof(unsigned) &&
             frame * 1000 >= probe::sampleMs[probe::next] * 60)
         {
-            probe::requested = probe::sampleMs[probe::next++];
+            probe::requested = sequence * 700000 + probe::sampleMs[probe::next++];
             probe::actual = frame;
         }
         if (control && !probe::testEnd)
         {
             probe::testEnd = ms + 2780;
             LogLine("PROBE schedule forward 780ms after control at ms=%u", ms);
+        }
+        static bool beforeInput = false;
+        if (probe::testEnd && ms + 1280 >= probe::testEnd && !beforeInput &&
+            !strstr(GetCommandLineA(), " -stories-trace-only"))
+        {
+            beforeInput = true;
+            probe::requested = 199999;
+            probe::actual = 0;
         }
         static bool recorded = false;
         if (probe::testEnd && ms >= probe::testEnd + 1000 && !recorded &&

@@ -113,7 +113,7 @@ namespace stories
     CRadar::CRadar(scm::CTheScripts& scripts) : m_Scripts(scripts)
     {
         using namespace sa::addr;
-        if (!hooks)
+        if (!hooks || scripts.m_VM.m_Image.Profile().story!=eStory::VCS)
             return;
         // SALF relocates the actual CSprite2d array. The original SA address is
         // no longer used. Both LEA instructions must reference the same table.

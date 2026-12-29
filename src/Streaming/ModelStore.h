@@ -14,14 +14,26 @@ namespace stories::lcs
         };
 
         explicit CModelStore(const fs::path& root);
+        int GetObjectModel(int slot) const;
+        int GetVehicleModel(int slot) const;
+        const std::map<int, int>& VehicleModels() const
+        {
+            return m_Vehicles;
+        }
+        bool IsTaxi(int hostModel) const;
+        int GetPickupModel(int slot) const;
         int FindModel(std::string_view name) const;
         tAsset Read(int slot) const;
+        tAsset ReadCastModel(const std::string& name) const;
 
     private:
         fs::path m_Archive;
         std::map<std::string, std::pair<u32, u32>> m_Members;
         std::map<u32, int> m_Keys;
-        std::map<int, int> m_Textures;
+        std::map<std::string, std::pair<int, int>> m_Extras;
+        std::map<int, int> m_Textures, m_ObjectModels;
+        std::map<int, int> m_Vehicles, m_Pickups;
+        std::set<int> m_Taxis;
         Bytes ReadMember(const std::string& member, u32 type) const;
     };
 } // namespace stories::lcs

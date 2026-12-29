@@ -75,24 +75,29 @@ namespace stories::install
         return bytes;
     }
 
-    Bytes CutDialogue(CISOReader& disc, const tSceneStream& stream,
-                      const std::function<void()>& poll)
+    Bytes CutDialogue(CISOReader& disc, const tSceneStream& stream, const std::function<void()>& poll)
     {
         auto ext = disc.Find(stream.member);
         Require(ext.size == stream.size && ext.size % 16384 == 0, "invalid cutscene stream extent");
         auto data = disc.Read(ext);
         Require(Hash256(data) == stream.hash, std::string("invalid cutscene audio ") + stream.scene);
+        return PcmWave(DecodeStereoStream(data, poll), 32000, 2);
+    }
+    std::vector<short> DecodeStereoStream(View data, const std::function<void()>& poll)
+    {
+        Require(!data.empty() && data.size() % 16384 == 0, "invalid stereo stream extent");
         std::vector<short> pcm(data.size() / 16 * 28);
         CADPCMDecoder hist[2];
         for (size_t p = 0; p < data.size(); p += 16384)
         {
-            poll();
+            if (poll)
+                poll();
             for (int side = 0; side < 2; side++)
                 for (size_t i = 0; i < 8192; i += 16)
                     hist[side].Block(data.data() + p + side * 8192 + i, pcm.data() + (p + 2 * i) / 16 * 28 + side,
                                      1024);
         }
-        return PcmWave(pcm, 32000, 2);
+        return pcm;
     }
 
     CSpeechBank::CSpeechBank(CISOReader& iso)
@@ -161,7 +166,8 @@ namespace stories::install
                 continue;
             }
             // SLUS 001C5A84..001C5B08 emits L, R and a separate centred voice.
-            auto left = channel(sample.index), right = channel(sample.index + 1), centre = channel(sample.index - 1);
+            auto left = channel(sample.index), right = channel(sample.index + 1),
+                 centre = channel(sample.index - 1);
             // Event 0x3F overrides only the side voices to 5382 Hz (001C58DC).
             if (std::string_view(sample.name) == "weaponlow")
             {
@@ -192,8 +198,8 @@ namespace stories::install
         // SLUS-21590 0x1C66A4 retries a failed lookup with the key at 0x4A94A0.
         // Store the fallback from the same executable as the bank, not a script alias.
         const auto exe = m_Disc.Read(m_Disc.Find("SLUS_215.90"));
-        Require(Hash256(exe) == exeHash && Word(exe, 0xC76A4) == 0x3C02004B &&
-                    Word(exe, 0xC76A8) == 0x245094A0, "invalid PS2 mission audio resolver");
+        Require(Hash256(exe) == exeHash && Word(exe, 0xC76A4) == 0x3C02004B && Word(exe, 0xC76A8) == 0x245094A0,
+                "invalid PS2 mission audio resolver");
         const auto fallback = NameAt(exe, 0x3AA4A0, 8);
         Require(SpeechKey(fallback), "invalid PS2 mission audio default");
         Bytes lookup = AsBytes(fallback);

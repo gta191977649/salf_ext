@@ -29,6 +29,7 @@ namespace stories
             int leader = -1, followTask = -1;
             uint64_t nextFollow = 0, duckUntil = 0, chatUntil = 0;
             int vehicleTarget = -1, destroyVehicle = -1, speechProfile = -1;
+            bool onlyRearSeat = false;
             int scriptType = -1, driveByTarget = -1;
             int driveByCar = -1, driveByClip = -1;
             bool canBeShotInVehicle = true;

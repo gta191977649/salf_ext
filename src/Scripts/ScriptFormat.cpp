@@ -11,13 +11,59 @@ namespace stories::scm
             return "UNKNOWN";
         case eOperation::Missing:
             return "MISSING";
-        case eOperation::VcsOnly:
-            return "VCS";
+        case eOperation::AbsAnyFloat:
+        case eOperation::AbsAnyInt:
+        case eOperation::AddTimedFloatVarToFloatVar:
+        case eOperation::AddTimedValToFloatVar:
+        case eOperation::AreMeasurementsInMetres:
+        case eOperation::BitwiseAnd:
+        case eOperation::BitwiseOr:
+        case eOperation::ConvertMetresToFeet:
+        case eOperation::ConvertMetresToFeetInt:
+        case eOperation::CsetVarFloatToVarInt:
+        case eOperation::CsetVarIntToVarFloat:
+        case eOperation::GetIntegerNumberInString:
+        case eOperation::GotoIfTrue:
+        case eOperation::HasDeatharrestBeenExecuted:
+        case eOperation::IsBitwiseAndNotEqualToZero:
+        case eOperation::IsEqualFloat001d:
+        case eOperation::IsEqualFloat001e:
+        case eOperation::IsEqualString001f:
+        case eOperation::IsEqualString0020:
+        case eOperation::Line:
+        case eOperation::ReturnIfTrue:
+        case eOperation::ReturnIfTrueAndSetConditionTrue:
+        case eOperation::SetDeatharrestState:
+        case eOperation::SubTimedFloatVarFromFloatVar:
+        case eOperation::SubTimedValFromFloatVar:
+        case eOperation::UnknownCheckCommand92ea:
+        case eOperation::UnknownCommand6141:
+        case eOperation::VcsBuildWorldGeometry:
         case eOperation::Nop:
         case eOperation::Wait:
         case eOperation::Assign:
+        case eOperation::AddInteger:
+        case eOperation::Logic:
+        case eOperation::Sine:
+        case eOperation::Cosine:
+        case eOperation::SubtractInteger:
+        case eOperation::MultiplyInteger:
+        case eOperation::DivideInteger:
+        case eOperation::AddFloat:
+        case eOperation::SubtractFloat:
+        case eOperation::MultiplyFloat:
+        case eOperation::DivideFloat:
+        case eOperation::GreaterFloat:
+        case eOperation::GreaterEqualFloat:
+        case eOperation::Terminate:
+        case eOperation::StartScript:
+        case eOperation::StartMissionThread:
+        case eOperation::Call:
+        case eOperation::CallNot:
         case eOperation::EqualInt:
         case eOperation::GoSub:
+        case eOperation::ReturnTrue:
+        case eOperation::ReturnFalse:
         case eOperation::Return:
         case eOperation::LaunchMission:
         case eOperation::Jump:
@@ -34,7 +80,9 @@ namespace stories::scm
     void tScriptFormat::Bind(u32 id, int arity, eOperation operation, eOperandForm form)
     {
         auto& slot = commands.at(id);
-        Require(slot.arity == arity && slot.operation == eOperation::Unknown, "Invalid or duplicate SCM binding");
+        Require(slot.arity == arity && slot.operation == eOperation::Unknown,
+                "Invalid or duplicate SCM binding " + std::to_string(id) + " arity " + std::to_string(slot.arity) +
+                    " vs " + std::to_string(arity));
         slot.operation = operation;
         slot.form = form;
     }

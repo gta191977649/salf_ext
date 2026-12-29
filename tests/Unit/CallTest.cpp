@@ -95,10 +95,10 @@ try
         CCredits roll;
         std::array<unsigned, 256> widths{};
         widths.fill(8);
-        const std::map<std::string, std::string> titles{
-            {"CR01_01", "  ~n~  First  ~n~Second "}, {"CR02_01", "Next"}};
-        Require(roll.Start(titles, 1, widths, 14) && roll.Lines().size() == 3 &&
-                    roll.Lines()[0].top == 14 && roll.Lines()[2].top == 42 && roll.Scroll() == 48,
+        const std::map<std::string, std::string> titles{{"CR01_01", "  ~n~  First  ~n~Second "},
+                                                        {"CR02_01", "Next"}};
+        Require(roll.Start(titles, 1, widths, 14) && roll.Lines().size() == 3 && roll.Lines()[0].top == 14 &&
+                    roll.Lines()[2].top == 42 && roll.Scroll() == 48,
                 "credits GXT section or blank line");
         Require(roll.Lines()[0].text == "First" && roll.Lines()[1].text == "Second",
                 "credits padding changes the visible centre");
@@ -126,7 +126,7 @@ try
             {
                 Require(e.from == i && roads.Edge(e.index).to == (traffic.connections[e.index] & 0x3fff),
                         "bad road link");
-                if (i < CPathFind::FirstPed)
+                if (i < roads.FirstPed())
                 {
                     ++vehicleLinks;
                     lights += e.signal != 0;
@@ -147,7 +147,7 @@ try
             const auto address = network->addresses[i];
             if (address.area == 0xffff)
             {
-                Require(i < CPathFind::FirstPed && address.id == 0xffff, "invalid omitted SA node");
+                Require(i < roads.FirstPed() && address.id == 0xffff, "invalid omitted SA node");
                 ++isolated;
                 for (const auto& e : roads.Edges(i))
                 {
@@ -159,24 +159,26 @@ try
             const auto& area = network->areas[address.area];
             const auto& node = area.nodes[address.id];
             const auto p = roads.Position(i);
-            Require(node.address == address && node.x == p.x * 8 && node.y == p.y * 8 &&
-                    node.z == p.z * 8 && node.width == traffic.nodes[i].width &&
-                    (address.id < area.vehicles) == (i < CPathFind::FirstPed) && node.flood &&
-                    bool(node.flags & 128) == roads.Water(i), "SA path location or type");
+            Require(node.address == address && node.x == p.x * 8 && node.y == p.y * 8 && node.z == p.z * 8 &&
+                        node.width == traffic.nodes[i].width &&
+                        (address.id < area.vehicles) == (i < roads.FirstPed()) && node.flood &&
+                        bool(node.flags & 128) == roads.Water(i),
+                    "SA path location or type");
             unsigned j = node.first;
             for (auto& e : roads.Edges(i))
             {
-                if (i < CPathFind::FirstPed && !(e.lanes | e.opposite))
+                if (i < roads.FirstPed() && !(e.lanes | e.opposite))
                 {
                     ++dropped;
                     continue;
                 }
                 auto to = network->addresses[e.to];
                 Require(area.links[j] == to && area.lengths[j] == traffic.weights[e.index] &&
-                        area.crossings[j] == (e.crossing | (e.pedestrianSignal << 1)) &&
-                        node.flood == network->areas[to.area].nodes[to.id].flood, "SA link reference");
+                            area.crossings[j] == (e.crossing | (e.pedestrianSignal << 1)) &&
+                            node.flood == network->areas[to.area].nodes[to.id].flood,
+                        "SA link reference");
                 const auto index = area.indices[j++];
-                if (i >= CPathFind::FirstPed)
+                if (i >= roads.FirstPed())
                     continue;
                 ++nativeLinks;
                 const auto& nav = network->areas[index >> 10].navigation.at(index & 1023);
@@ -186,10 +188,10 @@ try
                 nativeLights += signal != 0;
                 reversed += anchor && i > e.to;
                 Require(nav.anchor == std::min(address, to) && ((nav.lanes >> (anchor ? 3 : 0)) & 7u) == e.lanes &&
-                        signal == e.signal && nav.width == std::max(node.width, traffic.nodes[e.to].width) &&
-                        std::abs(nav.x / 8.f - (p.x + other.x) * .5f) <= .0625f &&
-                        std::abs(nav.y / 8.f - (p.y + other.y) * .5f) <= .0625f &&
-                        ((p.x - other.x) * nav.dx + (p.y - other.y) * nav.dy) * (anchor ? 1 : -1) > 0,
+                            signal == e.signal && nav.width == std::max(node.width, traffic.nodes[e.to].width) &&
+                            std::abs(nav.x / 8.f - (p.x + other.x) * .5f) <= .0625f &&
+                            std::abs(nav.y / 8.f - (p.y + other.y) * .5f) <= .0625f &&
+                            ((p.x - other.x) * nav.dx + (p.y - other.y) * nav.dy) * (anchor ? 1 : -1) > 0,
                         "SA lane, sign, median or signal reversed");
             }
             Require(j > unsigned(node.first) && j - node.first == (node.flags & 15), "SA link count");
@@ -208,7 +210,7 @@ try
         Require(roads.FindWaterNode({9000.f, 9000.f, 0.f}).GetLength() == 0.f, "missing water node");
         for (bool ped : {false, true})
         {
-            unsigned node = ped ? CPathFind::FirstPed : 0;
+            unsigned node = ped ? roads.FirstPed() : 0;
             while (roads.Closed(node) || roads.Edges(node).size() < 3)
                 ++node;
             const auto p = roads.Position(node);
@@ -317,7 +319,8 @@ try
         Require(feed.Page(true, 11100) && feed.Lines().back().text == "19", "previous page");
         const float start = feed.ScrollEnd(11100);
         Require(feed.ScrollEnd(11260) == start - 1.5625f && feed.ScrollEnd(11420) == start - 5.f &&
-                    feed.ScrollEnd(11740) == start - 10.f, "slower Bezier easing");
+                    feed.ScrollEnd(11740) == start - 10.f,
+                "slower Bezier easing");
         feed.Add("new", debug::eFeedTone::Text, 11200);
         Require(feed.Lines().back().text == "19", "incoming messages moved scrollback");
         const float reverse = feed.ScrollEnd(11300);
@@ -351,17 +354,19 @@ try
         log << "RESOURCE " << "ERROR bad icon\nRADIO error bad sample\nCONSOLE ERROR query\n";
         debug::CDebugLog::Forward("WARNING SFX unavailable");
         debug::CDebugLog::Forward("WARNING MISSING handled by Record");
-        std::thread worker([]()
-        {
-            for (int i = 0; i < 23; ++i)
-                debug::CDebugLog::Created("vehicle");
-        });
+        std::thread worker(
+            []()
+            {
+                for (int i = 0; i < 23; ++i)
+                    debug::CDebugLog::Created("vehicle");
+            });
         worker.join();
         debug::CDebugLog::Drain(feed, 100);
         Require(file.str() == "RESOURCE ERROR bad icon\nRADIO error bad sample\nCONSOLE ERROR query\n",
                 "runtime log changed");
         Require(feed.Lines().size() == 4 && feed.Lines()[0].tone == debug::eFeedTone::Error &&
-                    feed.Lines()[1].tone == debug::eFeedTone::Error && feed.Lines()[2].tone == debug::eFeedTone::Warning &&
+                    feed.Lines()[1].tone == debug::eFeedTone::Error &&
+                    feed.Lines()[2].tone == debug::eFeedTone::Warning &&
                     feed.Lines().back().tone == debug::eFeedTone::Success && feed.Lines().back().count == 23,
                 "global feed routing");
         debug::CDebugLog::Error("stale");
@@ -376,15 +381,15 @@ try
         CAnimManager manager;
         std::ostringstream catalog;
         for (int n = 0; n < 10; ++n)
-            catalog << (n < 5 ? "0 " : "30 ") << 2 + n % 5 << " 354 walk "
-                    << (n < 5 ? "man" : "player") << " ped clip" << n << ' ' << n << '\n';
+            catalog << (n < 5 ? "0 " : "30 ") << 2 + n % 5 << " 354 walk " << (n < 5 ? "man" : "player")
+                    << " ped clip" << n << ' ' << n << '\n';
         for (int n = 0; n < 5; ++n)
             catalog << "83 " << 2 + n << " 354 walk scene scene alt" << n << ' ' << 10 + n << '\n';
         std::istringstream table(catalog.str());
         manager.Load(table);
         const CAnimationStyleDescriptor host[] = {{"rocket", "rocket", 7, 1, nullptr, nullptr},
-                                                   {"PLAYER", "ped", 7, 6, nullptr, nullptr},
-                                                   {"man", "ped", 7, 6, nullptr, nullptr}};
+                                                  {"PLAYER", "ped", 7, 6, nullptr, nullptr},
+                                                  {"man", "ped", 7, 6, nullptr, nullptr}};
         manager.BindStyles(host);
         Require(manager.ToHostMoveGroup(30) == 1 && manager.ToScriptMoveGroup(1) == 30 &&
                     manager.ToHostMoveGroup(0) == 2 && manager.ToHostMoveGroup(83) < 0,
@@ -423,6 +428,22 @@ try
         }
         Require(down.Process(remaining, 1) == 0 && down.index == -1 && up.index == 7, "timer expiry");
         Require(up.Process(INT32_MAX - 2, 10) == INT32_MAX, "timer overflow");
+    }
+    {
+        CCutsceneData::tTrack track;
+        track.translated = true;
+        track.keys = {{{0, 0, 0, 1}, {0, 0, 0}, 0}, {{0, 0, 0, 1}, {2, -4, 1}, 1}};
+        const CVector reset{4, 5, 0.75f};
+        const auto sample = track.Sample(.5f);
+        Require((track.LocalPosition(sample, reset, false, false) - CVector{5, 3, 1.25f}).GetLength() == 0.f,
+                "Rigid cutscene frame lost the DFF rest translation");
+        Require((track.LocalPosition(sample, reset, true, false) - sample.position).GetLength() == 0.f,
+                "Skin translation counted the rest pose twice");
+        Require((track.LocalPosition(sample, reset, false, true) - reset).GetLength() == 0.f,
+                "Extracted translation leaked into the local frame");
+        track.translated = false;
+        Require((track.LocalPosition(sample, reset, true, false) - reset).GetLength() == 0.f,
+                "Rotation-only track moved the local frame");
     }
     {
         CCutsceneClock clock;
@@ -600,8 +621,8 @@ try
         scm::CScriptImage im;
         im.m_Bytes = {3, 0};
         std::ostringstream log;
-        auto r =
-            std::make_unique<scm::CTheScripts>(im, log, scenario == 5 ? scm::eScriptMode::Strict : scm::eScriptMode::Gameplay);
+        auto r = std::make_unique<scm::CTheScripts>(
+            im, log, scenario == 5 ? scm::eScriptMode::Strict : scm::eScriptMode::Gameplay);
         auto& t = *r->m_VM.m_Active.front();
         t.m_bResidentWorker = scenario != 0;
         t.m_bMissionScoped = scenario == 1;
@@ -697,8 +718,8 @@ try
             demo.m_aArity[0x204] = 2;
         }
         std::ostringstream log;
-        auto scripts =
-            std::make_unique<scm::CTheScripts>(demo, log, scenario == 4 ? scm::eScriptMode::Strict : scm::eScriptMode::Gameplay);
+        auto scripts = std::make_unique<scm::CTheScripts>(
+            demo, log, scenario == 4 ? scm::eScriptMode::Strict : scm::eScriptMode::Gameplay);
         scripts->m_Dispatch = [](auto&, const auto& cmd) { return cmd.op == COMMAND_SET_PLAYER_CONTROL; };
         scripts->m_CanSuspendWorker = [] { return true; };
         auto& thread = *scripts->m_VM.m_Active.front();
@@ -713,7 +734,8 @@ try
         }
         Require(thread.m_nCurrentIP == 4 && thread.m_bSuspended == (scenario == 0) &&
                     scripts->m_bEnded == (scenario != 0) &&
-                    scripts->m_Severity == (scenario == 0 ? scm::eScriptSeverity::Error : scm::eScriptSeverity::Fatal),
+                    scripts->m_Severity ==
+                        (scenario == 0 ? scm::eScriptSeverity::Error : scm::eScriptSeverity::Fatal),
                 "unsafe worker isolation");
     }
     std::cout << "Verified INFO, WARNING, ERROR, FATAL, protected workers and strict override\n";
@@ -738,8 +760,9 @@ try
         }
         Require(r->m_bEnded && r->m_VM.m_Active[0]->m_nCurrentIP == 4 &&
                     seen == std::vector<scm::eOpcodeStatus>{scm::eOpcodeStatus::VM,
-                                                       handled ? scm::eOpcodeStatus::Host : scm::eOpcodeStatus::Missing,
-                                                       scm::eOpcodeStatus::Unknown},
+                                                            handled ? scm::eOpcodeStatus::Host
+                                                                    : scm::eOpcodeStatus::Missing,
+                                                            scm::eOpcodeStatus::Unknown},
                 "bad diagnostic status");
     }
     {
@@ -793,6 +816,7 @@ try
         auto& mission = engine->StartNewScript(0, 1);
         scm::tScriptCommand units{};
         units.op = COMMAND_ARE_MEASUREMENTS_IN_METRES;
+        units.operation = engine->m_Image.Lookup(units.op).operation;
         engine->ProcessOneCommand(mission, units);
         Require(mission.m_bCondition, "US retail unit query mismatch");
         units.neg = true;
@@ -801,21 +825,25 @@ try
         scm::SCRIPT_VAR feet;
         scm::tScriptCommand convert{};
         convert.op = COMMAND_CONVERT_METRES_TO_FEET;
+        convert.operation = engine->m_Image.Lookup(convert.op).operation;
         convert.args = {{scm::SCRIPT_VAR::FromFloat(1.5f)}, {feet, &feet}};
         engine->ProcessOneCommand(mission, convert);
         Require(feet.AsFloat() == 5.f, "0292 retail scale");
         convert.op = COMMAND_CONVERT_METRES_TO_FEET_INT;
+        convert.operation = engine->m_Image.Lookup(convert.op).operation;
         convert.args = {{scm::SCRIPT_VAR(-2)}, {feet, &feet}};
         engine->ProcessOneCommand(mission, convert);
         Require(feet.AsInt() == -6, "0297 signed truncation");
         scm::SCRIPT_VAR flags(0x51);
         scm::tScriptCommand clear{};
         clear.op = COMMAND_BITWISE_AND;
+        clear.operation = engine->m_Image.Lookup(clear.op).operation;
         clear.args = {{scm::SCRIPT_VAR(0x10)}, {flags, &flags}, {flags, &flags}};
         engine->ProcessOneCommand(mission, clear);
         Require(flags.AsInt() == 0x41, "048E failed to clear the mask or changed unrelated flags");
         scm::tScriptCommand start{};
         start.op = COMMAND_START_NEW_SCRIPT;
+        start.operation = engine->m_Image.Lookup(start.op).operation;
         start.args.push_back({scm::SCRIPT_VAR(12)});
         engine->ProcessOneCommand(mission, start);
         auto& worker = *engine->m_Active.back();
@@ -880,14 +908,18 @@ try
             Require(expected.emplace(command.op, level).second &&
                         level == scm::CScriptOpcodePolicy::Name(scm::CScriptOpcodePolicy::Classify(command)) &&
                         command.args.size() == size_t(im.m_aArity.at(command.op)),
-                    "opcode rule mismatch");
+                    "opcode rule mismatch " + id + " level=" + level +
+                        " actual=" + scm::CScriptOpcodePolicy::Name(scm::CScriptOpcodePolicy::Classify(command)) +
+                        " count=" + std::to_string(im.m_aArity.at(command.op)));
             if (level == "WARNING" || level == "INFO")
             {
                 command.out = 1;
-                Require(scm::CScriptOpcodePolicy::Classify(command) == scm::eScriptSeverity::Fatal, "skipped output");
+                Require(scm::CScriptOpcodePolicy::Classify(command) == scm::eScriptSeverity::Fatal,
+                        "skipped output");
                 command.out = 0;
                 command.neg = true;
-                Require(scm::CScriptOpcodePolicy::Classify(command) == scm::eScriptSeverity::Fatal, "skipped predicate");
+                Require(scm::CScriptOpcodePolicy::Classify(command) == scm::eScriptSeverity::Fatal,
+                        "skipped predicate");
             }
         }
         std::ostringstream report;
@@ -910,8 +942,9 @@ try
                 {
                     t.m_nLogic = 3;
                     t.m_bCondition = true;
-                    Require(vm.ProcessOneCommand(t, cmd) == scm::CScriptVM::Continue && t.m_nCurrentIP == cmd.next &&
-                                t.m_nLogic == 3 && t.m_bCondition && scripts->m_Status == scm::eOpcodeStatus::Missing &&
+                    Require(vm.ProcessOneCommand(t, cmd) == scm::CScriptVM::Continue &&
+                                t.m_nCurrentIP == cmd.next && t.m_nLogic == 3 && t.m_bCondition &&
+                                scripts->m_Status == scm::eOpcodeStatus::Missing &&
                                 scm::CScriptOpcodePolicy::Name(scripts->m_Severity) == rule->second,
                             "fallback altered the original control flow");
                     ++sites;
@@ -1075,8 +1108,7 @@ try
         Require(CVector{.35f, 1.f, 0.f}.IsInsideCone(forward, .9396f) &&
                     !CVector{.37f, 1.f, 0.f}.IsInsideCone(forward, .9396f) &&
                     !CVector{0.f, -1.f, 0.f}.IsInsideCone(forward, .9396f) &&
-                    !CVector{}.IsInsideCone(forward, .9396f) &&
-                    !forward.IsInsideCone({}, .9396f),
+                    !CVector{}.IsInsideCone(forward, .9396f) && !forward.IsInsideCone({}, .9396f),
                 "Seek ground probe facing threshold");
         CObject::tState prop;
         Require(!prop.IsDestroyed(0.f, 0x400, 0), "unmanaged object retained");

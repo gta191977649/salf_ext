@@ -1,8 +1,9 @@
-param([switch]$LcsTest,[switch]$LcsInstallTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$WorldTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
+param([switch]$LcsTest,[switch]$LcsInstallTest,[switch]$LcsStoryTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$WorldTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
 $ErrorActionPreference='Stop'
+if ($LcsStoryTest) { $LcsInstallTest = $true }
 if ($LcsTest -and $LcsInstallTest) {throw "Select a single LCS test."}
 if ($LcsTest -or $LcsInstallTest) {
-    $allowed = @('LcsTest', 'LcsInstallTest', 'Build', 'Test', 'NoLaunch', 'BackgroundTest', 'DebugConsole', 'Strict', 'MenuTest')
+    $allowed = @('LcsTest', 'LcsInstallTest', 'LcsStoryTest', 'Probe', 'Build', 'Test', 'NoLaunch', 'BackgroundTest', 'DebugConsole', 'Strict', 'MenuTest')
     if ($PSBoundParameters.Keys | Where-Object { $_ -notin $allowed }) {throw 'Use one LCS test without other conversion or gameplay options.'}
     $MenuTest = $true
     $Strict = $true
@@ -127,6 +128,7 @@ try {
     if($WidescreenTest){$launch.ArgumentList+=' -stories-wide-test'}
     if($WeatherTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-weather-test').Trim()}
     if($TrailsTest){$launch.ArgumentList+=' -stories-trails-test'}
+    if($LcsStoryTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-story').Trim()}
     if($LcsInstallTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-install').Trim()}
     if($LcsTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-test').Trim()}
     if($VerifyCommands){$launch.ArgumentList=($launch.ArgumentList+' -stories-verify-commands').Trim()}

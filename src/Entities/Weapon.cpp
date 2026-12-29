@@ -12,13 +12,12 @@ namespace stories
         // US PS2 CWeaponInfo entries, matched to the SA models in the converted roster.
         // The M249 uses the SA automatic rifle action, with its own streamed mesh.
         constexpr tWeaponBinding weapons[] = {
-            {0, 0},    {331, 1}, {321, 10}, {333, 2}, {334, 3}, {335, 4}, {336, 5}, {337, 6},
-            {338, 7},  {326, 15}, {339, 8}, {341, 9}, {342, 16}, {342, 16}, {363, 39}, {-1, -1},
-            {343, 17}, {344, 18}, {-1, -1}, {346, 22}, {348, 24}, {349, 25}, {351, 27}, {350, 26},
+            {0, 0},    {331, 1},  {321, 10}, {333, 2},  {334, 3},  {335, 4},  {336, 5},  {337, 6},
+            {338, 7},  {326, 15}, {339, 8},  {341, 9},  {342, 16}, {342, 16}, {363, 39}, {-1, -1},
+            {343, 17}, {344, 18}, {-1, -1},  {346, 22}, {348, 24}, {349, 25}, {351, 27}, {350, 26},
             {372, 32}, {352, 28}, {347, 23}, {353, 29}, {356, 31}, {355, 30}, {358, 34}, {357, 33},
-            {359, 35}, {361, 37}, {360, 31}, {362, 38}, {364, 40}, {360, 31}, {367, 43}, {323, 12}
-        };
-    }
+            {359, 35}, {361, 37}, {360, 31}, {362, 38}, {364, 40}, {360, 31}, {367, 43}, {323, 12}};
+    } // namespace
 
     bool CWeapon::SetActiveClip(int actor, int rounds)
     {
@@ -29,7 +28,8 @@ namespace stories
         // SLUS-21590 0x2D56F8 writes +0x0C of the selected weapon only
         // for nonzero operands. Fire decrements this before total ammo.
         if (rounds)
-            *reinterpret_cast<int*>(ped + PedWeapons + ped[PedActiveWeaponSlot] * WeaponSize + WeaponClip) = rounds;
+            *reinterpret_cast<int*>(ped + PedWeapons + ped[PedActiveWeaponSlot] * WeaponSize + WeaponClip) =
+                rounds;
         return true;
     }
 
@@ -55,7 +55,8 @@ namespace stories
         CVector muzzle = *reinterpret_cast<const CVector*>(info + WeaponFireOffset);
         CVector hand{};
         constexpr int rightHand = 24;
-        auto transform = reinterpret_cast<void(__thiscall*)(void*, CVector&, int, bool)>(GetTransformedBonePosition);
+        auto transform =
+            reinterpret_cast<void(__thiscall*)(void*, CVector&, int, bool)>(GetTransformedBonePosition);
         transform(ped, hand, rightHand, true);
         transform(ped, muzzle, rightHand, true);
         using Fire = bool(__thiscall*)(void*, void*, CVector*, CVector*, void*, CVector*, CVector*);
@@ -74,8 +75,8 @@ namespace stories
             accuracy = u8(std::round(std::max(0.f, 100.f - (100 - savedAccuracy) * factor)));
         // Without a coordinate override SA resolves the ped's spine (0x73FE4E).
         // GET_CHAR_COORDINATES returns the vehicle origin for a seated rider.
-        const bool fired = reinterpret_cast<Fire>(WeaponFire)(gun, ped, &hand, &muzzle, victim,
-                                                              vehicle ? &at : nullptr, nullptr);
+        const bool fired =
+            reinterpret_cast<Fire>(WeaponFire)(gun, ped, &hand, &muzzle, victim, vehicle ? &at : nullptr, nullptr);
         accuracy = savedAccuracy;
         ik = (ik & ~GunReachedTarget) | (saved & GunReachedTarget);
         if (!fired)
@@ -122,7 +123,7 @@ namespace stories
         const CVector forward = length > 0.f ? delta * (1.f / length) : CVector{1.f, 0.f, 0.f};
         const float horizontal = std::hypot(forward.x, forward.y);
         const CVector right = horizontal > 0.f ? CVector{forward.y / horizontal, -forward.x / horizontal, 0.f}
-                                              : CVector{1.f, 0.f, 0.f};
+                                               : CVector{1.f, 0.f, 0.f};
         const CVector up{right.y * forward.z, -right.x * forward.z, right.x * forward.y - right.y * forward.x};
         using Matrix = u8*(__thiscall*)(u8*);
         auto matrix = reinterpret_cast<Matrix>(sa::addr::GetPlaceableMatrix);
@@ -133,7 +134,8 @@ namespace stories
 
         for (size_t i = 0; i < occupied.size(); ++i)
         {
-            if (occupied[i] || !info[i].active || info[i].creator != launcher || info[i].weapon != saRocket || !objects[i])
+            if (occupied[i] || !info[i].active || info[i].creator != launcher || info[i].weapon != saRocket ||
+                !objects[i])
                 continue;
             // 0x1807D0 adds the Hunter's planar motion to its launch speed.
             // SLUS 0x180850 scales force only for a pedestrian launcher.
@@ -158,6 +160,23 @@ namespace stories
             return static_cast<int>(i);
         }
         return -1;
+    }
+
+    int CWeapon::FromLiberty(int weapon)
+    {
+        // LCS and VCS have different grenade slots and firearm ranges.
+        if (weapon == 45)
+            return 55; // WEAPONTYPE_UNIDENTIFIED
+        if (weapon < 0 || weapon > 36)
+            return -1;
+        return ToNative(weapon <= 13 ? weapon : weapon + 2);
+    }
+    int CWeapon::ToLiberty(int type)
+    {
+        for (int i = 0; i <= 36; ++i)
+            if (FromLiberty(i) == type)
+                return i;
+        return type == 55 ? 45 : -1;
     }
 
     int CWeapon::ToNative(int weapon)

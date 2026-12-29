@@ -6,6 +6,7 @@
 #include "Renderer/Clouds.h"
 #include "Platform/SA/WaterRender.h"
 #include "SaveGame/GenericGameStorage.h"
+#include "World/World.h"
 #include <array>
 #include <optional>
 namespace stories
@@ -17,8 +18,13 @@ namespace stories
     public:
         explicit CGame(eStory story = eStory::VCS, const fs::path& report = {});
         const tStoryProfile& m_Profile;
-        enum class eSessionType : u8 { SinglePlayer, Multiplayer };
+        enum class eSessionType : u8
+        {
+            SinglePlayer,
+            Multiplayer
+        };
         eSessionType m_SessionType = eSessionType::SinglePlayer;
+        bool m_bDeveloper = false;
         struct tClockWarning
         {
             int hour = 0, minute = 0, warningMinutes = 0;
@@ -149,8 +155,8 @@ namespace stories
         void SaveProbe(unsigned ms);
 
         void SmokeTest();
-        bool m_bTrafficTest=false;
-        unsigned m_nTrafficSample=0;
+        bool m_bTrafficTest = false;
+        unsigned m_nTrafficSample = 0;
         void TrafficTest(unsigned ms);
         void Input();
         std::ofstream m_LogFile;
@@ -158,6 +164,11 @@ namespace stories
         std::ostream m_Output{&m_LogBuffer};
         std::unique_ptr<scm::CTheScripts> m_pScripts;
         std::unique_ptr<CWorld> m_pWorld;
+        void InitialiseWorld(scm::eScriptMode mode);
+        std::vector<CWorld::tTaxiStop> m_TaxiPickups;
+        std::optional<CWorld::tTaxiStop> m_TaxiDestination;
+        bool ProcessSessionCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        void StartLcs(scm::CScriptImage&& image, unsigned ms);
         unsigned m_nPrevious = 0, m_nConvoyFrame = 0;
         unsigned m_nClimateStart = 0, m_nClimateStep = 0;
         void ClimateProbe(unsigned ms);

@@ -1,10 +1,22 @@
 #pragma once
 #include "Scripts/Script.h"
+#include "Streaming/ModelStore.h"
 namespace stories
 {
     class CModelInfo
     {
+        std::unique_ptr<lcs::CModelStore> m_pStore;
+
     public:
+        std::map<std::string, int> m_SpecialCharacters;
+        bool IsTwoSidedPed(int id) const
+        {
+            return m_TwoSidedPeds.contains(id);
+        }
+        std::set<int> m_TwoSidedPeds;
+        void MountArchive(const fs::path& root);
+        const lcs::CModelStore& Store() const;
+
         struct tWeaponData
         {
             int fire, interval, reload, clip, damage, model, slot;

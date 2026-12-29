@@ -65,6 +65,15 @@ class OpcodeAudit(unittest.TestCase):
         self.assertEqual(batch([10]), BATCH[3])
         self.assertEqual(batch([]), BATCH[4])
 
+    def test_shared_operations_use_release_ids(self):
+        vcs, missing_vcs = handlers()
+        lcs, missing_lcs = handlers('lcs')
+        self.assertFalse(missing_vcs)
+        self.assertFalse(missing_lcs)
+        self.assertEqual(vcs[0x34A][:2], lcs[0x572][:2])
+        self.assertNotEqual(vcs[0x2A0][2], lcs[0x2A0][2])
+        self.assertEqual(lcs[0x4B3][0], 'VM')
+
     def test_dispatch_forms(self):
         found, _ = handlers()
         self.assertEqual(found[0x2][0], "VM")
@@ -87,7 +96,7 @@ class OpcodeAudit(unittest.TestCase):
             self.assertIn("CommandsWorld.cpp:", found[opcode][1])
         for opcode in (0x2CA, 0x44C, 0x49C, 0xD2, 0x1B9, 0x20B, 0x1F1, 0x422, 0x165, 0x530):
             self.assertNotIn(opcode, read_policy())
-        for opcode, source in ((0x5C, "CommandsMission"), (0xD4, "CommandsWorld"), (0x11E, "CommandsAudio"),
+        for opcode, source in ((0x5C, "ScriptCommands"), (0xD4, "CommandsWorld"), (0x11E, "CommandsAudio"),
                                (0x120, "CommandsAudio"),
                                (0x242, "Garages"), (0x243, "Garages"), (0x275, "CommandsVehicle")):
             self.assertIn(source + ".cpp:", found[opcode][1])
@@ -236,10 +245,10 @@ class OpcodeAudit(unittest.TestCase):
         dispatcher = (scripts / "ScriptCommands.cpp").read_text(encoding="utf-8")
         for module in ("Object", "Ped", "Vehicle", "Mission", "Camera"):
             source = (scripts / f"Commands{module}.cpp").read_text(encoding="utf-8")
-            cases = set(re.findall(r"^        case (COMMAND_\w+):", source, re.M))
+            cases = set(re.findall(r"^        case scm::eOperation::(\w+):", source, re.M))
             route = dispatcher.split(f"return Process{module}Commands(t, d);")
             self.assertEqual(len(route), 2, module)
-            routed = set(re.findall(r"case (COMMAND_\w+):", route[0].rsplit("return ", 1)[-1]))
+            routed = set(re.findall(r"case scm::eOperation::(\w+):", route[0].rsplit("return ", 1)[-1]))
             self.assertTrue(cases, module)
             self.assertFalse(cases - routed, (module, cases - routed))
 

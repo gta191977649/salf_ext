@@ -19,8 +19,8 @@ namespace stories::sa
             // GenerateCarCreationCoors2 takes a random index modulo the
             // link count. Never expose a zero-degree vehicle node to SA,
             // including searches that allow switched-off roads.
-            if (i < CPathFind::FirstPed && std::ranges::none_of(graph.Edges(i), [](const auto& edge)
-                { return edge.lanes || edge.opposite; }))
+            if (i < graph.FirstPed() &&
+                std::ranges::none_of(graph.Edges(i), [](const auto& edge) { return edge.lanes || edge.opposite; }))
             {
                 addresses[i] = {0xffff, 0xffff};
                 continue;
@@ -33,7 +33,7 @@ namespace stories::sa
             const unsigned speed = (n.flags >> 10) & 3;
             const unsigned chance = 15 - data.thresholds[(n.flags >> 12) & 3];
             u32 flags = (n.flags & 0x10) | ((n.flags & 0x180) >> 1) | (chance << 16);
-            if (i < CPathFind::FirstPed)
+            if (i < graph.FirstPed())
             {
                 ++area.vehicles;
                 flags |= speed == 2 ? 0x2000 : 0x1000;
@@ -42,15 +42,15 @@ namespace stories::sa
                 flags |= 0x100;
             if (graph.Closed(i))
                 flags |= 0x20;
-            area.nodes.push_back({0, 0, n.x, n.y, int16_t(graph.Position(i).z * 8), 32766, 0,
-                                  addresses[i], n.width, 0, flags});
+            area.nodes.push_back(
+                {0, 0, n.x, n.y, int16_t(graph.Position(i).z * 8), 32766, 0, addresses[i], n.width, 0, flags});
         }
 
         // SA compares the pair (area, local ID) when it picks the lane sign.
         // The PS2 compares the global ID. Reorient both directions together.
         std::array<uint16_t, 3177> navigation;
         navigation.fill(0xffff);
-        for (unsigned i = 0; i < CPathFind::FirstPed; ++i)
+        for (unsigned i = 0; i < graph.FirstPed(); ++i)
             for (const auto& edge : graph.Edges(i))
             {
                 const auto a = addresses[i], b = addresses[edge.to];
@@ -86,7 +86,7 @@ namespace stories::sa
             for (const auto& edge : graph.Edges(i))
             {
                 uint16_t link = 0xffff;
-                if (i < CPathFind::FirstPed)
+                if (i < graph.FirstPed())
                 {
                     // A zero/zero connection cannot be selected even as a last
                     // resort by SA's fallback at a junction.
@@ -141,7 +141,8 @@ namespace stories::sa
             if (bytes)
                 std::memcpy(blob.data() + pos, values.data(), bytes);
         };
-        append(std::array<u32, 5>{nodes.size(), vehicles, nodes.size() - vehicles, navigation.size(), links.size()});
+        append(
+            std::array<u32, 5>{nodes.size(), vehicles, nodes.size() - vehicles, navigation.size(), links.size()});
         append(nodes);
         append(navigation);
         if (!links.empty())
@@ -154,4 +155,4 @@ namespace stories::sa
         }
         return blob;
     }
-}
+} // namespace stories::sa

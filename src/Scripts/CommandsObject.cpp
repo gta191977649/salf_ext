@@ -1,8 +1,7 @@
 #include "World/World.h"
-#include "Game/VCS/ScriptCommands.h"
+#include "Platform/SA/Host.h"
 namespace stories
 {
-    using enum stories::vcs::eScriptCommands;
     namespace
     {
         void CheckWaterContact(int ref)
@@ -20,17 +19,16 @@ namespace stories
             // when its script enables physics. Check the actual bounds first.
             const auto p = *reinterpret_cast<const CVector*>(pose + MatrixPosition);
             float water;
-            if (!reinterpret_cast<bool(__cdecl*)(float, float, float, float&, u8, CVector*)>(
-                    GetWaterLevel)(p.x, p.y, p.z, water, 1, nullptr) || water <= p.z)
+            if (!reinterpret_cast<bool(__cdecl*)(float, float, float, float&, u8, CVector*)>(GetWaterLevel)(
+                    p.x, p.y, p.z, water, 1, nullptr) ||
+                water <= p.z)
                 return;
             const auto upper = [](float component, float lo, float hi)
-            {
-                return std::max(component * lo, component * hi);
-            };
-            const float top = p.z + upper(reinterpret_cast<const CVector*>(pose)->z, bounds[0].x, bounds[1].x) +
-                              upper(reinterpret_cast<const CVector*>(pose + sizeof(float) * 4)->z,
-                                    bounds[0].y, bounds[1].y) +
-                              upper(reinterpret_cast<const CVector*>(pose + MatrixUp)->z, bounds[0].z, bounds[1].z);
+            { return std::max(component * lo, component * hi); };
+            const float top =
+                p.z + upper(reinterpret_cast<const CVector*>(pose)->z, bounds[0].x, bounds[1].x) +
+                upper(reinterpret_cast<const CVector*>(pose + sizeof(float) * 4)->z, bounds[0].y, bounds[1].y) +
+                upper(reinterpret_cast<const CVector*>(pose + MatrixUp)->z, bounds[0].z, bounds[1].z);
             if (top >= water)
                 *reinterpret_cast<u32*>(object + PhysicalFlags) |= 1u << 27; // bTouchingWater
         }
@@ -44,22 +42,22 @@ namespace stories
         auto F = [&](int i) { return a.at(i).AsFloat(); };
         auto xyz = [&](int i) { return CVector{F(i), F(i + 1), F(i + 2)}; };
         auto test = [&](bool value) { t.UpdateCompareFlag(value, d.neg); };
-        switch (d.op)
+        switch (d.operation)
         {
         // SLUS 0x3918E8, 0x391908 and 0x3919C8 operate on the world wheel.
-        case COMMAND_UNKNOWN_COMMAND_4981:
+        case scm::eOperation::UnknownCommand4981:
             m_FerrisWheel.Resume();
             break;
-        case COMMAND_UNKNOWN_COMMAND_6282:
+        case scm::eOperation::UnknownCommand6282:
             m_FerrisWheel.RequestStop();
             break;
-        case COMMAND_UNKNOWN_GET_OBJECT_COMMAND_4814:
+        case scm::eOperation::UnknownGetObjectCommand4814:
             if (!a.at(1).ptr)
                 return false;
             a[1].Set(m_FerrisWheel.GetCabin(*this, h));
             break;
-        case COMMAND_HAS_OBJECT_COLLIDED_WITH_CAR:
-        case COMMAND_RESET_CAR_NUM_COLLIDED_ENTITIES:
+        case scm::eOperation::HasObjectCollidedWithCar:
+        case scm::eOperation::ResetCarNumCollidedEntities:
         {
             // Both SLUS handlers (0x310238 and 0x310330) resolve the first
             // argument in the object pool, including the reset named CAR.
@@ -68,56 +66,57 @@ namespace stories
             auto object = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h);
             if (!object)
                 return false;
-            if (d.op == COMMAND_RESET_CAR_NUM_COLLIDED_ENTITIES)
+            if (d.operation == scm::eOperation::ResetCarNumCollidedEntities)
             {
                 object[sa::addr::NumCollidedOffset] = 0;
                 break;
             }
-            auto car = IsVehicleValid(I(1)) ? reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(I(1)) : nullptr;
+            auto car = IsVehicleValid(I(1)) ? reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(I(1))
+                                            : nullptr;
             using Collided = bool(__thiscall*)(void*, void*);
             test(car && reinterpret_cast<Collided>(sa::addr::HasCollidedWithEntity)(object, car));
             break;
         }
-        case COMMAND_SET_VISIBILITY_OF_CLOSEST_OBJECT_OF_TYPE:
+        case scm::eOperation::SetVisibilityOfClosestObjectOfType:
         {
             const auto model = m_ModelInfo.GetModelId(I(4));
             if (model < 0)
                 return false;
             const auto pos = ResolveScriptGround(xyz(0));
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_VISIBILITY_OF_CLOSEST_OBJECT_OF_TYPE,
-                                          pos.x, pos.y, pos.z, F(3), model, int(I(5) != 0));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_VISIBILITY_OF_CLOSEST_OBJECT_OF_TYPE, pos.x, pos.y,
+                                          pos.z, F(3), model, int(I(5) != 0));
             break;
         }
-        case COMMAND_SET_OBJECT_RECORDS_COLLISIONS:
+        case scm::eOperation::SetObjectRecordsCollisions:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_RECORDS_COLLISIONS, h, int(I(1) != 0));
             break;
-        case COMMAND_HAS_OBJECT_COLLIDED_WITH_ANYTHING:
+        case scm::eOperation::HasObjectCollidedWithAnything:
             if (!IsObjectValid(h))
                 return false;
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_OBJECT_COLLIDED_WITH_ANYTHING, h));
             break;
-        case COMMAND_GET_OBJECT_ROTATION:
+        case scm::eOperation::GetObjectRotation:
         {
             if (!IsObjectValid(h) || !a.at(1).ptr || !a.at(2).ptr || !a.at(3).ptr)
                 return false;
             auto object = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h);
             return ReadRotation(object, d);
         }
-        case COMMAND_MAKE_OBJECT_TARGETTABLE:
+        case scm::eOperation::MakeObjectTargettable:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_MAKE_OBJECT_TARGETTABLE, h, 1);
             break;
-        case COMMAND_UNKNOWN_OBJECT_COMMAND_0167:
+        case scm::eOperation::UnknownObjectCommand0167:
             if (!IsObjectValid(h))
                 return false;
             // SLUS 215.90 sets bit 28 of the VCS object flag word. This
             // belongs to the prop, not the unrelated SA object flag layout.
             m_Objects.m_State[h].vcsFlags |= uint64_t{1} << 28;
             break;
-        case COMMAND_CLEAR_AREA_OF_OBJECTS:
+        case scm::eOperation::ClearAreaOfObjects:
         {
             // US 00131708 excludes persistent mission, cutscene and decorative objects.
             auto pool = *reinterpret_cast<u8**>(sa::addr::ObjectPool);
@@ -135,9 +134,7 @@ namespace stories
                 const auto matrix = *reinterpret_cast<u8**>(obj + 0x14);
                 const auto& at = *reinterpret_cast<CVector*>(matrix ? matrix + 0x30 : obj + 4);
                 auto inside = [&](float axis, int j)
-                {
-                    return axis >= std::min(F(j), F(j+3)) && axis <= std::max(F(j), F(j+3));
-                };
+                { return axis >= std::min(F(j), F(j + 3)) && axis <= std::max(F(j), F(j + 3)); };
                 if (!inside(at.x, 0) || !inside(at.y, 1) || !inside(at.z, 2))
                     continue;
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_OBJECT, ref);
@@ -146,7 +143,7 @@ namespace stories
             }
             break;
         }
-        case COMMAND_ATTACH_OBJECT_TO_CHAR:
+        case scm::eOperation::AttachObjectToChar:
         {
             CVector point;
             const bool objectValid = IsObjectValid(h), actorValid = IsPedValid(I(1));
@@ -154,11 +151,13 @@ namespace stories
             {
                 auto ped = actorValid ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(I(1)) : nullptr;
                 auto clump = ped ? *reinterpret_cast<void**>(ped + sa::addr::EntityClump) : nullptr;
-                auto hierarchy = clump ? reinterpret_cast<void*(__cdecl*)(void*)>(
-                    sa::addr::GetAnimHierarchyFromSkinClump)(clump) : nullptr;
+                auto hierarchy =
+                    clump
+                        ? reinterpret_cast<void*(__cdecl*)(void*)>(sa::addr::GetAnimHierarchyFromSkinClump)(clump)
+                        : nullptr;
                 m_Scripts.m_Log << "ATTACH failed object=" << h << " valid=" << objectValid << " actor=" << I(1)
-                                << " valid=" << actorValid << " clump=" << !!clump << " bone=" << I(2)
-                                << " nodes=" << (hierarchy ? *reinterpret_cast<int*>(static_cast<u8*>(hierarchy) + 4) : 0)
+                                << " valid=" << actorValid << " clump=" << !!clump << " bone=" << I(2) << " nodes="
+                                << (hierarchy ? *reinterpret_cast<int*>(static_cast<u8*>(hierarchy) + 4) : 0)
                                 << " point=" << point.x << "," << point.y << "," << point.z << "\n";
                 return false;
             }
@@ -172,54 +171,56 @@ namespace stories
                             << " local=" << point.x << "," << point.y << "," << point.z << "\n";
             break;
         }
-        case COMMAND_SET_OBJECT_INITIAL_ROTATION_VELOCITY:
+        case scm::eOperation::SetObjectInitialRotationVelocity:
         {
-            auto object = IsObjectValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h) : nullptr;
+            auto object =
+                IsObjectValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h) : nullptr;
             if (!object)
                 return false;
             *reinterpret_cast<CVector*>(object + sa::addr::TurnSpeedOffset) = xyz(1) * .02f;
             break;
         }
-        case COMMAND_SET_OBJECT_ROTATION:
-        case COMMAND_SET_OBJECT_ROTATION_DONT_UPDATE_FRAME:
+        case scm::eOperation::SetObjectRotation:
+        case scm::eOperation::SetObjectRotationDontUpdateFrame:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_ROTATION, h, F(1), F(2), F(3));
             break;
-        case COMMAND_ADD_TO_OBJECT_VELOCITY:
+        case scm::eOperation::AddToObjectVelocity:
             if (!(IsObjectValid(h)))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_TO_OBJECT_VELOCITY, h, F(1), F(2), F(3));
             break;
-        case COMMAND_SORT_OUT_OBJECT_COLLISION_WITH_CAR:
+        case scm::eOperation::SortOutObjectCollisionWithCar:
             if (!(IsObjectValid(h) && IsVehicleValid(I(1))))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SORT_OUT_OBJECT_COLLISION_WITH_CAR, h, I(1));
             break;
-        case COMMAND_FREEZE_OBJECT_POSITION:
+        case scm::eOperation::FreezeObjectPosition:
             if (!(IsObjectValid(h)))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_OBJECT_POSITION, h, I(1));
             m_Objects.m_State[h].frozen = I(1) != 0;
             break;
-        case COMMAND_SET_OBJECT_PROOFS:
+        case scm::eOperation::SetObjectProofs:
             if (!(IsObjectValid(h)))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_PROOFS, h, I(1), I(2), I(3), I(4), I(5));
             break;
-        case COMMAND_ATTACH_OBJECT_TO_CAR:
+        case scm::eOperation::AttachObjectToCar:
             if (!(IsObjectValid(h) && IsVehicleValid(I(1))))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ATTACH_OBJECT_TO_CAR, h, I(1), F(2), F(3), F(4), 0.f, 0.f, 0.f);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ATTACH_OBJECT_TO_CAR, h, I(1), F(2), F(3), F(4), 0.f, 0.f,
+                                          0.f);
             break;
-        case COMMAND_DETACH_OBJECT_FROM_CHAR:
-        case COMMAND_DETACH_OBJECT_FROM_CAR:
+        case scm::eOperation::DetachObjectFromChar:
+        case scm::eOperation::DetachObjectFromCar:
             if (!(IsObjectValid(h)))
                 return false;
             m_Objects.m_State[h].actor = -1;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_DETACH_OBJECT, h, 0.f, 0.f, 0.f, 1);
             break;
-        case COMMAND_MARK_OBJECT_AS_NO_LONGER_NEEDED:
+        case scm::eOperation::MarkObjectAsNoLongerNeeded:
             if (IsObjectValid(h))
             {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_MARK_OBJECT_AS_NO_LONGER_NEEDED, h);
@@ -228,16 +229,16 @@ namespace stories
             else
                 m_Objects.m_Objects.Remove(h);
             break;
-        case COMMAND_GET_OFFSET_FROM_OBJECT_IN_WORLD_COORDS:
+        case scm::eOperation::GetOffsetFromObjectInWorldCoords:
             if (!IsObjectValid(h) || !a[4].ptr || !a[5].ptr || !a[6].ptr)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OFFSET_FROM_OBJECT_IN_WORLD_COORDS, h, F(1), F(2), F(3),
                                           sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
             for (int i = 0; i < 3; ++i)
-                a[i+4].Set(m_ScriptEngine.GetResult(i));
+                a[i + 4].Set(m_ScriptEngine.GetResult(i));
             break;
-        case COMMAND_CREATE_OBJECT:
-        case COMMAND_CREATE_OBJECT_NO_OFFSET:
+        case scm::eOperation::VcsCreateObject:
+        case scm::eOperation::VcsCreateObjectNoOffset:
         {
             int m = m_ModelInfo.GetModelId(h);
             if (m < 0 || !a.at(4).ptr)
@@ -249,9 +250,10 @@ namespace stories
                 if (!m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, m))
                     return false;
             }
-            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_CREATE_OBJECT ? sa::COMMAND_CREATE_OBJECT :
-                                          sa::COMMAND_CREATE_OBJECT_NO_OFFSET, m, F(1), F(2), F(3),
-                                          sa::tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(d.operation == scm::eOperation::VcsCreateObject
+                                              ? sa::COMMAND_CREATE_OBJECT
+                                              : sa::COMMAND_CREATE_OBJECT_NO_OFFSET,
+                                          m, F(1), F(2), F(3), sa::tScriptOutput{0});
             int id = m_ScriptEngine.GetResult();
             if (id < 0)
                 return false;
@@ -259,54 +261,54 @@ namespace stories
             if (int area = GetActiveArea(xyz(1)))
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_AREA_VISIBLE, id, area);
             a[4].Set(id);
-            if (d.op == COMMAND_CREATE_OBJECT_NO_OFFSET && HasExplicitHeight(xyz(1)))
+            if (d.operation == scm::eOperation::VcsCreateObjectNoOffset && HasExplicitHeight(xyz(1)))
                 PlaceDeep(NativeEntity::Object, id, xyz(1));
             m_Scripts.m_Log << "OBJECT model=" << h << " sa=" << m << " handle=" << id << "\n" << std::flush;
             break;
         }
-        case COMMAND_DONT_REMOVE_OBJECT:
+        case scm::eOperation::VcsDontRemoveObject:
             if (!IsObjectValid(h))
                 return false;
             // Transfer the object out of the creating thread's mission cleanup list.
             m_Objects.m_Objects.Register(h, 0);
             break;
-        case COMMAND_DELETE_OBJECT:
+        case scm::eOperation::VcsDeleteObject:
             if (IsObjectValid(h))
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_OBJECT, h);
             m_Objects.m_State.erase(h);
             m_Objects.m_Objects.Remove(h);
             break;
-        case COMMAND_GET_OBJECT_HEADING:
+        case scm::eOperation::GetObjectHeading:
             if (!IsObjectValid(h) || !a[1].ptr)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_HEADING, h, sa::tScriptOutput{0});
             a[1].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
             break;
-        case COMMAND_IS_OBJECT_IN_WATER:
+        case scm::eOperation::IsObjectInWater:
             // US 0x310378 returns false for an expired reference.
             test(IsObjectValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_OBJECT_IN_WATER, h));
             break;
-        case COMMAND_IS_OBJECT_ON_SCREEN:
+        case scm::eOperation::IsObjectOnScreen:
             if (!IsObjectValid(h))
                 return false;
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_OBJECT_ON_SCREEN, h));
             break;
-        case COMMAND_SET_OBJECT_HEADING:
+        case scm::eOperation::VcsSetObjectHeading:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_HEADING, h, F(1));
             break;
-        case COMMAND_DOES_OBJECT_EXIST:
+        case scm::eOperation::VcsDoesObjectExist:
             test(m_Objects.Exists(m_ScriptEngine, h));
             break;
-        case COMMAND_SET_OBJECT_DYNAMIC:
+        case scm::eOperation::SetObjectDynamic:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_DYNAMIC, h, I(1));
             if (I(1) && !m_nArea)
                 CheckWaterContact(h);
             break;
-        case COMMAND_ROTATE_OBJECT:
+        case scm::eOperation::RotateObject:
         {
             if (!IsObjectValid(h))
                 return false;
@@ -321,7 +323,7 @@ namespace stories
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_ROTATE_OBJECT, h, F(1), F(2) * step, I(3)));
             break;
         }
-        case COMMAND_SLIDE_OBJECT:
+        case scm::eOperation::SlideObject:
         {
             if (!IsObjectValid(h))
                 return false;
@@ -338,21 +340,22 @@ namespace stories
                      m_ScriptEngine.GetFloatResult(2) == F(3));
                 break;
             }
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_SLIDE_OBJECT, h, F(1), F(2), F(3),
-                                               F(4) * step, F(5) * step, F(6) * step, I(7)));
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_SLIDE_OBJECT, h, F(1), F(2), F(3), F(4) * step,
+                                               F(5) * step, F(6) * step, I(7)));
             break;
         }
-        case COMMAND_SET_OBJECT_INITIAL_VELOCITY:
-        case COMMAND_UNKNOWN_OBJECT_SET_COMMAND_7418:
-        case COMMAND_SET_OBJECT_HEALTH:
-        case COMMAND_IS_OBJECT_STILL_ALIVE:
-        case COMMAND_HAS_OBJECT_BEEN_DAMAGED:
-        case COMMAND_UNKNOWN_OBJECT_COMMAND_8421:
+        case scm::eOperation::SetObjectInitialVelocity:
+        case scm::eOperation::UnknownObjectSetCommand7418:
+        case scm::eOperation::SetObjectHealth:
+        case scm::eOperation::IsObjectStillAlive:
+        case scm::eOperation::HasObjectBeenDamaged:
+        case scm::eOperation::UnknownObjectCommand8421:
         {
-            auto obj = IsObjectValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h) : nullptr;
+            auto obj =
+                IsObjectValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h) : nullptr;
             if (!obj)
             {
-                if (d.op != COMMAND_IS_OBJECT_STILL_ALIVE)
+                if (d.operation != scm::eOperation::IsObjectStillAlive)
                     return false;
                 test(true);
                 break;
@@ -360,9 +363,9 @@ namespace stories
             auto& flags = *reinterpret_cast<u32*>(obj + sa::addr::ObjectFlags);
             auto& health = *reinterpret_cast<float*>(obj + sa::addr::ObjectHealth);
             auto& state = m_Objects.m_State[h];
-            switch (d.op)
+            switch (d.operation)
             {
-            case COMMAND_SET_OBJECT_INITIAL_VELOCITY:
+            case scm::eOperation::SetObjectInitialVelocity:
                 // SLUS 0x310750 stores mass, turn mass and drag, despite the old opcode label.
                 *reinterpret_cast<float*>(obj + sa::addr::PhysicalMass) = F(1);
                 *reinterpret_cast<float*>(obj + sa::addr::PhysicalTurnMass) = F(2);
@@ -370,11 +373,11 @@ namespace stories
                 if (F(1) >= 99999.f)
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_DYNAMIC, h, 0);
                 break;
-            case COMMAND_UNKNOWN_OBJECT_SET_COMMAND_7418:
+            case scm::eOperation::UnknownObjectSetCommand7418:
                 state.targetRadius = I(2) ? F(1) : 0.f;
                 flags = I(2) ? flags | 0x200u : flags & ~0x200u;
                 break;
-            case COMMAND_SET_OBJECT_HEALTH:
+            case scm::eOperation::SetObjectHealth:
                 flags |= 0x200u;
                 // SA 0x73BB4F forwards hits to CObject::ObjectDamage only
                 // for breakable objects. Select the non-regenerating variant
@@ -392,22 +395,25 @@ namespace stories
                 health = state.health = float(int8_t(I(1)));
                 state.acknowledged = false;
                 break;
-            case COMMAND_IS_OBJECT_STILL_ALIVE:
+            case scm::eOperation::IsObjectStillAlive:
                 // SLUS-21590 0x311728 returns true for a missing object
                 // or zero health despite the Sanny name. Apply NOT only in test().
                 test(health == 0.f || (flags & 0x400u));
                 break;
-            case COMMAND_HAS_OBJECT_BEEN_DAMAGED:
-                test(!state.acknowledged && (health < state.health || (flags & 0x80400u) ||
-                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_OBJECT_BEEN_DAMAGED, h)));
+            case scm::eOperation::HasObjectBeenDamaged:
+                test(!state.acknowledged &&
+                     (health < state.health || (flags & 0x80400u) ||
+                      m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_OBJECT_BEEN_DAMAGED, h)));
                 break;
-            case COMMAND_UNKNOWN_OBJECT_COMMAND_8421:
+            case scm::eOperation::UnknownObjectCommand8421:
                 state.acknowledged = true;
                 break;
+            default:
+                return false;
             }
             break;
         }
-        case COMMAND_SET_CAR_MODEL_COMPONENTS:
+        case scm::eOperation::SetCarModelComponents:
             if (m_ModelInfo.GetModelId(h) < 0)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_MODEL_COMPONENTS, m_ModelInfo.GetModelId(h), I(1),
@@ -417,6 +423,71 @@ namespace stories
         default:
             return false;
         }
+        return true;
+    }
+} // namespace stories
+
+namespace stories
+{
+    bool CWorld::ProcessObjectCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command)
+    {
+        using enum scm::eOperation;
+        const auto& args = command.args;
+        if (command.operation == CreateObjectNoOffset || command.operation == CreateObject)
+        {
+            Require(args.at(4).ptr, "LCS object output is not a variable");
+            const int model = args.at(0).AsInt();
+            const int slot =
+                model < 0 ? m_ModelInfo.Store().FindModel(m_Scripts.m_VM.m_Image.GetModelName(model)) : model;
+            const int saModel = m_ModelInfo.Store().GetObjectModel(slot);
+            m_Scripts.m_Log << "OBJECT request model=" << model << " slot=" << slot << " sa=" << saModel << "\n"
+                            << std::flush;
+            if (!m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, saModel))
+            {
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, saModel);
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
+                Require(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, saModel),
+                        "LCS object did not stream");
+            }
+            Require(host::HasCollisionModel(saModel), "Missing LCS collision header for " + std::to_string(slot));
+            const auto opcode = command.operation == CreateObject ? sa::COMMAND_CREATE_OBJECT
+                                                                  : sa::COMMAND_CREATE_OBJECT_NO_OFFSET;
+            m_ScriptEngine.ExecuteCommand(opcode, saModel, args[1].AsFloat(), args[2].AsFloat(), args[3].AsFloat(),
+                                          sa::tScriptOutput{0});
+            const auto handle = m_ScriptEngine.GetResult();
+            Require(handle >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, handle),
+                    "SA failed to create an LCS object");
+            m_Objects.m_Objects.Register(handle, thread.m_nOwnerId);
+            args[4].Set(handle);
+            m_Scripts.m_Log << "OBJECT created handle=" << handle << "\n" << std::flush;
+            return true;
+        }
+        if (command.operation == DoesObjectExist || command.operation == DeleteObject)
+        {
+            const int handle = args.at(0).AsInt();
+            const bool exists = m_Objects.m_Objects.Contains(handle) &&
+                                m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, handle);
+            if (command.operation == DoesObjectExist)
+                thread.UpdateCompareFlag(exists, command.neg);
+            else if (exists)
+            {
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_OBJECT, handle);
+                Require(!m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, handle),
+                        "LCS object deletion failed");
+                m_Objects.m_Objects.Remove(handle);
+            }
+            return true;
+        }
+        if (command.operation != DontRemoveObject && command.operation != SetObjectHeading)
+            return false;
+        const int handle = args.at(0).AsInt();
+        Require(m_Objects.m_Objects.Contains(handle) &&
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, handle),
+                "Invalid LCS object handle");
+        if (command.operation == DontRemoveObject)
+            m_Objects.m_Objects.Register(handle, 0);
+        else
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_HEADING, handle, args.at(1).AsFloat());
         return true;
     }
 } // namespace stories

@@ -1,8 +1,6 @@
 #include "Scripts/Script.h"
-#include "Game/VCS/ScriptCommands.h"
 namespace stories::scm
 {
-    using enum stories::vcs::eScriptCommands;
     SCRIPT_VAR::SCRIPT_VAR(i32 x) : bits(x) {}
 
     SCRIPT_VAR SCRIPT_VAR::FromFloat(float x)
@@ -123,7 +121,7 @@ namespace stories::scm
             if (glob)
                 pos = ((ty - (arr ? 0xe6 : global)) << 8) | m_Image.Read<u8>(pc++);
             else
-                pos = ty < timer+2 ? 104 + ty - timer : t.m_nBase + ty - (arr ? timer+98 : timer+2);
+                pos = ty < timer + 2 ? 104 + ty - timer : t.m_nBase + ty - (arr ? timer + 98 : timer + 2);
             if (arr)
             {
                 int which = m_Image.Read<u8>(pc++), count = m_Image.Read<u8>(pc++);
@@ -175,13 +173,18 @@ namespace stories::scm
             n = 1 + d.in + d.out;
         }
         Require(n <= 106, "excessive arguments");
-        if (spec.form == eOperandForm::Name8)
+        if (spec.form == eOperandForm::Name8 || spec.form == eOperandForm::IndexName8)
         {
+            if (spec.form == eOperandForm::IndexName8)
+                d.args.push_back(ReadParameter(t, p));
             auto bytes = m_Image.Read<std::array<char, 8>>(p);
             auto& name = d.args.emplace_back();
             name.type = 10;
             name.val.str.assign(bytes.begin(), std::find(bytes.begin(), bytes.end(), '\0'));
             p += bytes.size();
+            Require(n >= int(d.args.size()), "Invalid named command arity");
+            while (d.args.size() < size_t(n))
+                d.args.push_back(ReadParameter(t, p));
         }
         else if (n == -1)
         {
@@ -196,7 +199,11 @@ namespace stories::scm
         else
             for (int i = 0; i < n; ++i)
                 d.args.push_back(ReadParameter(t, p));
-        if (d.operation == eOperation::Assign)
+        if (d.operation == eOperation::Assign || d.operation == eOperation::AddInteger ||
+            d.operation == eOperation::SubtractInteger || d.operation == eOperation::MultiplyInteger ||
+            d.operation == eOperation::DivideInteger || d.operation == eOperation::AddFloat ||
+            d.operation == eOperation::SubtractFloat || d.operation == eOperation::MultiplyFloat ||
+            d.operation == eOperation::DivideFloat)
             Require(d.args.at(0).ptr && d.args[0].ptr != &m_Invalid, "invalid assignment target");
         if (d.operation == eOperation::GetTime)
         {
@@ -248,14 +255,12 @@ namespace stories::scm
     CScriptVM::Run CScriptVM::ProcessOneCommand(CRunningScript& t, const tScriptCommand& d)
     {
         const bool vcsSource = m_Image.Profile().story == eStory::VCS;
-        if (!vcsSource)
-            Require(d.operation != eOperation::Unknown && d.operation != eOperation::VcsOnly &&
-                        d.operation == m_Image.Lookup(d.op).operation, "invalid LCS operation");
+        Require(d.operation != eOperation::Unknown && d.operation == m_Image.Lookup(d.op).operation,
+                "invalid SCM operation");
         if (m_Before)
             m_Before(t, d);
         ++m_nSteps;
         const auto& a = d.args;
-        const u32 op = d.op;
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };
         t.m_nCurrentIP = d.next;
         auto jump = [&]() { t.m_nCurrentIP = GetBranchTarget(t, a.at(0).AsInt()); };
@@ -269,28 +274,127 @@ namespace stories::scm
         case eOperation::Assign:
             a[0].Set(a[1].val);
             return Continue;
+        case eOperation::AddInteger:
+            a[0].Set(std::bit_cast<i32>(a[0].val.bits + a[1].val.bits));
+            return Continue;
+        case eOperation::SubtractInteger:
+            a[0].Set(std::bit_cast<i32>(a[0].val.bits - a[1].val.bits));
+            return Continue;
+        case eOperation::DivideInteger:
+            Require(a[1].AsInt() != 0, "divide by zero");
+            a[0].Set(i32(int64_t(a[0].AsInt()) / a[1].AsInt()));
+            return Continue;
+        case eOperation::MultiplyInteger:
+            a[0].Set(std::bit_cast<i32>(a[0].val.bits * a[1].val.bits));
+            return Continue;
+        case eOperation::AddFloat:
+            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() + a[1].AsFloat()));
+            return Continue;
+        case eOperation::SubtractFloat:
+            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() - a[1].AsFloat()));
+            return Continue;
+        case eOperation::MultiplyFloat:
+            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() * a[1].AsFloat()));
+            return Continue;
+        case eOperation::DivideFloat:
+            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() / a[1].AsFloat()));
+            return Continue;
+        case eOperation::Sine:
+        case eOperation::Cosine:
+        {
+            Require(a.at(1).ptr && a[1].ptr != &m_Invalid, "Invalid trig output");
+            const float radians = a[0].AsFloat() * (3.14159265358979323846f / 180.f);
+            a[1].Set(
+                SCRIPT_VAR::FromFloat(d.operation == eOperation::Sine ? std::sin(radians) : std::cos(radians)));
+            return Continue;
+        }
+        case eOperation::GreaterFloat:
+            test(a[0].AsFloat() > a[1].AsFloat());
+            return Continue;
+        case eOperation::GreaterEqualFloat:
+            test(a[0].AsFloat() >= a[1].AsFloat());
+            return Continue;
+        case eOperation::Logic:
+            t.m_nLogic = a[0].AsInt();
+            Require((t.m_nLogic >= 0 && t.m_nLogic <= 8) || (t.m_nLogic >= 21 && t.m_nLogic <= 28),
+                    "invalid logical group");
+            t.m_bCondition = vcsSource ? t.m_nLogic < 20 : t.m_nLogic > 0 && t.m_nLogic <= 8;
+            return Continue;
+        case eOperation::Terminate:
+            t.m_bFinished = true;
+            return Done;
+        case eOperation::StartScript:
+        case eOperation::StartMissionThread:
+        {
+            auto& child = StartNewScript(GetBranchTarget(t, a.at(0).AsInt()));
+            if (vcsSource)
+            {
+                child.m_Name = "thread";
+                child.m_bResidentWorker = !t.m_bMissionScoped && t.m_nMissionId < 0;
+                child.m_bRequiredForProgress = t.m_bResidentWorker && t.m_bRequiredForProgress;
+            }
+            child.m_bMissionScoped = d.operation == eOperation::StartMissionThread || t.m_bMissionScoped;
+            if (t.m_bMissionScoped)
+                child.m_nOwnerId = t.m_nOwnerId;
+            for (size_t i = 1; i < a.size(); ++i)
+                GetLocal(child, int(i - 1)) = a[i].val;
+            return Continue;
+        }
+        case eOperation::Call:
+        case eOperation::CallNot:
+        {
+            Require(t.m_Stack.size() < 16 && (vcsSource || t.m_nBase + d.advance + d.in + d.out <= 104),
+                    "invalid SCM call frame");
+            tScriptFrame frame{
+                d.next, t.m_nBase, {}, d.in, (vcsSource && d.neg) != (d.operation == eOperation::CallNot), true};
+            for (int i = 0; i < d.out; ++i)
+            {
+                auto ptr = a.at(1 + d.in + i).ptr;
+                Require(ptr && ptr != &m_Invalid, "invalid SCM call output");
+                frame.outs.push_back(ptr);
+            }
+            t.m_Stack.push_back(std::move(frame));
+            t.m_nBase += d.advance;
+            for (int i = 0; i < d.in; ++i)
+                GetLocal(t, t.m_nBase + i) = a.at(1 + i).val;
+            jump();
+            return Continue;
+        }
         case eOperation::EqualInt:
             test(a[0].AsInt() == a[1].AsInt());
             return Continue;
         case eOperation::GoSub:
             Require(t.m_Stack.size() < 16, "return stack full");
-            t.m_Stack.push_back({d.next, t.m_nBase, {}});
+            t.m_Stack.push_back({d.next, t.m_nBase, {}, 0, vcsSource && d.neg});
             jump();
             return Continue;
+        case eOperation::ReturnTrue:
+        case eOperation::ReturnFalse:
+            if (vcsSource)
+                t.m_bCondition = d.operation == eOperation::ReturnTrue;
+            else
+                test(d.operation == eOperation::ReturnTrue);
+            [[fallthrough]];
         case eOperation::Return:
             ReturnFromCall(t);
             return Continue;
         case eOperation::LaunchMission:
         {
             const auto id = a.at(0).AsInt();
-            Require(id >= 0 && size_t(id)+1 < m_Image.m_Offsets.size(), "invalid LCS mission");
+            Require(id >= 0 && size_t(id) + 1 < m_Image.m_Offsets.size(), "invalid mission");
+            if (vcsSource)
+            {
+                m_Image.LoadMission(id);
+                StartNewScript(m_Image.m_Offsets[id], id).m_Name = "mission" + std::to_string(id);
+                return Yield;
+            }
             const auto table = m_Image.m_nMissionTable;
-            const auto first = 2u + m_Image.Read<uint16_t>(table+8);
-            const auto count = m_Image.Read<uint16_t>(table+10);
-            Require(first+count == m_Image.m_nModelTable/4 && first+count <= m_aScriptSpace.size(),
+            const auto first = 2u + m_Image.Read<uint16_t>(table + 8);
+            const auto count = m_Image.Read<uint16_t>(table + 10);
+            Require(first + count == m_Image.m_nModelTable / 4 && first + count <= m_aScriptSpace.size(),
                     "invalid LCS mission variable range");
             m_Image.LoadMission(id);
-            std::fill_n(m_aScriptSpace.begin()+first, count, SCRIPT_VAR{});
+            std::fill_n(m_aScriptSpace.begin() + first, count, SCRIPT_VAR{});
             StartNewScript(m_Image.m_Offsets[id], id);
             return Yield;
         }
@@ -310,209 +414,53 @@ namespace stories::scm
         case eOperation::ScriptName:
             t.m_Name = a[0].val.str;
             return Continue;
-        default:
-            break;
-        }
-        if (!vcsSource)
-        {
-            if (m_Engine && m_Engine(t, d))
-                return Continue;
-            t.m_nCurrentIP = d.pc;
-            throw std::runtime_error("unsupported LCS command");
-        }
-        switch (op)
-        {
-        case COMMAND_SIN:
-        case COMMAND_COS:
-        {
-            const float radians = a.at(0).AsFloat() * (3.14159265358979323846f / 180.f);
-            a.at(1).Set(SCRIPT_VAR::FromFloat(op == COMMAND_SIN ? std::sin(radians) : std::cos(radians)));
-            break;
-        }
-        case COMMAND_NOP:
-            break;
-        case COMMAND_WAIT:
-            t.m_nWake = m_nClock + std::max(0, a[0].AsInt());
-            return Yield;
-        case COMMAND_GOTO:
-            jump();
-            break;
-        case COMMAND_ASSIGN_02E2:
-        case COMMAND_SET_VAR_INT:
-        case COMMAND_SET_VAR_FLOAT:
-        case COMMAND_SET_VAR_TEXT_LABEL:
-        case COMMAND_ASSIGN_0035:
-        case COMMAND_ASSIGN_0036:
-        case COMMAND_ASSIGN_0037:
-            a[0].Set(a[1].val);
-            break;
-        case COMMAND_ADD_INT_0007:
-        case COMMAND_ADD_INT_0029:
-            a[0].Set(i32(a[0].val.bits + a[1].val.bits));
-            break;
-        case COMMAND_ADD_FLOAT_0008:
-        case COMMAND_ADD_FLOAT_002A:
-            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() + a[1].AsFloat()));
-            break;
-        case COMMAND_SUBTRACT_INT_0009:
-        case COMMAND_SUBTRACT_INT_002B:
-            a[0].Set(i32(a[0].val.bits - a[1].val.bits));
-            break;
-        case COMMAND_SUBTRACT_FLOAT_000A:
-        case COMMAND_SUBTRACT_FLOAT_002C:
-            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() - a[1].AsFloat()));
-            break;
-        case COMMAND_ADD_TIMED_VAL_TO_FLOAT_VAR:
-        case COMMAND_ADD_TIMED_FLOAT_VAR_TO_FLOAT_VAR:
+        case eOperation::AddTimedValToFloatVar:
+        case eOperation::AddTimedFloatVarToFloatVar:
             a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() + a[1].AsFloat() * m_fTimeStep));
             break;
-        case COMMAND_SUB_TIMED_VAL_FROM_FLOAT_VAR:
-        case COMMAND_SUB_TIMED_FLOAT_VAR_FROM_FLOAT_VAR:
+        case eOperation::SubTimedValFromFloatVar:
+        case eOperation::SubTimedFloatVarFromFloatVar:
             a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() - a[1].AsFloat() * m_fTimeStep));
             break;
-        case COMMAND_MULTIPLY_INT_000B:
-        case COMMAND_MULTIPLY_INT_002D:
-            a[0].Set(i32(a[0].val.bits * a[1].val.bits));
-            break;
-        case COMMAND_MULTIPLY_FLOAT_000C:
-        case COMMAND_MULTIPLY_FLOAT_002E:
-            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() * a[1].AsFloat()));
-            break;
-        case COMMAND_DIVIDE_INT_000D:
-        case COMMAND_DIVIDE_INT_002F:
-            Require(a[1].AsInt() != 0, "divide by zero");
-            a[0].Set(i32(int64_t(a[0].AsInt()) / a[1].AsInt()));
-            break;
-        case COMMAND_DIVIDE_FLOAT_000E:
-        case COMMAND_DIVIDE_FLOAT_0030:
-            a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() / a[1].AsFloat()));
-            break;
-        case COMMAND_IS_GREATER_INT_000F:
-        case COMMAND_IS_GREATER_INT_0010:
-        case COMMAND_IS_GREATER_INT_0011:
-            test(a[0].AsInt() > a[1].AsInt());
-            break;
-        case COMMAND_IS_GREATER_FLOAT_0012:
-        case COMMAND_IS_GREATER_FLOAT_0013:
-        case COMMAND_IS_GREATER_FLOAT_0014:
-            test(a[0].AsFloat() > a[1].AsFloat());
-            break;
-        case COMMAND_IS_GREATER_OR_EQUAL_INT_0015:
-        case COMMAND_IS_GREATER_OR_EQUAL_INT_0016:
-        case COMMAND_IS_GREATER_OR_EQUAL_INT_0017:
-            test(a[0].AsInt() >= a[1].AsInt());
-            break;
-        case COMMAND_IS_GREATER_OR_EQUAL_FLOAT_0018:
-        case COMMAND_IS_GREATER_OR_EQUAL_FLOAT_0019:
-        case COMMAND_IS_GREATER_OR_EQUAL_FLOAT_001A:
-            test(a[0].AsFloat() >= a[1].AsFloat());
-            break;
-        case COMMAND_IS_EQUAL_INT_001B:
-        case COMMAND_IS_EQUAL_INT_02DB:
-        case COMMAND_IS_EQUAL_INT_001C:
-            test(a[0].AsInt() == a[1].AsInt());
-            break;
-        case COMMAND_IS_EQUAL_FLOAT_001D:
-        case COMMAND_IS_EQUAL_FLOAT_001E:
+        case eOperation::IsEqualFloat001d:
+        case eOperation::IsEqualFloat001e:
             test(a[0].AsFloat() == a[1].AsFloat());
             break;
-        case COMMAND_IS_EQUAL_STRING_001F:
-        case COMMAND_IS_EQUAL_STRING_0020:
+        case eOperation::IsEqualString001f:
+        case eOperation::IsEqualString0020:
             test(a[0].val.str == a[1].val.str);
             break;
-        case COMMAND_GOTO_IF_TRUE:
+        case eOperation::GotoIfTrue:
             if (t.m_bCondition)
                 jump();
             break;
-        case COMMAND_GOTO_IF_FALSE:
-            if (!t.m_bCondition)
-                jump();
-            break;
-        case COMMAND_TERMINATE_THIS_SCRIPT:
-            t.m_bFinished = true;
-            return Done;
-        case COMMAND_START_NEW_SCRIPT:
-        case COMMAND_LAUNCH_MISSION:
-        {
-            auto& child = StartNewScript(GetBranchTarget(t, a.at(0).AsInt()));
-            child.m_Name = "thread";
-            child.m_bResidentWorker = !t.m_bMissionScoped && t.m_nMissionId < 0;
-            child.m_bRequiredForProgress = t.m_bResidentWorker && t.m_bRequiredForProgress;
-            if (t.m_bMissionScoped)
-            {
-                child.m_bMissionScoped = true;
-                child.m_nOwnerId = t.m_nOwnerId;
-            }
-            for (size_t i = 1; i < a.size(); i++)
-                GetLocal(child, int(i - 1)) = a[i].val;
-            break;
-        }
-        case COMMAND_GOSUB:
-        case COMMAND_GOSUB_FILE:
-        case COMMAND_ARGS_037A:
-        case COMMAND_ARGS_037B:
-        {
-            Require(t.m_Stack.size() < 16, "return stack full");
-            // SLUS-21590: 003B2578/003B2588 set stack bits 23 and 22.
-            // 002561C8 inverts the returned predicate iff bit 22 is set.
-            tScriptFrame f{t.m_nCurrentIP,
-                           t.m_nBase,
-                           {},
-                           d.in,
-                           d.neg != (d.op == COMMAND_ARGS_037A),
-                           d.op == COMMAND_ARGS_037A || d.op == COMMAND_ARGS_037B};
-            for (int n = 0; n < d.out; n++)
-            {
-                auto ptr = a.at(1 + d.in + n).ptr;
-                Require(ptr, "call result is not a variable");
-                f.outs.push_back(ptr);
-            }
-            t.m_Stack.push_back(f);
-            t.m_nBase += d.advance;
-            for (int n = 0; n < d.in; n++)
-                GetLocal(t, t.m_nBase + n) = a.at(1 + n).val;
-            jump();
-            break;
-        }
-        case COMMAND_RETURN:
-            ReturnFromCall(t);
-            break;
-        case COMMAND_CSET_VAR_INT_TO_VAR_FLOAT:
+        case eOperation::CsetVarIntToVarFloat:
             a[0].Set(i32(a[1].AsFloat()));
             break;
-        case COMMAND_CSET_VAR_FLOAT_TO_VAR_INT:
+        case eOperation::CsetVarFloatToVarInt:
             a[0].Set(SCRIPT_VAR::FromFloat(float(a[1].AsInt())));
             break;
-        case COMMAND_ABS_ANY_INT:
+        case eOperation::AbsAnyInt:
             if (a[0].AsInt() < 0)
                 a[0].Set(i32(0u - a[0].val.bits));
             break;
-        case COMMAND_ABS_ANY_FLOAT:
+        case eOperation::AbsAnyFloat:
             a[0].Set(SCRIPT_VAR::FromFloat(std::fabs(a[0].AsFloat())));
-            break;
-        case COMMAND_RETURN_TRUE:
-        case COMMAND_RETURN_FALSE:
-            t.m_bCondition = (op == COMMAND_RETURN_TRUE);
-            ReturnFromCall(t);
-            break;
-        case COMMAND_IF:
-            t.m_nLogic = a[0].AsInt();
-            t.m_bCondition = t.m_nLogic < 20;
             break;
         // US 1.00 handlers 0x391338 and 0x391730 read the NOT bit at
         // 0x20C and feed !NOT into IF aggregation. The disc does not read
         // SA language or region settings to choose its distance unit.
-        case COMMAND_ARE_MEASUREMENTS_IN_METRES:
-        case COMMAND_UNKNOWN_CHECK_COMMAND_92EA:
+        case eOperation::AreMeasurementsInMetres:
+        case eOperation::UnknownCheckCommand92ea:
             test(true);
             break;
-        case COMMAND_CONVERT_METRES_TO_FEET:
-        case COMMAND_CONVERT_METRES_TO_FEET_INT:
+        case eOperation::ConvertMetresToFeet:
+        case eOperation::ConvertMetresToFeetInt:
         {
             // SLUS-21590 0x100378 and 0x1003F0 both multiply in single
             // precision. The integer variant converts back with CVT.W.S.
             constexpr float scale = std::bit_cast<float>(0x40555555u);
-            const bool integer = d.op == COMMAND_CONVERT_METRES_TO_FEET_INT;
+            const bool integer = d.operation == eOperation::ConvertMetresToFeetInt;
             const float feet = (integer ? float(a.at(0).AsInt()) : a.at(0).AsFloat()) * scale;
             if (integer)
                 a.at(1).Set(i32(std::clamp(double(feet), -2147483648., 2147483647.)));
@@ -520,18 +468,18 @@ namespace stories::scm
                 a.at(1).Set(SCRIPT_VAR::FromFloat(feet));
             break;
         }
-        case COMMAND_BITWISE_OR:
+        case eOperation::BitwiseOr:
             a[2].Set(a[0].AsInt() | a[1].AsInt());
             break;
-        case COMMAND_BITWISE_AND:
+        case eOperation::BitwiseAnd:
             // Despite the Sanny mnemonic, 0x1008D0 complements the
             // mask before AND. The second input may alias the output.
             a[2].Set(~a[0].AsInt() & a[1].AsInt());
             break;
-        case COMMAND_IS_BITWISE_AND_NOT_EQUAL_TO_ZERO:
+        case eOperation::IsBitwiseAndNotEqualToZero:
             test((a[0].AsInt() & a[1].AsInt()) != 0);
             break;
-        case COMMAND_GET_INTEGER_NUMBER_IN_STRING:
+        case eOperation::GetIntegerNumberInString:
         {
             auto value = a.at(0).val;
             const auto number = a.at(1).AsInt(), width = a.at(2).AsInt(), start = a.at(3).AsInt();
@@ -545,36 +493,24 @@ namespace stories::scm
             a[0].Set(value);
             break;
         }
-        case COMMAND_SET_DEATHARREST_STATE:
+        case eOperation::SetDeatharrestState:
             t.m_bDeathArrestEnabled = a.at(0).AsInt() != 0;
             break;
-        case COMMAND_HAS_DEATHARREST_BEEN_EXECUTED:
+        case eOperation::HasDeatharrestBeenExecuted:
             test(t.m_bDeathArrestExecuted);
             break;
-        case COMMAND_LINE:
+        case eOperation::Line:
             // SLUS-21590 0x333CE8 consumes six debug operands without drawing in retail.
             Require(a.size() == 6, "invalid debug line");
             break;
-        case COMMAND_UNKNOWN_COMMAND_6141:
-        case COMMAND_BUILD_WORLD_GEOMETRY:
+        case eOperation::UnknownCommand6141:
+        case eOperation::VcsBuildWorldGeometry:
             // The retail US handlers at 0x3916C0 and 0x21B258 both compare false.
             // The latter consumes one argument and performs no geometry operation.
             test(false);
             break;
-        case COMMAND_SCRIPT_NAME:
-            t.m_Name = a[0].val.str;
-            break;
-        case COMMAND_LOAD_AND_LAUNCH_MISSION_INTERNAL:
-        {
-            auto m = a[0].AsInt();
-            Require(m >= 0 && size_t(m + 1) < m_Image.m_Offsets.size(), "invalid mission");
-            m_Image.LoadMission(m);
-            auto& child = StartNewScript(m_Image.m_Offsets[m], m);
-            child.m_Name = "mission" + std::to_string(m);
-            return Yield;
-        }
-        case COMMAND_RETURN_IF_TRUE:
-        case COMMAND_RETURN_IF_TRUE_AND_SET_CONDITION_TRUE:
+        case eOperation::ReturnIfTrue:
+        case eOperation::ReturnIfTrueAndSetConditionTrue:
             if (t.m_bCondition)
                 ReturnFromCall(t);
             break;
@@ -612,9 +548,10 @@ namespace stories::scm
         : m_VM(im), m_Log(out), m_Mode(mode)
     {
         Require(im.Profile().story == eStory::VCS || mode == eScriptMode::Strict, "LCS requires strict execution");
-        m_Log << (im.m_Segments.empty() ? "scm_sha256=" : "resident_sha256=") << im.m_Checksum
-              << " mode=" << (mode == eScriptMode::Gameplay ? "gameplay" :
-                               mode == eScriptMode::Strict ? "strict" : "exploration only (unbound engine calls)")
+        m_Log << (im.m_Segments.empty() ? "scm_sha256=" : "resident_sha256=") << im.m_Checksum << " mode="
+              << (mode == eScriptMode::Gameplay ? "gameplay"
+                  : mode == eScriptMode::Strict ? "strict"
+                                                : "exploration only (unbound engine calls)")
               << "\n";
         m_VM.StartNewScript(0);
         m_VM.m_Before = [this](CRunningScript& t, const tScriptCommand& d)
@@ -622,12 +559,12 @@ namespace stories::scm
             const bool vcsSource = m_VM.m_Image.Profile().story == eStory::VCS;
             if (vcsSource && t.m_bResidentWorker && CScriptOpcodePolicy::RequiresContinuity(d.op))
                 t.m_bRequiredForProgress = true;
-            if (vcsSource && d.op == COMMAND_CREATE_PLAYER)
+            if (vcsSource && d.operation == eOperation::VcsCreatePlayer)
                 m_nPlayerRequests++;
-            if (vcsSource && d.op == COMMAND_LOAD_AND_LAUNCH_MISSION_INTERNAL)
+            if (vcsSource && d.operation == eOperation::LaunchMission)
                 ++m_MissionRequests[d.args.at(0).AsInt()];
             const bool first = m_Visited.insert(d.pc).second;
-            if (first || m_bFull || (vcsSource && d.op == COMMAND_REGISTER_MISSION_PASSED))
+            if (first || m_bFull || (vcsSource && d.operation == eOperation::RegisterMissionPassed))
             {
                 m_Last = Describe(t, d);
                 m_Log << m_VM.m_nClock << ' ' << m_Last << "\n";
@@ -649,9 +586,10 @@ namespace stories::scm
                 // Record the real missing invocation. No comparison, output,
                 // branch target, stack entry or mission variable is fabricated.
                 if (m_Reported.emplace(d.op, d.pc).second)
-                    m_Log << CScriptOpcodePolicy::Name(m_Severity) << " MISSING " << Describe(t, d)
-                          << " reason=" << (m_RejectReason.empty() ? "unsupported variant or command" : m_RejectReason)
-                          << " action=continue\n" << std::flush;
+                    m_Log << CScriptOpcodePolicy::Name(m_Severity) << " MISSING " << Describe(t, d) << " reason="
+                          << (m_RejectReason.empty() ? "unsupported variant or command" : m_RejectReason)
+                          << " action=continue\n"
+                          << std::flush;
                 return true;
             }
             if (++m_Unsupported[d.op] == 1)
@@ -668,7 +606,8 @@ namespace stories::scm
     void CTheScripts::Trace(const CRunningScript& thread, const tScriptCommand& command)
     {
         m_Recent[m_nTrace++ % m_Recent.size()] = {command.pc, thread.m_nMissionId,
-            uint16_t(command.op | (command.neg ? 0x8000 : 0)), m_Status, m_Severity};
+                                                  uint16_t(command.op | (command.neg ? 0x8000 : 0)), m_Status,
+                                                  m_Severity};
         if (m_Observe)
             m_Observe(thread, command, m_Status);
     }
@@ -772,14 +711,16 @@ namespace stories::scm
                         // Hold only a separately scheduled resident worker. Keep its
                         // locals, stack and IP intact for F10. Faults remain fatal.
                         if (IsGameplay() && m_Severity != eScriptSeverity::Fatal && t.m_bResidentWorker &&
-                            !t.m_bRequiredForProgress && !t.m_bMissionScoped &&
-                            t.m_nMissionId < 0 && (m_Status == eOpcodeStatus::Missing || m_Status == eOpcodeStatus::Unknown) &&
+                            !t.m_bRequiredForProgress && !t.m_bMissionScoped && t.m_nMissionId < 0 &&
+                            (m_Status == eOpcodeStatus::Missing || m_Status == eOpcodeStatus::Unknown) &&
                             m_CanSuspendWorker && m_CanSuspendWorker())
                         {
                             t.m_bSuspended = true;
                             m_Severity = eScriptSeverity::Error;
                             Trace(t, d);
-                            m_Log << "SUSPENDED " << Describe(t, d) << " severity=ERROR reason=" << e.what() << "\n" << std::flush;
+                            m_Log << "SUSPENDED " << Describe(t, d) << " severity=ERROR reason=" << e.what()
+                                  << "\n"
+                                  << std::flush;
                             break;
                         }
                         m_Failure = Describe(t, d);
@@ -787,8 +728,8 @@ namespace stories::scm
                         Trace(t, d);
                         m_Log << (m_Status == eOpcodeStatus::Unknown ? "UNKNOWN " : "FAILED ") << Describe(t, d)
                               << "\n";
-                        m_Log << "BLOCKED " << t.m_Name << " ip=" << std::hex << t.m_nCurrentIP << std::dec << " severity=FATAL " << e.what()
-                              << " after " << m_Last << "\n"
+                        m_Log << "BLOCKED " << t.m_Name << " ip=" << std::hex << t.m_nCurrentIP << std::dec
+                              << " severity=FATAL " << e.what() << " after " << m_Last << "\n"
                               << std::flush;
                         throw;
                     }

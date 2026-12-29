@@ -18,14 +18,13 @@ namespace stories::install
         unsigned bank = 0;
     };
     inline constexpr tFrontendSample frontendSamples[] = {
-        {"highlight", 3, false, 3},
-        {"gateopen", 163, false}, {"gatestop", 164, false},
-        {"pager", 230, false}, {"partmission", 222, true}, {"go", 173, true},
-        {"armbomb", 6, false}, {"beep", 12, false}, {"weapon", 289, true}, {"weaponlow", 289, true},
+        {"highlight", 3, false, 3}, {"gateopen", 163, false}, {"gatestop", 164, false}, {"pager", 230, false},
+        {"partmission", 222, true}, {"go", 173, true},        {"armbomb", 6, false},    {"beep", 12, false},
+        {"weapon", 289, true},      {"weaponlow", 289, true},
     };
     std::map<std::string, Bytes> FrontendSounds(CISOReader& disc);
-    Bytes CutDialogue(CISOReader& disc, const tSceneStream& stream,
-                      const std::function<void()>& poll);
+    std::vector<short> DecodeStereoStream(View data, const std::function<void()>& poll = {});
+    Bytes CutDialogue(CISOReader& disc, const tSceneStream& stream, const std::function<void()>& poll);
     class CSpeechBank
     {
     public:

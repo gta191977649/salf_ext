@@ -51,15 +51,17 @@ static void CheckImage(eStory story, const fs::path& path)
             "unexpected model table length");
     for (int i = 1; i < int(modelCount); ++i)
         Require(full.GetModelName(-i) == split.GetModelName(-i), "model reference mismatch");
-    Require(story == eStory::LCS ? split.GetModelName(-203) == "CHNABANKDOOR" :
-                                   split.GetModelName(-1) == "PICKUPSAVE", "wrong model name");
+    Require(story == eStory::LCS ? split.GetModelName(-203) == "CHNABANKDOOR"
+                                 : split.GetModelName(-1) == "PICKUPSAVE",
+            "wrong model name");
     for (int invalid : {0, 1, -int(modelCount), std::numeric_limits<int>::min()})
         ExpectError([&] { split.GetModelName(invalid); });
     const auto names = table - 24 * modelCount;
     auto unterminated = raw;
     std::fill_n(unterminated.begin() + 8 + names + 24, 24, 'x');
     ExpectError([&] { ReadLayout(unterminated, profile); });
-    for (u32 at : {8u, 11u, 8 + full.m_nModelTable + 8, 8 + names - 4, 8 + table + 16, 8 + table + 20, 8 + table + 24})
+    for (u32 at :
+         {8u, 11u, 8 + full.m_nModelTable + 8, 8 + names - 4, 8 + table + 16, 8 + table + 20, 8 + table + 24})
     {
         auto invalid = raw;
         std::fill_n(invalid.begin() + at, 4, 0xff);
@@ -99,8 +101,51 @@ static void CheckRouting()
     Require(vm->m_aScriptSpace[0x19a].AsInt() == 58000 && t.m_nCurrentIP == 0x6c5e,
             "wrong global block for LCS assignment");
     const auto& vcsCommands = GetScriptFormat(eStory::VCS).commands;
-    for (u32 id : {0x23, 0x29, 0xbf})
-        Require(vcsCommands[id].operation == eOperation::VcsOnly, "VCS operation collision");
+    Require(vcsCommands[0x23].operation == eOperation::Terminate &&
+                vcsCommands[0x29].operation == eOperation::AddInteger &&
+                vcsCommands[0xbf].operation == eOperation::ChangeBlipScale,
+            "VCS operation collision");
+    Require(vcsCommands[0x34a].operation == GetScriptFormat(eStory::LCS).commands[0x572].operation &&
+                vcsCommands[0x34a].operation == eOperation::DoesCharExist,
+            "shared handle lookup");
+    const auto& liberty = GetScriptFormat(eStory::LCS).commands;
+    Require(vcsCommands[0xa9].operation == eOperation::CreateCarGenerator &&
+                vcsCommands[0xa9].operation == liberty[0x150].operation &&
+                vcsCommands[0xaa].operation == eOperation::SwitchCarGenerator &&
+                vcsCommands[0xaa].operation == liberty[0x151].operation,
+            "shared parked vehicle generator operations");
+    // Decode the original marker pair and its separate, negatable car check.
+    // The SA opcode numbers are unrelated to the LCS stream.
+    t.m_nCurrentIP = 0x4b7cd;
+    const auto sphere = vm->ReadCommand(t);
+    Require(sphere.operation == eOperation::AddSphere && sphere.next == 0x4b7da && sphere.args.size() == 5 &&
+                sphere.args[3].AsFloat() == 5.f && sphere.args[4].ptr,
+            "LCS sphere parameters");
+    t.m_nCurrentIP = sphere.next;
+    const auto blip = vm->ReadCommand(t);
+    Require(blip.operation == eOperation::AddBlipForCoord && blip.next == 0x4b7e4 && blip.args.size() == 4 &&
+                blip.args[3].ptr && blip.args[3].ptr != sphere.args[4].ptr,
+            "LCS blip output aliases sphere");
+    t.m_nCurrentIP = 0x4a49b;
+    const auto locate = vm->ReadCommand(t);
+    Require(locate.operation == eOperation::LocatePlayerInCar3D && locate.args.size() == 8 &&
+                locate.args[7].AsInt() == 0 && locate.neg == bool(image.Read<uint16_t>(0x4a49b) & 0x8000),
+            "LCS car location predicate");
+    t.m_nCurrentIP = 0x319a7;
+    const auto stats = vm->ReadCommand(t);
+    Require(stats.operation == eOperation::GetWheelieStats && stats.next == 0x319b1 && stats.args.size() == 7,
+            "LCS player and wheelie outputs");
+    for (size_t i = 1; i < stats.args.size(); ++i)
+    {
+        Require(stats.args[i].ptr != nullptr, "wheelie output is not writable");
+        for (size_t j = 1; j < i; ++j)
+            Require(stats.args[i].ptr != stats.args[j].ptr, "aliased wheelie outputs");
+    }
+    t.m_nCurrentIP = 0x319f7;
+    const auto message = vm->ReadCommand(t);
+    Require(message.operation == eOperation::PrintWith4Numbers && message.next == 0x31a0a &&
+                message.args.size() == 7 && message.args[0].val.str == "WHEEL01",
+            "LCS formatted stunt message");
     // Synthetic decoder fixtures only. Never alter an original stream or use these for gameplay.
     CScriptImage fixture;
     fixture.Load("build/disc/lcs", false, eStory::LCS);
@@ -116,6 +161,20 @@ static void CheckRouting()
                         worker.m_bCondition == ((id == 0x29) != bool(neg)),
                     "wrong LCS comparison");
         }
+    {
+        CRunningScript arithmetic;
+        // 360 - 270 degrees, followed by the original floating-point trig operations.
+        fixture.m_Bytes = {0x63, 0, 12, 13, 0xfb, 2, 12, 14, 0xfc, 2, 12, 15, 0x23, 0, 2, 16};
+        arithmetic.m_aLocalVars[0] = SCRIPT_VAR::FromFloat(360.f);
+        arithmetic.m_aLocalVars[1] = SCRIPT_VAR::FromFloat(270.f);
+        arithmetic.m_aLocalVars[4] = SCRIPT_VAR::FromFloat(-0.f);
+        for (int i = 0; i < 4; ++i)
+            sandbox->ProcessNextCommand(arithmetic);
+        Require(arithmetic.m_aLocalVars[0].AsFloat() == 90.f &&
+                    std::abs(arithmetic.m_aLocalVars[2].AsFloat() - 1.f) < .00001f &&
+                    std::abs(arithmetic.m_aLocalVars[3].AsFloat()) < .00001f && !arithmetic.m_bCondition,
+                "wrong LCS float arithmetic or signed zero comparison");
+    }
     fixture.m_Bytes = {0xbf, 0, 0xcc, 2, 7, 1};
     sandbox->m_aScriptSpace[2] = 37;
     CRunningScript worker;
@@ -129,6 +188,27 @@ static void CheckRouting()
     Require(sandbox->m_aScriptSpace[10].AsInt() == 33, "wrong LCS array slot");
     Require(sandbox->ProcessNextCommand(worker) == CScriptVM::Yield && worker.m_nWake == 5, "bad LCS wait");
     worker.m_nCurrentIP = 0;
+    fixture.m_Bytes = {0x29, 3, 'T', 'E', 'S', 'T', 0, 0, 0, 0, 7, 1, 7, 3};
+    const auto group = sandbox->ReadCommand(worker);
+    Require(group.operation == eOperation::ZoneGroup && group.next == fixture.m_Bytes.size() &&
+                group.args.size() == 3 && group.args[0].val.str == "TEST" && group.args[1].AsInt() == 1 &&
+                group.args[2].AsInt() == 3,
+            "bad LCS zone parameters");
+    fixture.m_Bytes.pop_back();
+    ExpectError([&] { sandbox->ReadCommand(worker); });
+    for (u8 call : {0xae, 0xaf})
+        for (u8 result : {0xc5, 0xc6})
+        {
+            CRunningScript caller;
+            fixture.m_Bytes = {call, 5, 0, 0, 3, 7, 7, result, 0};
+            sandbox->ProcessNextCommand(caller);
+            Require(caller.m_nCurrentIP == 7 && caller.m_nBase == 3 && caller.m_Stack.size() == 1,
+                    "bad LCS function frame");
+            sandbox->ProcessNextCommand(caller);
+            Require(caller.m_nCurrentIP == 7 && !caller.m_nBase && caller.m_Stack.empty() &&
+                        caller.m_bCondition == ((call == 0xae) == (result == 0xc5)),
+                    "bad LCS predicate return");
+        }
     fixture.m_Bytes = {0xa9, 3, 'A', 0};
     ExpectError([&] { sandbox->ReadCommand(worker); });
     std::ostringstream log;

@@ -1,4 +1,5 @@
 #include <limits>
+#include <numbers>
 #include "Platform/SA/Addresses.h"
 #include "World/World.h"
 #include "Renderer/Coronas.h"
@@ -6,15 +7,112 @@
 namespace stories
 {
     CWorld::CWorld(scm::CTheScripts& owner)
-        : m_Scripts(owner), m_Radar(owner), m_EntryExitMgr(*this), m_CutsceneMgr(*this), m_Radio(owner)
+        : m_Scripts(owner),
+          m_Root(owner.m_VM.m_Image.Profile().story == eStory::LCS ? CFileMgr::LcsGame : CFileMgr::Game),
+          m_Radar(owner), m_EntryExitMgr(*this), m_CutsceneMgr(*this), m_Radio(owner)
     {
+        m_PathFind.Initialise(m_Root, m_Scripts.m_Log);
+        if (!IsVcs())
+        {
+            m_ModelInfo.MountArchive(m_Root);
+            m_Zones.Initialise(m_Root);
+            m_Buildings.BindBuildings(m_Root, m_Scripts.m_Log);
+            LoadMapEntities();
+            return;
+        }
         m_Weather.Initialise(m_Scripts.m_Log);
         LoadWorld();
-        m_PathFind.Initialise(m_Scripts.m_Log);
-        m_Zones.Initialise(m_Scripts.m_Log,m_PathFind.Data());
+        m_Zones.Initialise(m_Scripts.m_Log, m_PathFind.Data());
         m_Buildings.Initialise(m_Scripts.m_Log);
         m_ModelInfo.Initialise(m_Scripts);
         m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_Scripts.m_Log);
+    }
+
+    void CWorld::LoadMapEntities()
+    {
+        const auto& root = m_Root;
+        std::ifstream wardrobe(root / "data/outfits.tsv");
+        std::string outfit;
+        int model;
+        while (wardrobe >> outfit >> model)
+        {
+            for (auto& c : outfit)
+                if (c >= 'a' && c <= 'z')
+                    c -= 'a' - 'A';
+            Require(model > 0 && model < 300 && m_OutfitModels.emplace(outfit, model).second,
+                    "Invalid LCS player slot");
+            m_ModelInfo.m_TwoSidedPeds.insert(model);
+        }
+        Require(wardrobe.eof() && m_OutfitModels.size() == 16, "Incomplete LCS player wardrobe");
+        const int booth = m_ModelInfo.Store().FindModel("phonebooth1");
+        const int crane = m_ModelInfo.Store().FindModel("crusher_crane");
+        std::ifstream entities(root / "data/maps/entities.tsv");
+        std::string line;
+        std::getline(entities, line);
+        while (std::getline(entities, line))
+        {
+            std::istringstream row(line);
+            int pool, entity, slot, level, area;
+            Require(bool(row >> pool >> entity >> slot >> level >> area), "Invalid LCS entity row");
+            if (pool != 0 || (slot != booth && slot != crane))
+                continue;
+            float matrix[16];
+            for (auto& value : matrix)
+                Require(bool(row >> value), "Invalid LCS booth transform");
+            const CVector position{matrix[12], matrix[13], matrix[14]};
+            if (slot == booth)
+                m_Phones.push_back({entity, position});
+            else
+                m_Cranes.push_back({entity, position, {}, {}, {}});
+        }
+        std::ranges::sort(m_Phones, std::greater{}, &tPhone::entity);
+        m_Scripts.m_Log << "PHONES count=" << m_Phones.size() << "\n";
+    }
+
+    int CWorld::GrabPhone(float x, float y)
+    {
+        // CPhoneInfo reserves a prefix of the building pool in allocation order.
+        float best = 100.f;
+        size_t nearest = m_Phones.size();
+        for (size_t i = m_nAllocatedPhones; i < m_Phones.size(); ++i)
+        {
+            const auto& pos = m_Phones[i].position;
+            const float distance = std::hypot(pos.x - x, pos.y - y);
+            if (distance < best)
+            {
+                best = distance;
+                nearest = i;
+            }
+        }
+        Require(nearest < m_Phones.size(), "No unallocated LCS phone in range");
+        std::swap(m_Phones[nearest], m_Phones[m_nAllocatedPhones]);
+        m_Scripts.m_Log << "PHONE entity=" << m_Phones[m_nAllocatedPhones].entity << " distance=" << best << "\n";
+        return int(m_nAllocatedPhones++);
+    }
+
+    void CWorld::ActivateCrusher(const scm::tScriptCommand& command)
+    {
+        auto f = [&](size_t n) { return command.args.at(n).AsFloat(); };
+        const bool fallback = f(0) <= -10000.f || f(1) <= -10000.f;
+        const auto x = fallback ? f(6) : f(0), y = fallback ? f(7) : f(1);
+        tCrusherCrane* target = nullptr;
+        float nearest = 100.f;
+        for (auto& crane : m_Cranes)
+        {
+            const float distance = std::hypot(crane.position.x - x, crane.position.y - y);
+            if (distance < nearest)
+            {
+                target = &crane;
+                nearest = distance;
+            }
+        }
+        Require(target, "No LCS crusher crane in range");
+        target->pickupMin = {std::min(f(2), f(4)), std::min(f(3), f(5)), 0.f};
+        target->pickupMax = {std::max(f(2), f(4)), std::max(f(3), f(5)), 0.f};
+        target->dropoff = {f(6), f(7), f(8)};
+        target->heading = f(9) * std::numbers::pi_v<float> / 180.f;
+        target->active = true;
+        m_Scripts.m_Log << "CRANE activated entity=" << target->entity << " distance=" << nearest << "\n";
     }
 
     CWorld::~CWorld()
@@ -61,7 +159,8 @@ namespace stories
     void CWorld::RestoreSteeringDelay()
     {
         if (m_nPreviousSteeringDelay >= 0)
-            *reinterpret_cast<int*>(sa::addr::PadState + sa::addr::DrunkDrivingBufferUsed) = m_nPreviousSteeringDelay;
+            *reinterpret_cast<int*>(sa::addr::PadState + sa::addr::DrunkDrivingBufferUsed) =
+                m_nPreviousSteeringDelay;
         m_nPreviousSteeringDelay = -1;
         m_nSteeringDelayOwner = 0;
     }
@@ -120,8 +219,7 @@ namespace stories
     void CWorld::CheckDeathArrest()
     {
         auto& vm = m_Scripts.m_VM;
-        if (!m_Player.m_bSpawned || m_nMissionFlag < 0 ||
-            !vm.m_aScriptSpace.at(m_nMissionFlag).AsInt())
+        if (!m_Player.m_bSpawned || m_nMissionFlag < 0 || !vm.m_aScriptSpace.at(m_nMissionFlag).AsInt())
             return;
         auto info = reinterpret_cast<void*>(sa::addr::PlayerPed);
         using Check = bool(__thiscall*)(void*);
@@ -131,8 +229,8 @@ namespace stories
         for (auto& script : vm.m_Active)
         {
             auto& t = *script;
-            if (t.m_nMissionId < 0 || t.m_bFinished || !t.m_bDeathArrestEnabled ||
-                t.m_bDeathArrestExecuted || t.m_Stack.empty())
+            if (t.m_nMissionId < 0 || t.m_bFinished || !t.m_bDeathArrestEnabled || t.m_bDeathArrestExecuted ||
+                t.m_Stack.empty())
                 continue;
             // Unwind to the caller of the outermost mission subroutine. The
             // original HAS_DEATHARREST_BEEN_EXECUTED selects its cleanup path.
@@ -151,6 +249,8 @@ namespace stories
 
     void CWorld::Process(unsigned dt, bool restored)
     {
+        if (m_nFrozenPedZoom >= 0)
+            *reinterpret_cast<int*>(sa::addr::PedZoom) = m_nFrozenPedZoom;
         if (m_nRemoteCar >= 0 && GetRemoteVehicle() != m_nRemoteCar)
             RestoreRemoteDetonation();
         if (m_OnscreenTimer.index >= 0)
@@ -164,6 +264,8 @@ namespace stories
             *reinterpret_cast<u32*>(sa::addr::LastClockTick) =
                 *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds);
         m_Hud.Process(dt, m_bHudHidden || m_CutsceneMgr.m_bPlaying || !m_bHandedOff);
+        m_PathFind.UpdateBridge(dt);
+        m_Ferry.Process(dt);
         m_DollarParticle.Process(dt);
         for (const auto& [id, light] : m_Markers.Coronas())
             CCoronas::RegisterScriptLight(reinterpret_cast<uintptr_t>(&light), light.position, light.size,
@@ -177,10 +279,11 @@ namespace stories
         if (m_Player.m_bSpawned && IsPedValid(m_Player.m_nActor))
         {
             const auto position = GetPosition(m_Player.m_nActor);
-            m_FerrisWheel.Process(*this, position, dt);
+            if (IsVcs())
+                m_FerrisWheel.Process(*this, position, dt);
             m_Zones.Update(*this, position);
             // Scripts can lock the pad and still request traffic in the active exterior.
-            if (restored && m_bControlReady && !m_nArea && !m_CutsceneMgr.m_bPlaying)
+            if (IsVcs() && restored && m_bControlReady && !m_nArea && !m_CutsceneMgr.m_bPlaying)
                 m_Population.Process(*this, position);
             else
                 m_Population.Clear();
@@ -285,8 +388,8 @@ namespace stories
 
     void CWorld::LoadWorld()
     {
-        std::ifstream f(fs::path(rootDir) / "data/maps/rooms.tsv"), e(fs::path(rootDir) / "data/maps/enex.tsv");
-        std::ifstream shellFile(fs::path(rootDir) / "data/maps/shells.tsv");
+        std::ifstream f(m_Root / "data/maps/rooms.tsv"), e(m_Root / "data/maps/enex.tsv");
+        std::ifstream shellFile(m_Root / "data/maps/shells.tsv");
         Shell s;
         while (shellFile >> s.area >> s.slot >> s.position.x >> s.position.y >> s.position.z)
             m_Shells.push_back(s);
@@ -320,12 +423,19 @@ namespace stories
         m_Scripts.m_Log << "\n" << std::flush;
     }
 
-    void CWorld::SelectArea(int id, CVector at)
+    void CWorld::SetVisibleArea(int id)
     {
-        SwapShells(id, at);
         m_nArea = id;
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_AREA_VISIBLE, id);
-        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, m_Player.m_nActor, id);
+        if (m_Player.m_bSpawned)
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, m_Player.m_nActor, id);
+    }
+
+    void CWorld::SelectArea(int id, CVector at)
+    {
+        if (IsVcs())
+            SwapShells(id, at);
+        SetVisibleArea(id);
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_COLLISION, at.x, at.y);
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, at.x, at.y, at.z);
         m_Scripts.m_Log << "AREA " << id << " xyz=" << at.x << "," << at.y << "," << at.z << "\n" << std::flush;
@@ -355,7 +465,8 @@ namespace stories
             if (!id || id == 13)
                 continue;
             const auto matrix = *reinterpret_cast<const u8**>(item + PlaceableMatrix);
-            const auto origin = *reinterpret_cast<const CVector*>(matrix ? matrix + MatrixPosition : item + SimplePosition);
+            const auto origin =
+                *reinterpret_cast<const CVector*>(matrix ? matrix + MatrixPosition : item + SimplePosition);
             if (!CWorld::HasExplicitHeight(origin))
                 continue;
             const auto bounds = reinterpret_cast<const CVector*(__thiscall*)(void*)>(GetEntityColModel)(item);
@@ -393,6 +504,8 @@ namespace stories
 
     int CWorld::GetActiveArea(CVector at) const
     {
+        if (!IsVcs())
+            return m_nArea;
         // A swap may precede a warp from outside the room's bounds. Resolve
         // the destination against active shells, including actors created before the player.
         float nearest = std::numeric_limits<float>::max();
@@ -481,7 +594,29 @@ namespace stories
     {
         // US 0x3D0424 (create car), 0x3D0EE8 (move car), 0x412B54 (move ped), 0x416AD8 (exit car).
         // These commands retain negative interior heights between the sentinels.
-        if (p.z == -100.f || p.z <= -250.f)
+        if (!IsVcs() && p.z <= -100.f)
+        {
+            // The SA 2D query returns 20 even when nothing was hit. A title
+            // transition can leave only interior collision in memory.
+            const CVector at{p.x, p.y, 0.f};
+            auto find = reinterpret_cast<float(__cdecl*)(float, float, float, bool*, void**)>(
+                sa::addr::FindGroundZFor3DCoord);
+            bool hit = false;
+            reinterpret_cast<void(__cdecl*)(const CVector&)>(sa::addr::EnsureCollisionInMemory)(at);
+            p.z = find(p.x, p.y, 1000.f, &hit, nullptr);
+            if (!hit)
+            {
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_COLLISION, p.x, p.y);
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, p.x, p.y, at.z);
+                reinterpret_cast<void(__cdecl*)(const CVector&)>(sa::addr::EnsureCollisionInMemory)(at);
+                p.z = find(p.x, p.y, 1000.f, &hit, nullptr);
+            }
+            m_Scripts.m_Log << "GROUND query " << p.x << "," << p.y << " z=" << p.z << " hit=" << hit
+                            << " area=" << m_nArea
+                            << " host=" << *reinterpret_cast<const int*>(sa::addr::CurrentArea) << std::endl;
+            Require(hit, "Missing ground collision for script placement");
+        }
+        else if (p.z == -100.f || p.z <= -250.f)
             p.z = reinterpret_cast<float(__cdecl*)(float, float)>(sa::addr::FindGroundZForCoord)(p.x, p.y);
         return p;
     }
@@ -513,7 +648,8 @@ namespace stories
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_WARP_CHAR_FROM_CAR_TO_COORD, h, at.x, at.y, at.z);
                 else
                 {
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, h, sa::tScriptOutput{0});
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, h,
+                                                  sa::tScriptOutput{0});
                     PlaceVehicle(m_ScriptEngine.GetResult(), at);
                     return;
                 }
@@ -530,6 +666,10 @@ namespace stories
 
     void CWorld::PlaceVehicle(int h, CVector at, bool useBase)
     {
+        // Both Leeds coordinate commands teleport with a fresh orientation
+        // (SLUS-21590 0x3D0C80 -> 0x1402D8). SA keeps the previous rotation.
+        // Reset it before placement so road rejoining and occupants see the new basis.
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_VEHICLE_QUATERNION, h, 0.f, 0.f, 0.f, 1.f);
         if (HasExplicitHeight(at))
             PlaceDeep(NativeEntity::Vehicle, h, at, useBase);
         else if (!useBase)
@@ -610,8 +750,8 @@ namespace stories
         blast->radius = type == 6 ? 6.0f : type == 7 ? 12.0f : type == 9 ? 7.0f : 8.0f;
         blast->power = type == 6 ? 300.0f : type == 7 ? 500.0f : type == 9 ? 150.0f : 50.0f;
         using Trigger = void(__cdecl*)(const CVector&, float, float, void*, void*, bool, float);
-        reinterpret_cast<Trigger>(sa::addr::TriggerExplosion)(
-            position, blast->radius, blast->power, nullptr, nullptr, type == 9 || type == 11, blast->damage);
+        reinterpret_cast<Trigger>(sa::addr::TriggerExplosion)(position, blast->radius, blast->power, nullptr,
+                                                              nullptr, type == 9 || type == 11, blast->damage);
         return true;
     }
 
@@ -620,7 +760,8 @@ namespace stories
         auto remote = *reinterpret_cast<void**>(sa::addr::RemoteVehicle);
         if (remote)
             for (const auto& [car, owner] : m_Vehicles.m_Cars.Entries())
-                if (reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(car) == remote && IsVehicleValid(car))
+                if (reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(car) == remote &&
+                    IsVehicleValid(car))
                     return car;
         return -1;
     }

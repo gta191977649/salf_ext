@@ -9,11 +9,28 @@ namespace stories
     {
     public:
         void Initialise(std::ostream& log);
+        void BindBuildings(const fs::path& root, std::ostream& log);
+        bool HasPhysicalBuildings() const
+        {
+            return !m_Buildings.empty();
+        }
+        bool ProcessCommand(const scm::tScriptCommand& command, scm::CTheScripts& scripts);
         int SetEmpireModel(CWorld& world, int site, int type, int scale, bool damaged, CVector point, float angle);
         void RemoveEmpireModel(CWorld& world, int site);
         bool ProcessCommand(const scm::tScriptCommand& d, const std::map<u32, int>& states);
 
     private:
+        struct tBuildingVariant
+        {
+            int state;
+            u8* building;
+            u8 flags;
+        };
+        std::map<int, std::vector<tBuildingVariant>> m_Variants;
+        std::map<int, int> m_SwapStates;
+        std::map<u32, int> m_BuildingModels;
+        std::vector<u8*> m_Buildings;
+        void SwapBuildings(int group, int state);
         struct tPlacement
         {
             u32 hash;

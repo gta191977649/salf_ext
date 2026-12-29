@@ -5,6 +5,8 @@
 #include "Animation/AnimMgr.h"
 #include "Cutscenes/CutsceneClock.h"
 #include <chrono>
+#include "Cutscenes/CutsceneData.h"
+#include "Platform/SA/CutsceneObject.h"
 namespace stories
 {
     class CWorld;
@@ -67,6 +69,9 @@ namespace stories
         void LoadMissionText(const std::string& table);
         std::map<std::string, std::string> m_CaptionText;
         std::map<int, CAudioVoice> m_Slots;
+        std::map<std::string, std::pair<fs::path, unsigned>> m_SpeechEntries;
+        void IndexMissionSpeech();
+        void LoadVoice(int slot, const std::string& name);
         std::set<int> m_EndedSlots, m_ReleaseSlots, m_RetainedSlots;
         int m_nAudioMode = 0;
         void SampleAudio();
@@ -76,6 +81,11 @@ namespace stories
         std::string m_DefaultSound;
         std::string ResolveMissionSound(std::string key) const;
         void Print(const std::string& s, unsigned ms, unsigned short flags = 1);
+        void LoadSceneAssets(const std::string& scene);
+        std::unique_ptr<CCutsceneData> m_pCutscene;
+        std::vector<std::unique_ptr<sa::CCutsceneObject>> m_Objects;
+        void BindCamera(const CCutsceneData& movie);
+        void RenderObjects();
         void LoadCutsceneData(const std::string& scene);
         void StartCutscene(unsigned startMs = 0);
         void Synchronise(bool pause);
