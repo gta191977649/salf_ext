@@ -1,5 +1,6 @@
 #include "Entities/Object.h"
-namespace vcs
+#include "Platform/SA/PedRender.h"
+namespace stories
 {
     void CObject::RestoreScenery()
     {
@@ -75,18 +76,20 @@ namespace vcs
         }
     }
 
-    bool CObject::GetAttachmentPoint(int actor, int bone, CVector offset, CVector& result)
+    bool CObject::GetAttachmentPoint(int actor, int bone, CVector offset, CVector& result, bool firstAttachment)
     {
         const auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(actor);
         if (!ped)
             return false;
-        auto clump = *reinterpret_cast<void**>(ped + 0x18);
-        auto matrix = *reinterpret_cast<u8**>(ped + 0x14);
+        auto clump = *reinterpret_cast<void**>(ped + sa::addr::EntityClump);
+        // CPlaceable can still be using its compact transform off screen.
+        auto matrix = reinterpret_cast<u8*(__thiscall*)(void*)>(sa::addr::GetPlaceableMatrix)(ped);
         if (!clump || !matrix)
             return false;
         auto hierarchy = reinterpret_cast<void*(__cdecl*)(void*)>(sa::addr::GetAnimHierarchyFromSkinClump)(clump);
         if (!hierarchy || reinterpret_cast<int(__cdecl*)(void*, int)>(sa::addr::RpHAnimIDGetIndex)(hierarchy, bone) < 0)
             return false;
+        host::ResolvePedPose(ped, clump, firstAttachment);
         reinterpret_cast<void(__thiscall*)(void*, CVector&, int, bool)>(sa::addr::GetTransformedBonePosition)(
             ped, offset, bone, true);
         // SA attaches in ped space. Project the animated point onto the ped axes.
@@ -100,7 +103,7 @@ namespace vcs
         return std::isfinite(result.GetLength());
     }
 
-    void CObject::ProcessForklift(CScriptEngine& engine, u8* car)
+    void CObject::ProcessForklift(sa::CScriptEngine& engine, u8* car)
     {
         // Frozen Leeds props never generate the damage event that SA uses
         // to put loose objects on a rising fork. Test the support surface
@@ -182,8 +185,24 @@ namespace vcs
         }
     }
 
-    bool CObject::IsValid(CScriptEngine& sa, int h) const
+    bool CObject::Exists(sa::CScriptEngine& sa, int h) const
+    {
+        if (!IsValid(sa, h))
+            return false;
+        // SLUS 0x30FBA0 queries the live object pool. SA can retain a broken
+        // mission prop in its pool until DELETE_OBJECT. Keep the native handle
+        // for damage queries and cleanup even after the prop is gone.
+        const auto state = m_State.find(h);
+        if (state == m_State.end())
+            return true;
+        const auto obj = reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h);
+        return obj && !state->second.IsDestroyed(*reinterpret_cast<const float*>(obj + sa::addr::ObjectHealth),
+                                                  *reinterpret_cast<const u32*>(obj + sa::addr::ObjectFlags),
+                                                  obj[sa::addr::EntityFlagsOffset]);
+    }
+
+    bool CObject::IsValid(sa::CScriptEngine& sa, int h) const
     {
         return m_Objects.Contains(h) && sa.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, h);
     }
-} // namespace vcs
+} // namespace stories

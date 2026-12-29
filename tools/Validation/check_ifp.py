@@ -60,7 +60,11 @@ def verify(iso):
         print("VCPOSES matches PS2 conversion:", len(list(roster.anim_records(gestures))))
         scene = sandbox.BUILD / "cinematics/jera1"
         office = sandbox.office_tracks(scene, sandbox.OFFICE_MODELS, work)
-        check(office == stream_ifp(b"vcoffice.ifp"), "office bank differs from converted JERA1")
+        # The disc lists Jerry first. The development reference sorts by slot.
+        installed_office = stream_ifp(b"vcoffice.ifp")
+        check(office[:36] == installed_office[:36] and
+              sorted(roster.anim_records(office)) == sorted(roster.anim_records(installed_office)),
+              "office tracks differ from converted JERA1")
         print("VCOFFICE matches converted JERA1 cache:", len(list(roster.anim_records(office))))
 
 

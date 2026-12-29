@@ -4,9 +4,11 @@
 #include "World/World.h"
 #include "Core/FileMgr.h"
 #include "Installer/Installer.h"
+#include "Installer/SpeechBank.h"
+#include <cctype>
 #include "Cutscenes/CutsceneData.h"
 #include "Cutscenes/CutsceneAssets.h"
-namespace vcs
+namespace stories
 {
     CCutsceneMgr::CCutsceneMgr(CWorld& owner) : m_World(owner)
     {
@@ -17,24 +19,49 @@ namespace vcs
         for (u32 p = 8; p < end; p += 12)
         {
             auto table = install::GxtTable(bytes, install::NameAt(bytes, p, 8));
+            for (auto& [key, text] : table)
+                install::TranslateSubtitle(text);
             m_CaptionText.insert(table.begin(), table.end());
         }
         LoadMissionText("MAIN");
-        std::ifstream speech(base / ".install/speech.txt");
         std::string name;
-        while (speech >> name)
-            m_Lines[name] = m_CaptionText.contains(name) ? m_CaptionText.at(name) : "";
+        for (const auto index : {"speech.txt", "resident-speech.txt"})
+        {
+            std::ifstream speech(base / ".install" / index);
+            while (speech >> name)
+                m_Lines[name] = m_CaptionText.contains(name) ? m_CaptionText.at(name) : "";
+        }
+        const auto lookup = install::SmallFile(base / install::SpeechLookup);
+        Require(lookup.size() > 8 && lookup.size() % 4 == 0, "invalid mission audio directory");
+        m_DefaultSound = install::NameAt(lookup, 0, 8);
+        for (size_t p = 8; p < lookup.size(); p += 4)
+            m_SpeechIds.insert(install::Word(lookup, p));
+        Require(m_Lines.contains(m_DefaultSound) && m_SpeechIds.contains(install::SoundId(m_DefaultSound)),
+                "invalid PS2 mission audio fallback");
         std::ifstream ext(base / "text/lines.tsv");
         while (ext >> name)
         {
             ext.get();
             std::getline(ext, m_Lines[name]);
+            install::TranslateSubtitle(m_Lines[name]);
         }
         std::ifstream motions(fs::path(rootDir) / "data/vcposes.tsv");
-        Motion motion;
-        int id = 0;
-        while (motions >> motion.group >> id >> motion.flags >> motion.name)
-            m_Poses.emplace(id, motion);
+        m_Animations.Load(motions);
+        m_Animations.BindHostStyles();
+        if (const auto jaw = m_Animations.Find(0, 1); jaw && jaw->name == "jaw_test")
+            m_JawClip = jaw->clip;
+    }
+
+    std::string CCutsceneMgr::ResolveMissionSound(std::string key) const
+    {
+        // SLUS 0x1C65F0 uppercases the label before looking up its bank entry.
+        for (char& ch : key)
+            ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        if (!install::SpeechKey(key))
+            return {};
+        if (!m_SpeechIds.contains(install::SoundId(key)))
+            return m_DefaultSound;
+        return m_Lines.contains(key) ? key : std::string{};
     }
 
     void CCutsceneMgr::LoadMissionText(const std::string& table)
@@ -49,6 +76,7 @@ namespace vcs
             std::getline(f, m_Messages[key]);
             if (m_Messages[key].ends_with('\r'))
                 m_Messages[key].pop_back();
+            install::TranslateSubtitle(m_Messages[key]);
             auto& s = m_GameText[key];
             s = m_Messages[key];
             for (size_t i = 0; i + 2 < s.size();)
@@ -61,8 +89,15 @@ namespace vcs
 
     void CCutsceneMgr::SampleAudio()
     {
-        if (m_ScriptTone.Done())
-            m_ScriptTone.Close();
+        if (!m_Sounds.empty() && !m_bPaused && m_World.IsPedValid(m_World.m_Player.m_nActor))
+        {
+            const auto listener = m_World.GetPosition(m_World.m_Player.m_nActor);
+            for (auto& [handle, sound] : m_Sounds)
+                sound.Update(listener);
+        }
+        for (auto& tone : m_aScriptTones)
+            if (tone.Done())
+                tone.Close();
         if (m_PassedTune.Done())
         {
             m_World.m_Scripts.m_Log << "MISSION_TUNE complete MISCOM2\n" << std::flush;
@@ -81,10 +116,10 @@ namespace vcs
             }
     }
 
-    void CCutsceneMgr::Print(const std::string& s, unsigned ms)
+    void CCutsceneMgr::Print(const std::string& s, unsigned ms, unsigned short flags)
     {
         reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(sa::addr::AddMessageJump)(
-            s.c_str(), ms, 1, false);
+            s.c_str(), ms, flags, false);
     }
 
     void CCutsceneMgr::LoadCutsceneData(const std::string& scene)
@@ -175,10 +210,10 @@ namespace vcs
             if (a.IsPed())
             {
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR, 4, a.mid, p.x, p.y, p.z,
-                                                      tScriptOutput{0});
+                                                      sa::tScriptOutput{0});
                 a.handle = m_World.m_ScriptEngine.GetResult();
                 Require(a.handle > 0, "office actor");
-                CDebugLog::Created("Cutscene actor");
+                debug::CDebugLog::Created("Cutscene actor");
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, a.handle, m_nSceneArea);
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_COLLISION, a.handle, 0);
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CHAR_POSITION, a.handle, 1);
@@ -214,10 +249,10 @@ namespace vcs
                 }
                 Require(*reinterpret_cast<uintptr_t*>(info + 0x14) != 0, "missing prop bounds");
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_OBJECT, a.mid, p.x, p.y, p.z,
-                                                      tScriptOutput{0});
+                                                      sa::tScriptOutput{0});
                 a.handle = m_World.m_ScriptEngine.GetResult();
                 Require(a.handle > 0, "office prop");
-                CDebugLog::Created("Cutscene object");
+                debug::CDebugLog::Created("Cutscene object");
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_AREA_VISIBLE, a.handle, m_nSceneArea);
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_COLLISION, a.handle, 0);
             }
@@ -248,7 +283,11 @@ namespace vcs
         };
         apply(m_Voice);
         apply(m_PassedTune);
-        apply(m_ScriptTone);
+        apply(m_EndGameTune);
+        for (auto& tone : m_aScriptTones)
+            apply(tone);
+        for (auto& [handle, sound] : m_Sounds)
+            sound.Pause(pause);
         for (auto& [n, v] : m_Slots)
             apply(v);
     }
@@ -408,4 +447,4 @@ namespace vcs
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CAMERA_SET_LERP_FOV, 70.f, 70.f, 1, 0);
         m_World.m_Scripts.m_Log << "OFFICE cleared\n" << std::flush;
     }
-} // namespace vcs
+} // namespace stories

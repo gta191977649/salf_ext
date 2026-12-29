@@ -19,28 +19,25 @@ def install_display_setting(path):
     if path.resolve() != path or path.stat().st_nlink != 1:
         raise ValueError(f"Expected a private sandbox config at {path}")
     data = path.read_bytes()
-    if re.search(rb"(?im)^[ \t]*VCS\.YPbPr[ \t]*=", data):
+    if re.search(rb"(?im)^[ \t]*VCS\.YCbCrCorrection[ \t]*=", data):
         return
     newline = b"\r\n" if b"\r\n" in data else b"\n"
     with path.open("ab") as output:
         output.write(newline.join([b"", b"; Vice City Stories",
-                                   b"; PS2 component colour filter. Set to 0 to disable.",
-                                   b"VCS.YPbPr                          = 1", b""]))
+                                   b"; PS2 Color Correction (0 = off, 1 = on).",
+                                   b"VCS.YCbCrCorrection                = 0", b""]))
 
 
 def install():
-    run(sys.executable, "-B", "-m", "tools.Build.sandbox", "--check")
+    run(sys.executable, "-B", "-m", "tools.Build.sandbox", "--check-host")
     install_display_setting(GAME / "scripts/SALF.ini")
-    pack = GAME / "update/gtavcs"
-    run(sys.executable, "-B", "-m", "tools.Assets.media", BUILD)
     ui = Path("D:/dev/roadwars_godot/platform/godot/third_party/imgui")
     targets = {
-        BUILD / "opcodes.txt": pack / "data/opcodes.txt",
-        BUILD / "opcode_aliases.txt": pack / "data/opcode_aliases.txt",
         BUILD / "vcs.modloader.dll": GAME / "modloader/.data/plugins/salf/vcs.modloader.dll",
         ROOT / "vendor/imgui-console/LICENSE.txt": GAME / "imgui-console-LICENSE.txt",
         ui / "LICENSE.txt": GAME / "imgui-LICENSE.txt",
-        BUILD / "SALF.VCS.asi": GAME / "scripts/SALF.VCS.asi",
+        BUILD / "StoriesInstaller.exe": GAME / "scripts/StoriesInstaller.exe",
+        BUILD / "SALF.STORIES.asi": GAME / "scripts/SALF.STORIES.asi",
         BUILD / "VCSDisplay.asi": GAME / "VCSDisplay.asi",
     }
     for src, dst in targets.items():
@@ -65,6 +62,7 @@ def test():
     run(BUILD / "console_test.exe")
     run(BUILD / "save_test.exe")
     run(BUILD / "check_assets.exe", "--check")
+    run(sys.executable, "-B", "-m", "tools.Validation.check_traffic")
     run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v")
 
 

@@ -3,7 +3,7 @@
 #include <atomic>
 #include <mutex>
 
-namespace vcs
+namespace stories::debug
 {
     namespace
     {
@@ -152,4 +152,4 @@ namespace vcs
     {
         return m_Sink->pubsync();
     }
-} // namespace vcs
+} // namespace stories::debug

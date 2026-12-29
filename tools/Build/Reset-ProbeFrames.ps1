@@ -12,8 +12,8 @@ foreach ($name in 'build','sandbox','probe') {
         throw "Unexpected probe directory: $path"
     }
 }
-$exe = Join-Path $root 'build\sandbox\SALF-VCS.exe'
-if (Get-Process -Name SALF-VCS -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
+$exe = Join-Path $root 'build\sandbox\SALF-STORIES.exe'
+if (Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
     throw 'Cannot replace snapshots from a running sandbox.'
 }
 foreach ($file in Get-ChildItem -LiteralPath $path -File -Filter '*.bmp') {

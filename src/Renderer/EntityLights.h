@@ -1,7 +1,7 @@
 #pragma once
 #include "Core/General.h"
 
-namespace vcs
+namespace stories
 {
     class CEntityLights
     {
@@ -10,4 +10,4 @@ namespace vcs
         static float PointChannel(float channel, float spriteBrightness);
         static u8 ShadowChannel(u8 channel, u8 strength);
     };
-} // namespace vcs
+} // namespace stories

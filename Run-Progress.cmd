@@ -5,7 +5,7 @@ pushd "%~dp0" || (
     pause
     exit /b 1
 )
-set "report=%CD%\build\progress\SALF-VCS-Progress.xlsx"
+set "report=%CD%\build\progress\SALF-STORIES-Progress.xlsx"
 echo Refreshing SALF VCS progress...
 ninja progress
 if errorlevel 1 goto failed

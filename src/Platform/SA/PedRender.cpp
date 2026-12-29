@@ -4,7 +4,7 @@
 #include "Core/Game.h"
 #include "Renderer/PedLighting.h"
 
-namespace vcs::host
+namespace stories::host
 {
     namespace
     {
@@ -90,6 +90,26 @@ namespace vcs::host
         using RenderFn = void(__thiscall*)(void*);
         using SetColourFn = void*(__cdecl*)(void*, const float*);
         RenderFn renderBody;
+        constexpr uintptr_t OccupantRangeCall = 0x5E7774, IsPlayer = 0x5DF8F0;
+        using IsPlayerFn = bool(__thiscall*)(void*);
+        IsPlayerFn isPlayer;
+
+        // SLUS 0x41DCE8 toggles bit 14. At 0x2013AC this skips only the
+        // occupant distance test, after the regular visibility checks.
+        bool __fastcall SkipOccupantRange(void* ped)
+        {
+            if (isPlayer(ped))
+                return true;
+            if (!booted || !selected)
+                return false;
+            const auto& game = Current();
+            if (!game || game->m_bStopped || !game->m_pWorld)
+                return false;
+            const auto& states = game->m_pWorld->m_Peds.m_State;
+            const int handle = reinterpret_cast<int(__cdecl*)(void*)>(GetPedRef)(ped);
+            const auto it = states.find(handle);
+            return it != states.end() && (it->second.pedFlags[2] & (1ull << 14));
+        }
 
         // RpLight begins with RwObjectHasFrame and radius. RpLightSetColor
         // also updates RenderWare's monochrome flag, including on restore.
@@ -183,6 +203,46 @@ namespace vcs::host
         }
     } // namespace
 
+    void ResolvePedPose(void* ped, void* clump, bool firstAttachment)
+    {
+        // SA 1.0 US, RpAnimBlendClumpGetData and CAnimBlendClumpData.
+        // An offscreen tick can advance just the root, leaving the other
+        // interpolator slots uninitialised until the first full evaluation.
+        constexpr uintptr_t AnimBlendPluginOffset = 0xB5F878;
+        struct tClumpData
+        {
+            void* first;
+            void* last;
+            int count;
+            float* movement;
+            const u8* root;
+        };
+        static_assert(offsetof(tClumpData, root) == 0x10);
+        const auto offset = *reinterpret_cast<const int*>(AnimBlendPluginOffset);
+        if (offset < 0)
+            return;
+        const auto data = *reinterpret_cast<tClumpData**>(static_cast<u8*>(clump) + offset);
+        constexpr u8 HasZVelocity = 0x10, NeedsKeyFrameUpdate = 0x20;
+        // CREATE_CHAR can be followed by ATTACH_OBJECT_TO_CHAR in the same
+        // tick. Before the first animation update the interpolator still
+        // contains keyframe pointers and the offscreen flag is clear.
+        if (!data || !data->first || !data->root || (!firstAttachment && !(*data->root & NeedsKeyFrameUpdate)))
+            return;
+
+        // Resample the existing clock, preserving the translation already
+        // extracted for this physics tick. Regular peds only store XY.
+        const size_t axes = (*data->root & HasZVelocity) ? 3 : 2;
+        float* shift = data->movement;
+        float saved[3]{};
+        if (shift)
+            std::copy_n(shift, axes, saved);
+        reinterpret_cast<void(__cdecl*)(void*, float, bool)>(sa::addr::RpAnimBlendClumpUpdateAnimations)(
+            clump, 0.f, true);
+        if (shift)
+            std::copy_n(saved, axes, shift);
+        reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::UpdateRpHAnim)(ped);
+    }
+
     bool StartPedFadeIn(int handle)
     {
         // Use SA's population spawn path. Visibility and collision flags are independent.
@@ -198,6 +258,8 @@ namespace vcs::host
     void InstallPedRender()
     {
         renderBody = reinterpret_cast<RenderFn>(OriginalCall(PedBodyCall, EntityRender));
+        isPlayer = reinterpret_cast<IsPlayerFn>(OriginalCall(OccupantRangeCall, IsPlayer));
+        Branch(OccupantRangeCall, uintptr_t(&SkipOccupantRange), 0xE8);
         Branch(PedBodyCall, uintptr_t(&RenderPedBody), 0xE8);
     }
-} // namespace vcs::host
+} // namespace stories::host

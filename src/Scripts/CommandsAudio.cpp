@@ -1,19 +1,145 @@
 #include "Animation/AnimBlendAssociation.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "Platform/SA/Addresses.h"
 #include "Cutscenes/CutsceneManager.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
 #include "Cutscenes/CutsceneData.h"
 #include "Cutscenes/CutsceneAssets.h"
-namespace vcs
+namespace stories
 {
-    bool CCutsceneMgr::ProcessCutsceneCommands(CRunningScript& t, const tScriptCommand& d)
+    using enum stories::vcs::eScriptCommands;
+    static u32 EmpireColour(const scm::tScriptCommand& d)
+    {
+        const auto& a = d.args;
+        return u32(u8(a[1].AsInt())) | u32(u8(a[2].AsInt())) << 8 | u32(u8(a[3].AsInt())) << 16 |
+               u32(u8(a[4].AsInt())) << 24;
+    }
+
+    static void ReserveNextBrief()
+    {
+        // SLUS-21590 0x3B0450 keeps the current caption, moves slots 1..6
+        // back one cell and discards the last. The SA queue at 0x69E3D0
+        // scans for the first unused text pointer and timestamps the entry.
+        struct tBrief
+        {
+            const char* text;
+            std::byte fields[0x2c];
+        };
+        static_assert(sizeof(tBrief) == 0x30);
+        auto queue = reinterpret_cast<tBrief*>(sa::addr::BriefMessages);
+        if (!queue[0].text)
+            return;
+        std::copy_backward(queue + 1, queue + 7, queue + 8);
+        queue[1] = {};
+    }
+
+    bool CCutsceneMgr::ProcessCutsceneCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         auto& a = d.args;
         int h = a.empty() ? 0 : a[0].AsInt();
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };
         switch (d.op)
         {
+        case COMMAND_LOAD_EMPIRE_HUD:
+            return m_World.m_Hud.m_Empire.Load(t.m_nOwnerId);
+        case COMMAND_UNKNOWN_DISABLE_EMPIRE_DISPLAY:
+            m_World.m_Hud.m_Empire.Unload();
+            break;
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_8542:
+            m_World.m_Hud.m_Empire.Clear();
+            break;
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7317:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_91E4:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6B43:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_3866:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7217:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6438:
+        {
+            auto panel = m_World.m_Hud.m_Empire.Panel(h, t.m_nOwnerId);
+            if (!panel)
+                return false;
+            if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6438)
+                panel->labels.clear();
+            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7317)
+                panel->visible = a[1].AsInt() != 0;
+            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_91E4)
+            {
+                panel->x = a[1].AsInt();
+                panel->y = a[2].AsInt();
+            }
+            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_6B43)
+            {
+                panel->width = a[1].AsInt();
+                panel->height = a[2].AsInt();
+            }
+            else
+            {
+                auto& colour = d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_3866 ? panel->background : panel->border;
+                colour = EmpireColour(d);
+            }
+            break;
+        }
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_8527:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_0471:
+        case COMMAND_DRAW_EMPIRE_BOX_WITH_TEXT:
+        {
+            // 0x265E24, 0x265F58 and 0x26648C read the text or texture key first.
+            auto& hud = m_World.m_Hud.m_Empire;
+            auto panel = hud.Panel(a[1].AsInt(), t.m_nOwnerId);
+            if (!panel || !a.back().ptr)
+                return false;
+            const auto& key = a[0].val.str;
+            tEmpireLabel label;
+            label.x = a[2].AsInt();
+            label.y = a[3].AsInt();
+            const bool image = d.op == COMMAND_DRAW_EMPIRE_BOX_WITH_TEXT;
+            if (image)
+            {
+                label.width = a[4].AsInt();
+                label.height = a[5].AsInt();
+            }
+            else
+            {
+                const auto& table = m_Messages.contains(key) ? m_Messages : m_CaptionText;
+                auto it = table.find(key);
+                if (it == table.end())
+                    return false;
+                label.text = it->second;
+                if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_0471)
+                {
+                    const int count = a[4].AsInt();
+                    if (count < 0 || count > 6)
+                        return false;
+                    for (int i = 0; i < count; ++i)
+                        if (auto pos = label.text.find("~1~"); pos != std::string::npos)
+                            label.text.replace(pos, 3, std::to_string(a[5 + i].AsInt()));
+                }
+            }
+            int id = hud.Add(*panel, std::move(label), image ? key : "");
+            if (id < 0)
+                return false;
+            a.back().Set(id);
+            break;
+        }
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_5372:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7492:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_9274:
+        case COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_8917:
+        {
+            auto label = m_World.m_Hud.m_Empire.Find(h);
+            if (!label)
+                return false;
+            if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_5372)
+                label->colour = EmpireColour(d);
+            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_7492)
+                label->scale = a[1].AsFloat();
+            else if (d.op == COMMAND_UNKNOWN_EMPIRE_DISPLAY_COMMAND_9274)
+                label->font = a[1].AsInt();
+            else
+                label->alignment = a[1].AsInt();
+            break;
+        }
         case COMMAND_UNKNOWN_AUDIO_COMMAND_4817:
             // 0x1C2030 sets the per-slot bit tested at 0x1C6B78 before
             // automatic release. Explicit release still takes precedence.
@@ -21,16 +147,51 @@ namespace vcs
                 return false;
             m_RetainedSlots.insert(h);
             break;
+        case COMMAND_ADD_CONTINUOUS_SOUND:
+        {
+            if (!a.at(4).ptr)
+                return false;
+            const CVector pos{a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()};
+            if (!std::isfinite(pos.GetLength()))
+                return false;
+            int handle;
+            do
+                handle = int(++m_nNextSound & 0x7fffffff);
+            while (!handle || m_Sounds.contains(handle));
+            if (!m_Sounds[handle].Create(a[3].AsInt(), pos, t.m_nOwnerId))
+            {
+                m_Sounds.erase(handle);
+                return false;
+            }
+            a[4].Set(handle);
+            m_World.m_Scripts.m_Log << "SFX loop id=" << a[3].AsInt() << " ref=" << handle << "\n";
+            break;
+        }
+        case COMMAND_REMOVE_SOUND:
+            m_Sounds.erase(h);
+            break;
         case COMMAND_ADD_ONE_OFF_SOUND:
         {
             const int sound = a.at(3).AsInt();
             float distance = 0.f;
-            if ((sound == 68 || sound == 69) && m_World.m_Player.m_bSpawned)
+            if (m_World.m_Player.m_bSpawned)
             {
                 const CVector source{a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()};
                 distance = (m_World.GetPosition(m_World.m_Player.m_nActor) - source).GetLength();
             }
-            return m_ScriptTone.PlayEffect(sound, distance);
+            // The script can issue several one-shots in one update. Keep
+            // their wave headers stable until the driver returns each one.
+            const unsigned count = std::size(m_aScriptTones);
+            for (unsigned i = 0; i < count; ++i)
+            {
+                auto& tone = m_aScriptTones[m_nNextTone];
+                if (!tone.m_bPlayed || tone.Done())
+                    break;
+                m_nNextTone = (m_nNextTone + 1) % count;
+            }
+            auto& tone = m_aScriptTones[m_nNextTone];
+            m_nNextTone = (m_nNextTone + 1) % count;
+            return tone.PlayEffect(sound, distance);
         }
         case COMMAND_UNKNOWN_AUDIO_COMMAND_7659:
             m_nAudioMode = u8(h);
@@ -61,6 +222,38 @@ namespace vcs
                                     << " priority=" << priority << " queued=" << pager.Count() << "\n" << std::flush;
             break;
         }
+        case COMMAND_UNKNOWN_COMMAND_VCS_02AA:
+            // The entire SLUS handler at 0x366DC8 is jr ra / move v0, zero.
+            return a.empty();
+        case COMMAND_PLAY_END_OF_GAME_TUNE:
+            try
+            {
+                m_EndGameTune.Load(fs::path(rootDir) / "audio/THEME.wav");
+                m_EndGameTune.Play(0, true);
+            }
+            catch (const std::runtime_error& e)
+            {
+                m_EndGameTune.Close();
+                m_World.m_Scripts.m_RejectReason = std::string("THEME.wav ") + e.what();
+                return false;
+            }
+            m_World.m_Scripts.m_Log << "END_TUNE start stream=109 duration=" << m_EndGameTune.GetLength() << "\n";
+            break;
+        case COMMAND_STOP_END_OF_GAME_TUNE:
+            m_EndGameTune.Close();
+            m_EndGameTune.m_Bytes.clear();
+            m_EndGameTune.m_Bytes.shrink_to_fit();
+            m_World.m_Scripts.m_Log << "END_TUNE stop\n";
+            break;
+        case COMMAND_START_CREDITS:
+            if (!m_World.m_Hud.StartCredits(h))
+                return false;
+            m_World.m_Scripts.m_Log << "CREDITS start section=" << h
+                                    << " lines=" << m_World.m_Hud.m_Credits.Lines().size() << "\n" << std::flush;
+            break;
+        case COMMAND_ARE_CREDITS_FINISHED:
+            test(!m_World.m_Hud.m_Credits.IsActive());
+            break;
         case COMMAND_PLAY_MISSION_PASSED_TUNE:
             if (h != 1)
                 return false;
@@ -101,19 +294,37 @@ namespace vcs
             m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << it->second << "\n" << std::flush;
             break;
         }
-        case COMMAND_PRINT_SOON:
         case COMMAND_CLEAR_THIS_PRINT:
+        {
+            // SLUS 0x3DC160 clears by localized text. When neither GXT table
+            // contains the key, 0x3FA310 returns the empty string at 0x4C2D68.
+            if (a.size() != 1 || a[0].val.str.empty())
+                return false;
+            const auto& key = a[0].val.str;
+            const auto it = m_Messages.find(key);
+            const char* text = it == m_Messages.end() ? "" : it->second.c_str();
+            reinterpret_cast<void(__cdecl*)(const char*)>(sa::addr::ClearThisPrint)(text);
+            break;
+        }
+        case COMMAND_PRINT:
+        case COMMAND_PRINT_SOON:
         {
             const auto it = m_Messages.find(a.at(0).val.str);
             if (it == m_Messages.end())
                 return false;
-            if (d.op == COMMAND_CLEAR_THIS_PRINT)
-                reinterpret_cast<void(__cdecl*)(const char*)>(sa::addr::ClearThisPrint)(it->second.c_str());
-            else
-                reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(
-                    sa::addr::AddMessageQueue)(it->second.c_str(), a.at(1).AsInt(), a.at(2).AsInt(), false);
+            if (d.op == COMMAND_PRINT_SOON)
+                ReserveNextBrief();
+            reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(
+                sa::addr::AddMessageQueue)(it->second.c_str(), a.at(1).AsInt(), a.at(2).AsInt(), false);
             break;
         }
+        case COMMAND_PRINT_WITH_4_NUMBERS:
+        case COMMAND_PRINT_WITH_6_NUMBERS:
+        case COMMAND_PRINT_WITH_NUMBER:
+        case COMMAND_PRINT_WITH_NUMBER_NOW:
+        case COMMAND_PRINT_WITH_NUMBER_SOON:
+        case COMMAND_TEXT_2NUMBERS:
+        case COMMAND_TEXT_3NUMBERS_HIGHPRIORITY:
         case COMMAND_PRINT_WITH_2_NUMBERS_NOW:
         case COMMAND_TEXT_2NUMBERS_HIGHPRIORITY:
         {
@@ -123,15 +334,22 @@ namespace vcs
             if (line == table.end())
                 return false;
             using PrintNumbers = void(__cdecl*)(const char*, unsigned, unsigned short, int, int, int, int, int, int, bool);
-            const auto print = reinterpret_cast<PrintNumbers>(d.op == COMMAND_PRINT_WITH_2_NUMBERS_NOW
+            const auto print = reinterpret_cast<PrintNumbers>(d.op == COMMAND_PRINT_WITH_2_NUMBERS_NOW ||
+                                                              d.op == COMMAND_PRINT_WITH_NUMBER_NOW
                                                                   ? sa::addr::AddMessageJumpQWithNumber
                                                                   : sa::addr::AddMessageWithNumberQ);
-            print(line->second.c_str(), a[3].AsInt(), a[4].AsInt(), a[1].AsInt(), a[2].AsInt(), -1, -1, -1, -1, false);
+            if (d.op == COMMAND_PRINT_WITH_NUMBER_SOON)
+                ReserveNextBrief();
+            const size_t count = a.size() - 3;
+            print(line->second.c_str(), a[count + 1].AsInt(), a[count + 2].AsInt(), a[1].AsInt(),
+                  count >= 2 ? a[2].AsInt() : -1, count >= 3 ? a[3].AsInt() : -1, count >= 4 ? a[4].AsInt() : -1,
+                  count >= 5 ? a[5].AsInt() : -1, count >= 6 ? a[6].AsInt() : -1, false);
             m_World.m_Scripts.m_Log << "MESSAGE " << key << " " << line->second << "\n" << std::flush;
             break;
         }
         case COMMAND_PRINT_NOW:
         case COMMAND_PRINT_HELP:
+        case COMMAND_PRINT_HELP_FOREVER_VERSION_C:
         case COMMAND_PRINT_HELP_FOREVER_VERSION_B:
         case COMMAND_PRINT_HELP_FOREVER:
         case COMMAND_PRINT_HELP_PERMANENT_ALWAYS_ALLOW:
@@ -141,6 +359,7 @@ namespace vcs
             if (it == m_Messages.end())
                 return false;
             const bool permanent = d.op == COMMAND_PRINT_HELP_FOREVER || d.op == COMMAND_PRINT_HELP_FOREVER_VERSION_B ||
+                                   d.op == COMMAND_PRINT_HELP_FOREVER_VERSION_C ||
                                    d.op == COMMAND_PRINT_HELP_PERMANENT_ALWAYS_ALLOW;
             if (d.op == COMMAND_PRINT_HELP || d.op == COMMAND_PRINT_HELP_ALWAYS_ALLOW || permanent)
             {
@@ -154,7 +373,7 @@ namespace vcs
                 m_PermanentHelp = permanent ? it->second : "";
             }
             else
-                Print(it->second, a[1].AsInt());
+                Print(it->second, a[1].AsInt(), static_cast<unsigned short>(a[2].AsInt()));
             m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << it->second << "\n" << std::flush;
             break;
         }
@@ -197,47 +416,101 @@ namespace vcs
         case COMMAND_HAVE_ANIMS_LOADED:
             test(m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_ANIMATION_LOADED, "vcposes"));
             break;
+        case COMMAND_UNKNOWN_CHAR_COMMAND_7812:
+        {
+            // SLUS-21590 0x1841D0 fades every association tagged 0x40000 by
+            // 0414 / 04B4. Only those commands blend the converted v<ID> clips.
+            if (!m_World.IsPedValid(h))
+                return false;
+            auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(h);
+            auto clump = ped ? *reinterpret_cast<void**>(ped + 0x18) : nullptr;
+            if (!clump)
+                return false;
+            auto find = reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(sa::addr::GetAssociation);
+            for (const auto& [id, variants] : m_Animations.Associations())
+                for (const auto& [group, pose] : variants)
+                    if (auto assoc = find(clump, pose.clip.c_str()))
+                    {
+                        assoc->delta = a.at(1).AsFloat();
+                        assoc->flags |= CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH;
+                    }
+            break;
+        }
         case COMMAND_UNKNOWN_CHAR_CHECK_COMMAND_5936:
         {
-            int id = a.at(1).AsInt();
-            if (!m_Poses.contains(id))
+            const auto* variants = m_Animations.Variants(a.at(1).AsInt());
+            if (!variants)
                 return false;
-            auto name = "v" + std::to_string(id);
-            test(m_World.IsPedValid(h) &&
-                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, h, name.c_str()));
+            test(m_World.IsPedValid(h) && std::any_of(variants->begin(), variants->end(), [&](const auto& item)
+            {
+                return m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, h,
+                                                            item.second.clip.c_str());
+            }));
             break;
         }
         case COMMAND_UNKNOWN_COMMAND_6825:
+        case COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_5618:
+        case COMMAND_UNKNOWN_CHAR_COMMAND_8377:
+        case COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_7281:
         case COMMAND_UNKNOWN_CHAR_ANIMATION_COMMAND_18F3:
         case COMMAND_UNKNOWN_CHAR_ANIMATION_6727:
         {
             if (!m_World.IsPedValid(h))
                 return false;
-            int id = a[d.op == COMMAND_UNKNOWN_COMMAND_6825 ? 1 : 2].AsInt();
-            if (!m_Poses.contains(id))
+            const bool getTime = d.op == COMMAND_UNKNOWN_CHAR_COMMAND_8377;
+            const bool setTime = d.op == COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_7281;
+            if (a.size() < 3 || (getTime && !a[2].ptr))
                 return false;
-            auto& pose = m_Poses.at(id);
-            auto name = "v" + std::to_string(id);
+            int id = a[d.op == COMMAND_UNKNOWN_COMMAND_6825 || getTime || setTime ? 1 : 2].AsInt();
             auto entity = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(h);
             if (!entity)
                 return false;
             auto clump = *reinterpret_cast<void**>(entity + 0x18);
             if (!clump)
                 return false;
-            if (d.op == COMMAND_UNKNOWN_COMMAND_6825)
+            auto find = reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(sa::addr::GetAssociation);
+            if (getTime || setTime)
             {
-                auto assoc = reinterpret_cast<u8*(__cdecl*)(void*, const char*)>(sa::addr::GetAssociation)(
-                    clump, name.c_str());
-                if (assoc)
+                // 0x1842E8 returns seconds (-1 for an inactive association).
+                // 0x184398 seeks every animated node, preserving the blend.
+                const auto* variants = m_Animations.Variants(id);
+                if (!variants)
+                    return false;
+                tAssociationState* active = nullptr;
+                for (const auto& [group, clip] : *variants)
+                    if ((active = find(clump, clip.clip.c_str())))
+                        break;
+                if (getTime)
+                    a[2].Set(active ? active->time : -1.f);
+                else if (active)
                 {
-                    *reinterpret_cast<float*>(assoc + 0x1c) = a[2].AsFloat();
-                    *reinterpret_cast<uint16_t*>(assoc + 0x2e) |=
-                        CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH;
+                    const float seconds = a[2].AsFloat();
+                    if (!std::isfinite(seconds))
+                        return false;
+                    if (seconds >= 0.f)
+                        reinterpret_cast<void(__thiscall*)(tAssociationState*, float)>(sa::addr::SetAnimationTime)(
+                            active, seconds);
                 }
                 break;
             }
-            if (a[1].AsInt() != pose.group)
+            if (d.op == COMMAND_UNKNOWN_COMMAND_6825)
+            {
+                const auto* variants = m_Animations.Variants(id);
+                if (!variants)
+                    return false;
+                for (const auto& [group, clip] : *variants)
+                    if (auto assoc = find(clump, clip.clip.c_str()))
+                    {
+                        assoc->delta = a[2].AsFloat();
+                        assoc->flags |= CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH;
+                    }
+                break;
+            }
+            const auto* motion = m_Animations.Find(a[1].AsInt(), id);
+            if (!motion)
                 return false;
+            const auto& pose = *motion;
+            const auto& name = pose.clip;
             // Ambient actors can request the same looping pose each tick. Avoid
             // restarting the association or flooding the diagnostics on each frame.
             if (d.op == COMMAND_UNKNOWN_CHAR_ANIMATION_COMMAND_18F3 &&
@@ -260,8 +533,46 @@ namespace vcs
             // operand of 04B4 is a floating blend rate, not a repetition count.
             float rate = d.op == COMMAND_UNKNOWN_CHAR_ANIMATION_6727 ? a[3].AsFloat() : 8.f;
             const int flags = CAnimBlendAssociation::ToScriptFlags(pose.flags);
-            auto assoc = reinterpret_cast<void*(__cdecl*)(void*, void*, int, float)>(sa::addr::BlendAnimation)(
-                clump, clip, flags, std::clamp(rate, .01f, 1000.f));
+            const float blend = std::clamp(rate, .01f, 1000.f);
+            // The hierarchy overload of SA BlendAnimation fades every other
+            // partial association. Speech only drives the jaw and can overlap
+            // a hand gesture. Keep 0528 in charge of the speech fade.
+            auto jaw = m_JawClip.empty() ? nullptr : find(clump, m_JawClip.c_str());
+            tAssociationState* assoc = nullptr;
+            if (d.op == COMMAND_UNKNOWN_CHAR_ANIM_COMMAND_5618)
+            {
+                // 0x215928 adds a layer without fading other partial associations.
+                assoc = reinterpret_cast<tAssociationState*(__cdecl*)(void*, void*, int)>(
+                    sa::addr::AddHierarchyAnimation)(clump, clip, flags);
+            }
+            else if (name == m_JawClip)
+            {
+                assoc = jaw;
+                if (!assoc)
+                {
+                    assoc = reinterpret_cast<tAssociationState*(__cdecl*)(void*, void*, int)>(
+                        sa::addr::AddHierarchyAnimation)(clump, clip, flags);
+                    if (assoc)
+                        assoc->amount = 0.f;
+                }
+                if (assoc)
+                {
+                    assoc->flags &= ~(CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH);
+                    assoc->delta = (1.f - assoc->amount) * blend;
+                }
+            }
+            else
+            {
+                const float delta = jaw ? jaw->delta : 0.f;
+                const auto previous = jaw ? jaw->flags : 0;
+                assoc = reinterpret_cast<tAssociationState*(__cdecl*)(void*, void*, int, float)>(
+                    sa::addr::BlendAnimation)(clump, clip, flags, blend);
+                if (jaw && find(clump, m_JawClip.c_str()) == jaw)
+                {
+                    jaw->delta = delta;
+                    jaw->flags = previous;
+                }
+            }
             if (d.op == COMMAND_UNKNOWN_CHAR_ANIMATION_6727)
                 test(assoc != nullptr);
             m_World.m_Scripts.m_Log << "GESTURE " << h << " " << name << " " << pose.name << " blend=" << rate
@@ -289,8 +600,12 @@ namespace vcs
         {
             int n = d.op == COMMAND_UNKNOWN_AUDIO_COMMAND_6363 ? a[2].AsInt() : h;
             auto& key = a[d.op == COMMAND_UNKNOWN_AUDIO_COMMAND_6363 ? 0 : 1].val.str;
-            if (!m_Lines.contains(key))
+            const auto sound = ResolveMissionSound(key);
+            if (sound.empty())
                 return false;
+            if (sound == m_DefaultSound && key != sound)
+                m_World.m_Scripts.m_Log << "WARNING PS2 mission audio lookup missed " << key
+                                        << ", using disc default " << sound << "\n";
             Require(n >= 0 && n < 5, "bad voice slot");
             m_Names[n] = key;
             if (d.op == COMMAND_UNKNOWN_AUDIO_COMMAND_6363)
@@ -302,7 +617,7 @@ namespace vcs
             m_EndedSlots.erase(n);
             m_ReleaseSlots.erase(n);
             m_RetainedSlots.erase(n);
-            m_Slots[n].Load(fs::path(rootDir) / "audio" / (key + ".wav"));
+            m_Slots[n].Load(fs::path(rootDir) / "audio" / (sound + ".wav"));
             m_World.m_Scripts.m_Log << "AUDIO loaded " << key << " slot=" << n << "\n" << std::flush;
             break;
         }
@@ -315,11 +630,11 @@ namespace vcs
             if (m_RetainedSlots.contains(h) && m_Slots[h].Done())
             {
                 m_Slots[h].Close();
-                m_Slots[h].Load(fs::path(rootDir) / "audio" / (m_Names.at(h) + ".wav"));
+                m_Slots[h].Load(fs::path(rootDir) / "audio" / (ResolveMissionSound(m_Names.at(h)) + ".wav"));
                 m_EndedSlots.erase(h);
             }
             m_Slots[h].Play();
-            if (!m_Lines.at(m_Names[h]).empty())
+            if (m_Lines.contains(m_Names[h]) && !m_Lines.at(m_Names[h]).empty())
                 Print(m_Lines.at(m_Names[h]), m_Slots[h].GetLength());
             m_World.m_Scripts.m_Log << "AUDIO playing " << m_Names[h] << "\n" << std::flush;
             break;
@@ -371,4 +686,4 @@ namespace vcs
         }
         return true;
     }
-} // namespace vcs
+} // namespace stories

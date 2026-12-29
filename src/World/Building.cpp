@@ -1,11 +1,13 @@
 #include "World/Building.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "Debug/DebugLog.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
 #include <cctype>
 
-namespace vcs
+namespace stories
 {
+    using enum stories::vcs::eScriptCommands;
     void CBuilding::Initialise(std::ostream& log)
     {
         std::ifstream models(fs::path(rootDir) / "data/maps/empire.dat");
@@ -83,12 +85,12 @@ namespace vcs
             return -1;
         }
         RemoveEmpireModel(world, site);
-        engine.ExecuteCommand(sa::COMMAND_CREATE_OBJECT_NO_OFFSET, model, point.x, point.y, point.z, tScriptOutput{0});
+        engine.ExecuteCommand(sa::COMMAND_CREATE_OBJECT_NO_OFFSET, model, point.x, point.y, point.z, sa::tScriptOutput{0});
         const int object = engine.GetResult();
         engine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, model);
         if (object < 0 || !engine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, object))
             return -1;
-        CDebugLog::Created("Empire building");
+        debug::CDebugLog::Created("Empire building");
         engine.ExecuteCommand(sa::COMMAND_SET_OBJECT_AREA_VISIBLE, object, 0);
         engine.ExecuteCommand(sa::COMMAND_SET_OBJECT_HEADING, object, angle * 57.2957795f);
         engine.ExecuteCommand(sa::COMMAND_FREEZE_OBJECT_POSITION, object, 1);
@@ -103,7 +105,7 @@ namespace vcs
         return object | buildingTag;
     }
 
-    bool CBuilding::ProcessCommand(const tScriptCommand& d, const std::map<u32, int>& states)
+    bool CBuilding::ProcessCommand(const scm::tScriptCommand& d, const std::map<u32, int>& states)
     {
         const auto& a = d.args;
         const auto key = u32(a.at(0).AsInt());
@@ -152,10 +154,10 @@ namespace vcs
                 const auto& m = active->axis;
                 const auto v = m[3] + m[0] * p.translation.x + m[1] * p.translation.y + m[2] * p.translation.z;
                 const auto start = grouped ? 5 : 3;
-                a[start].Set(SCRIPT_VAR::FromFloat(v.x));
-                a[start + 1].Set(SCRIPT_VAR::FromFloat(v.y));
-                a[start + 2].Set(SCRIPT_VAR::FromFloat(v.z));
-                a[start + 3].Set(SCRIPT_VAR::FromFloat(m[1].Heading() - p.angle * 57.2957795f));
+                a[start].Set(scm::SCRIPT_VAR::FromFloat(v.x));
+                a[start + 1].Set(scm::SCRIPT_VAR::FromFloat(v.y));
+                a[start + 2].Set(scm::SCRIPT_VAR::FromFloat(v.z));
+                a[start + 3].Set(scm::SCRIPT_VAR::FromFloat(m[1].Heading() - p.angle * 57.2957795f));
                 return true;
             }
         if (!query)
@@ -163,4 +165,4 @@ namespace vcs
         a.back().Set(count);
         return true;
     }
-} // namespace vcs
+} // namespace stories

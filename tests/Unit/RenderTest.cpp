@@ -11,7 +11,7 @@ namespace
 {
     void TestWater()
     {
-        using vcs::CWaterLevel;
+        using stories::CWaterLevel;
         // Reproduce SA's camera test across the surface, including both render thresholds.
         for (float eye : {5.3f, 5.92f, 5.99f, 6.f, 6.05f, 6.57f, 6.7f})
         {
@@ -35,7 +35,7 @@ namespace
         assert(CWaterLevel::GetBlendAlpha(227) == 225);
         assert(CWaterLevel::GetBlendAlpha(255) == 253);
 
-        vcs::CTimeCycle::Row row{};
+        stories::CTimeCycle::Row row{};
         row[50] = 43.5f;
         row[51] = 102.f;
         row[52] = 135.f;

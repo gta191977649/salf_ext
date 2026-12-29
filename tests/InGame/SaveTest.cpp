@@ -1,6 +1,6 @@
 #include "Core/Game.h"
 #include "Frontend/Frontend.h"
-namespace vcs
+namespace stories
 {
     void CGame::SaveProbe(unsigned ms)
     {
@@ -24,7 +24,7 @@ namespace vcs
         }
         if (ms - m_nResumedAt >= 4300 && m_Captures.insert(650300).second)
         {
-            if (!CFileMgr::HasArgument(" -vcs-trace-only"))
+            if (!CFileMgr::HasArgument(" -stories-trace-only"))
                 VcsSnapshot(650300);
             b.Ground(b.GetPosition(b.m_Player.m_nActor), "resume");
             auto p = CapturePlayer();
@@ -34,7 +34,7 @@ namespace vcs
                      << " weather=" << p.weather.next << "\n"
                      << std::flush;
         }
-        if (!CGenericGameStorage::Probe(" -vcs-save-resume-"))
+        if (!CGenericGameStorage::Probe(" -stories-save-resume-"))
             return;
         if (ms - m_nResumedAt > 9500 && m_Captures.insert(650303).second)
         {
@@ -56,7 +56,7 @@ namespace vcs
             b.Ground(b.GetPosition(b.m_Player.m_nActor), "after-load-exit");
             VcsSnapshot(650304);
         }
-        if (CGenericGameStorage::Probe(" -vcs-save-resume-cycle") && ms - m_nResumedAt >= 5200 &&
+        if (CGenericGameStorage::Probe(" -stories-save-resume-cycle") && ms - m_nResumedAt >= 5200 &&
             m_Captures.insert(650301).second)
         {
             b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GIVE_WEAPON_TO_CHAR, b.m_Player.m_nActor,
@@ -78,4 +78,4 @@ namespace vcs
                 }
         }
     }
-} // namespace vcs
+} // namespace stories

@@ -1,6 +1,6 @@
 #pragma once
 #include "Core/General.h"
-namespace vcs
+namespace stories
 {
     struct tCutsceneAssets
     {
@@ -10,4 +10,4 @@ namespace vcs
     };
     std::vector<tCutsceneAssets> ReadCutsceneIndex(const fs::path& data);
     tCutsceneAssets GetCutsceneAssets(const std::string& key);
-} // namespace vcs
+} // namespace stories

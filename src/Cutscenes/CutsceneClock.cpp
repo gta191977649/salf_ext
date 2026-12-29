@@ -1,7 +1,7 @@
 #include "Cutscenes/CutsceneClock.h"
 #include <algorithm>
 #include <cmath>
-namespace vcs
+namespace stories
 {
     void CCutsceneClock::Reset(double audioMs)
     {
@@ -30,4 +30,4 @@ namespace vcs
         }
         return m_TimeMs * SamplesPerSecond / 1000.;
     }
-} // namespace vcs
+} // namespace stories

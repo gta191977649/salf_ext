@@ -1,6 +1,6 @@
 # Running the SALF VCS test build
 
-Double-click [Start-VCS.cmd](../Start-VCS.cmd) and choose Vice City Stories in SALF. The launcher starts the standalone sandbox in `build\sandbox`. The installed development copy already contains the converted data.
+Double-click [Start-Stories.cmd](../Start-Stories.cmd) and choose Vice City Stories in SALF. The launcher starts the standalone sandbox in `build\sandbox`. The installed development copy already contains the converted data.
 
 From PowerShell, use the following commands to go directly to VCS.
 
@@ -27,6 +27,10 @@ Both launchers start with F10 closed. The [imgui-console](https://github.com/rmx
 |---|---|
 | `help`, `clear` | List commands or clear output. |
 | `stats`, `threads`, `pos` | Inspect counts, threads, or player position. |
+| `player`, `peds`, `ped 257`, `cars`, `veh 257` | List scripted actors and vehicles or inspect a live pool handle. |
+| `remote`, `hud`, `ground` | Inspect remote vehicle input, script HUD visibility or floor collision. |
+| `global 677`, `local 0` | Read a global or an absolute local slot of the active mission as an integer and float. |
+| `subtitle DIA5C02` | Preview a short GXT line through the native SA message queue for five seconds. This replaces the current subtitle. |
 | `op 028E` | Show the first call, latest address, and hit count. |
 | `handled`, `missing`, `unknown`, `faults` | List handled calls, missing handlers, unknown signatures, or execution faults. |
 | `watch 0377`, `watch MISSING` | Filter the live table by hexadecimal ID or status. |
@@ -105,6 +109,8 @@ ninja -j8 all headers test
 
 The campaign driver selects strict mode and starts a new game. It skips scenes, travels to script markers, enters vehicles, and directs the player's combat tasks using the current inventory. The resident script chooses which contacts become available. The original mission bytecode determines success, rewards, and cleanup.
 
+Campaign combat can include assisted aim, relocation to an open firing position and shots fired through SA's native `CWeapon::Fire` with the player's equipped weapon. The passenger driver only fires an equipped submachine gun. The engine handles magazine state, collisions, damage and death. A strict campaign pass with this assistance verifies script progression. It does not establish unassisted difficulty, manual aiming or controller behavior.
+
 Collecting a save pickup invokes the PS2 save routine. In the campaign lab, the resulting save goes to `build/campaign-lab/GTAVCSsf1.b`. Use `.\run.ps1 -DebugConsole -CampaignResume` to exercise later contacts. A resumed session never qualifies as continuous new-game evidence.
 
 ### Campaign controls
@@ -115,25 +121,46 @@ Write one ASCII command to `build/campaign.in` during a campaign test. Wait for 
 | --- | --- |
 | `status` | Log mission threads, object health, characters, leaders, tasks, seats, vehicle positions, headings and fork travel. |
 | `hold`, `continue` | Pause or resume automatic travel to contacts and friendly characters. Script coordinate markers remain active. |
+| `shots script` | Keep scripted camera cuts and actor tasks running while skipping only motion-captured cutscenes. Sample the same telemetry as `shots on`. |
+| `shots on`, `shots off` | Suspend or resume automatic scene skips during campaign testing. While enabled, log camera and actor positions, gesture weights and playback times, and capture up to 12 delayed frames of scripted shots. |
 | `travel <x> <y> <z>`, `approach <ped>` | Move the player or their vehicle to a point or near a character. |
 | `ground <x> <y> <z>` | Probe loaded collision at a point without moving. |
 | `door`, `pickup` | Approach a nearby open entrance or active save icon in the current area. |
 | `enter <vehicle>`, `leave` | Board an available driver seat or get out. |
 | `jack <vehicle>` | Ask SA to enter using its normal door and occupant tasks. |
-| `tail <vehicle>`, `follow <vehicle>` | Follow at drive-by or longer range. Use `tail -1` to stop following. |
+| `animstyles` | Export the current SA animation style descriptors and move group bindings to `build/animstyles.tsv`. Run `ninja audit-animations` after collecting a fresh snapshot. |
+| `engage PED`, `engage -1` | Prioritize a live opponent or return to blip selection. This also works on a vehicle occupant. The driver uses player movement, ammunition and SA shooting tasks. |
+| `markers on`, `markers off` | Follow or ignore new coordinate blips and race checkpoints. Disable this before boarding when the destination appears alongside the vehicle. With markers off, explicit travel leaves followers to their own tasks and skips automatic escort vehicle selection. |
+| `combat riders` | Include visible character blips on bikes and quads along with on-foot targets. The lab uses the streamed rider pose to choose a firing position. |
+| `god on`, `god off` | Suppress SA damage events for the campaign test player across control changes. The default is off. Vehicles, other actors and scripted health changes remain active. Report runs using this command as assisted. |
+| `combat on`, `combat off` | Enable or suspend automatic player attacks. Turn this off for a vehicle escape so the driver stays behind the wheel. Enemy AI and damage remain active. |
+| `combat all`, `guard <x> <y> <z> <radius>` | Include hidden character target blips in combat assistance. Guard prioritizes opponents nearest the specified point inside the radius. Use `combat on` or `combat off` to clear both options. The player uses inventory weapons, including shotguns and melee weapons. |
+| `hover x y z [m/s]`, `hovercar ref height`, `hoverobject ref height`, `hover off` | Pilot the current helicopter to a world point or above a live entity by adjusting flight velocity. The SA cable solver handles the payload. Use `press 17` to release it with default pad controls. |
+| `airfire on [vehicle]`, `airfire off` | Aim the player's helicopter at an explicit vehicle or the nearest visible enemy character blip. SA fires the aircraft's own guns. Use `combat off` to stay in the pilot seat. |
+| `hose on`, `hose off` | Aim and fire the native water cannon while driving a fire engine near active scripted fires. Steer or travel into range separately. |
+| `tail <vehicle>`, `follow <vehicle> [metres] [height]` | Follow at drive-by range or trail a vehicle by 10 to 100 metres. The default gap is 16 metres. For a helicopter, optionally set a height of up to 100 metres above the other vehicle. Use `tail -1` to stop following. |
 | `block <vehicle>`, `ram <vehicle>` | Pull across a moving vehicle's path or approach it in the player's vehicle. |
 | `heading <degrees>`, `speed <value>` | Set the current vehicle's heading or forward speed. |
 | `fork <axis>` | Hold the right stick vertically. Use -128 to raise, 128 to lower and 0 to release. |
 | `fire <x> <y> <z> [milliseconds]` | Aim and fire using the player's actual ammunition. |
-| `press <button>` | Supply one SA controller sample for buttons 4 through 19, including scripted menus. |
+| `aim <ped>` | Ask SA to aim at a live character for six seconds. Use `press` separately for the recruit action. |
+| `press <button> [ms]` | Hold SA pad button 4 through 19 for 100 ms by default. Use up to 15000 ms or zero to release it. Overlapping holds allow aiming and pressing the shutter. Script menus read the same pad state. |
+| `equip <type>` | Select an SA weapon already in the on-foot player inventory. This does not grant ammunition. |
+| `face <x> <y> <z>` | Turn the on-foot player towards a point and use SA's camera-behind-player command. While looking through a camera, launcher or scope, aim its viewfinder at the supplied point. The shutter and zoom use separate pad inputs. |
 
 For long trips with followers the driver looks for a nearby vehicle with an empty driver seat and enough passenger capacity. It waits for followers to board through their own SA tasks. If a parked vehicle blocks a door, move the player vehicle a short distance and check `aboard` in the next `status` sample. A new travel command replaces the pending destination.
 
 The combat driver checks loaded ground and line of sight before trying another firing position. Its movement, aiming and boarding assists only run in the lab. Check damage, ammunition and target state in `TEST target` records.
 
+Run `python -B -m tools.Validation.check_scripted_shots build/runtime.log` after recording a campaign with `shots script`. The check compares sampled camera positions against the active SCM shot, checks actor positions and animation state, and counts vehicle-follow samples separately after a camera restore. A cut between samples can have zero observations. The counts describe sampled playback only. Verify registration and segment hashes separately with `python -B -m tools.Validation.story build/runtime.log --require-resumed LABEL` for a single mission resumed from a campaign checkpoint. For the vehicle branch of Jerry's last mission also run `python -B -m tools.Validation.check_base_return build/runtime.log`.
+
 For isolated testing, use `preview <segment index>` in the campaign lab while outside and between missions. This starts the original segment directly. The session cannot write a campaign checkpoint and its trace cannot qualify as a story run. No contact unlocks or prerequisite globals are supplied.
 
 For intermediate approach checks, compare the latest `TEST approach mission marker` with the player bounds in the active mission's `0080` trace. If travel to the final marker skipped the entrance, use `travel` with the approach centre and marker height. Use `hold` before the requested last registration to keep the driver from travelling to another contact. In the forklift test, approach with lowered forks, align the vehicle, then raise the blades before approaching the truck. Only the player's vehicle is moved by the test commands. The script checks actual cargo positions and performs loading and cleanup.
+
+For a warehouse regression use `shots script` before driving to the warehouse. Request `status` while driving the forklift with lowered and raised forks. Finish all four deliveries and wait for the completion sound. Run `python -B -m tools.Validation.check_forklift build/runtime.log` before restarting the lab. The check covers the explosion, subsequent camera samples, vehicle health, fork travel, crate objectives and the raw SCM value sent to the HUD. A preview run cannot validate campaign progress.
+
+The PHI_A02 bar measures temperature. The script changes it in response to conditions in the warehouse and may hide it during camera cuts. The US script also raises the lower bound by 0.015 per game tick. `ninja test` runs that section of the original mission in isolation at 30, 60, 90, 120, 144 and 240 render frames per second. With no external heat input the expected lower bound after 30 seconds is 13.5 and the displayed integer is 13. Do not compare two live runs solely by their final percentages if the routes or pickup times differ.
 
 For a checkpoint run, pass its log and the expected registration to the verifier. Use the separate preview option for a direct launch. Both check the script bytes, mission completion call, any payment, registration, progress, cleanup and final cue. Neither counts toward a fresh campaign.
 
@@ -159,16 +186,34 @@ Scripted tests reuse `build/sandbox/probe`. The next test removes only numbered 
 
 The shared startup screen keeps SALF's native artwork even when logo cards are skipped. Selecting VCS starts the installer check, which can show the VCS title from `SPLASH/LOADSC0.XTX`. Once the frontend activates the VCS mission pack, gameplay loading chooses a starting image from `LOADSC1` through `LOADSC11`. The remaining slots follow disc order and wrap around. SA controls the progress bar, draw rectangle, transition alpha and timing. The plugin leaves the SA sprite textures in place and releases the VCS dictionaries after the last draw.
 
-The installer writes one PC dictionary per image in `update/gtavcs/txd/loadscN.txd`. Existing installations without this directory can add the dictionaries by placing the US disc at `update/gtavcs/gtavcs.iso` and selecting VCS once. An existing installation can still launch without the ISO. A missing texture falls back to the SA sprite. The gameplay loading screen also checks the selected VCS Mod Loader overrides.
+The installer writes one PC dictionary per image in `update/gtavcs/txd/loadscN.txd`. Existing installations without this directory can add the dictionaries by placing the US disc at `update/gtavcs/Grand Theft Auto - Vice City Stories (USA).iso` and selecting VCS once. An existing installation can still launch without the ISO. A missing texture falls back to the SA sprite. The gameplay loading screen also checks the selected VCS Mod Loader overrides.
 
 ## In-game command line
 
 Press T during gameplay to open a single-line prompt on the left. Enter executes a command and returns control to the game. Esc discards the line. F10 opens the full console with its own draft. The quick prompt shares the imgui-console command registry and history.
 
+Type a command prefix in either prompt and press Tab. A unique match that takes arguments adds a space.
+If several names match, Tab cycles through them and a small hint shows the next choices. Holding Tab does not repeat.
+For example, type `ca`, press Tab, type `inf`, then press Tab again to complete `car infernus`. Press Enter to run it.
+
+Use `car <name>` outdoors while controlling the player. Vehicle names ignore case, hyphens and underscores.
+Type a fragment such as `car fern` to find Infernus. If no fragment matches, the search accepts letters
+in order (`car infrns`) or one spelling error in a query of at least four characters (`car inferuns`).
+T and F10 preview matches while you type. Press Tab to cycle or Enter to spawn an exact or unique match.
+An ambiguous query such as `car sa` lists choices without spawning a vehicle. Aliases share one result.
+Press Tab after `car ` to browse the installed names. The game checks for a clear
+spot near the player and leaves the vehicle unlocked. Boats need nearby water. The command never puts the
+player in the vehicle or assigns it to a mission. The US roster has 109 mapped vehicles. Some use compatibility
+bodies. The unbound models `airtrain` and `chopper` are excluded.
+
+Use `kill enemy` while controlling the player. Type `ki`, press Tab, then press Tab again to complete the target. The command considers live characters owned by active mission scripts. It targets visible red character blips and unmarked characters explicitly tasked to attack the player on foot or in a drive-by. The player, direct followers, non-red targets and hidden-only markers are excluded. The count reports requests submitted to SA. Later spawns require another invocation. The original script checks deaths and handles mission progress. Objectives requiring a particular weapon, killer or vehicle destruction can remain open. Each request logs `ASSIST kill enemy` and excludes the session from strict mission evidence.
+
 The debug launcher enables the live message feed. The regular launcher keeps automatic messages off until you enter `feed on`. Command responses are available in either mode.
 
 | Command | Effect |
 | --- | --- |
+| `kill enemy` | Request native death tasks for current mission enemies once. Use either F10 or T. |
+| `car infernus` | Spawn the installed VCS Infernus near the player. Use `car sanchez` for a motorcycle. |
 | `op 028E` | Inspect a command by ID. |
 | `watch GET_PAD_STATE` | Count matching live calls by script thread name. Hex IDs work too. |
 | `live` | Stop watching and reset the opcode table filter. |
@@ -183,7 +228,7 @@ does not flood the screen. Commands without a verifiable output handle do not pr
 Each line expires ten seconds after its last update, including a two-second fade. F10 and F8 retain full
 opcode counts independently of the bounded display.
 
-- Press Page Up or Page Down to recall the last 128 messages. Faded history returns over 180 ms. Each page scrolls for 260 ms along a cubic Bézier curve. Changing direction starts at the current position. New messages do not move the page you are reading.
+- Press Page Up or Page Down to recall the last 128 messages. Faded history returns over 180 ms. A full page scrolls over 640 ms along a cubic Bézier curve. Repeated taps extend the animation in proportion to the distance left. Changing direction starts at the current position. New messages do not move the page you are reading.
 - Press End with the input closed, page down past the newest page, or wait ten seconds to return to live messages.
 - In T or F10, each Up or Down press moves one command. Down past the newest command restores the draft.
 - The debug launcher shows a green pixel FPS counter at the upper right. Use `fps off` or `fps on`. The counter samples presented frames every half second.
@@ -211,6 +256,25 @@ The development build reads the Sanny Builder `vcs_ps2` mode and the common defi
 - `watch GET_PAD_STATE` filters the live table. Enter `live` to reset it.
 - `warning ADD_ONE_OFF_SOUND` lists matching warnings.
 - `op 8474` shows the Sanny label and the PS2 runtime alias. See [pager behavior](pager.md).
+
+## Animation association audit
+
+Run `python -B -m tools.Assets.cast --refresh-lab-poses` with the lab closed to refresh the script bank in an existing sandbox. Use a clean roster build for changes to pedestrian models and their IDE file. The converter reads the counts, group ranges, names, action IDs and flags from the US disc's GAME.DTZ. Keep the original disc and MAIN.SCM unchanged.
+
+1. Start the campaign lab with `./run.ps1 -CampaignResume -BackgroundTest -DebugConsole`. Use a prepared lab checkpoint.
+2. Once in VCS, send `'animstyles' | Set-Content build/campaign.in -Encoding ascii` from the project root. Wait for `TEST animation styles=` with `written=1`. Capture again after changing the game executable, animation definitions or SALF plugins.
+3. Run `ninja verify-ifp audit-animations`. The first target rebuilds the converted motions and compares their bytes with the active pack. The second checks the source catalog, installed animation names, PEDS.IDE dependencies and script references against the host snapshot.
+
+The reports in `build/progress` separate conversion from playback.
+
+| File | Contents |
+|---|---|
+| AnimationGroups.csv | Source group and IFP names, native movement binding, residency at capture time and literal play count |
+| AnimationBindings.csv | Every source association, action number, flags, unique converted name and reuse count |
+| AnimationHost.csv | Live SA descriptor slots, including SALF additions |
+| AnimationCalls.csv | Variable animation operands and movement changes that need a runtime check |
+
+VCSPC's `AnimMgr.h` describes the host style layout. Its `AnimationStylesPatching()` extends the built-in definitions for one-handed player movement. The numeric slots depend on the active host. The VCS adapter reads the installed table through SA's group name accessor and matches both style and IFP. A group missing from the native movement table can still supply a script clip through `0414` or `04B4`. It cannot be assigned to a ped by `015F` until a compatible movement group exists. Never substitute an unrelated numeric slot.
 
 ## Gameplay NPC checks
 

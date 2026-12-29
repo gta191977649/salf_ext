@@ -6,7 +6,7 @@ The target expects the prepared lab (`build/disc`, `build/roster`, `build/sandbo
 
 ## Files under build/progress
 
-- `SALF-VCS-Progress.xlsx` contains a dashboard, eight detail sheets and change history. Filters and a frozen header are provided on detail sheets. The workbook is regenerated. Use the separate opcode audit workbook for its existing status and ownership fields.
+- `SALF-STORIES-Progress.xlsx` contains a dashboard, eight detail sheets and change history. Filters and a frozen header are provided on detail sheets. The workbook is regenerated. Use the separate opcode audit workbook for its existing status and ownership fields.
 - `current.json` contains the full inventory, measurements, current version string and retest queue. The dashboard percentage is an evidence score. It does not estimate hours left.
 - `history.jsonl` keeps one compact snapshot per change in measured state, including build transitions and additional passes on the same build. Identical repeats keep the previous timestamp. Each row records module scores, mission stages, all-time best results and current evidence. The first row is the first measurement. Earlier evidence is included without inventing dated snapshots.
 - `runs/*.json` holds compact summaries per tested version. The launcher captures a tagged session before log rotation. Capture errors produce a warning and allow the game to launch. No screenshots or full traces are copied here.
@@ -14,7 +14,7 @@ The target expects the prepared lab (`build/disc`, `build/roster`, `build/sandbo
 
 ## Evidence rules
 
-A version is the lowercase SHA-256 of `build/SALF.VCS.asi`, a colon and the SHA-256 of the complete original MAIN.SCM. The game logs the loaded plugin and script hashes. Both must match for current credit. The display plugin, external settings, mods and individual converted assets are outside this identity. The dashboard measures the linked build even when another build is installed. File checks measure the sandbox as it exists at refresh time.
+A version is the lowercase SHA-256 of `build/SALF.STORIES.asi`, a colon and the SHA-256 of the complete original MAIN.SCM. The game logs the loaded plugin and script hashes. Both must match for current credit. The display plugin, external settings, mods and individual converted assets are outside this identity. The dashboard measures the linked build even when another build is installed. File checks measure the sandbox as it exists at refresh time.
 
 The collector reads runtime.log, previous.log and captured summaries. It rechecks the archived strict route against the original script and the log digests in strict-phil/route-report.json. Legacy sessions and preview reports without build identity contribute only to historical results. The archived runs used assistance including travel, boarding, aiming and cutscene skips. Separate checkpoint sessions contribute unique passes only. Fresh run is the maximum number of verified registrations in a single new-game strict session. The dedicated campaign tests retain their own route and order checks.
 

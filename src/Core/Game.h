@@ -6,16 +6,17 @@
 #include "Renderer/Clouds.h"
 #include "Platform/SA/WaterRender.h"
 #include "SaveGame/GenericGameStorage.h"
+#include <array>
 #include <optional>
-namespace vcs
+namespace stories
 {
     extern bool swimTest;
     extern short testForkAxis;
     class CGame
     {
     public:
-        CScriptImage m_Image;
-        CDebugMenu m_View;
+        scm::CScriptImage m_Image;
+        debug::CDebugMenu m_View;
         CPostEffects m_PostEffects;
         host::CWaterRender m_WaterRender;
         CClouds m_Clouds;
@@ -31,11 +32,19 @@ namespace vcs
         // Never drive foreground focus or global keyboard state.
         bool m_bTestConsole = false, m_bRequestedSkip = false;
         void ConsoleTest();
+        struct tConsolePed
+        {
+            int ped = -1, blip = -1;
+        };
+        std::array<tConsolePed, 4> m_aConsolePeds{};
+        void TestEnemyCommand(unsigned frame);
         bool m_bTestPager = false;
         void PagerTest();
 
         // Runs only inside the isolated MPACK. Drive the actual actor/vehicle and let SCM decide success.
         bool m_bTestMission = false;
+        bool m_bTestGod = false;
+        unsigned m_nTestHitsBlocked = 0;
         int m_nTestHelpState = 0;
         std::optional<CVector> m_Contact;
         std::map<int, CVector> m_TestContacts;
@@ -43,16 +52,43 @@ namespace vcs
         int m_nCutsceneSkips = 0;
         int m_nTestVehicle = -1;
         bool m_bEnterTestVehicle = false;
+        bool m_bTestHose = false, m_bTestAirFire = false;
+        int m_nAirTarget = -1;
+        uint64_t m_nNextAirReport = 0;
+        void TestAircraftGuns(uint64_t now);
+        std::optional<CVector> m_TestHover;
+        float m_fHoverSpeed = 25.f;
+        CVector m_HoverVelocity{};
+        int m_nHoverRef = -1;
+        bool m_bHoverCar = false;
+        void TestHover();
+        bool m_bTestCombat = true, m_bTestHiddenTargets = false, m_bTestRiders = false;
+        std::optional<CVector> m_TestGuard;
+        float m_fTestGuardRange = 0.f;
+        bool m_bTestMarkers = true;
+        int m_nTestOpponent = -1;
+        uint64_t m_nNextHoseReport = 0;
         uint64_t m_nNextTravel = 0;
         std::map<int, int> m_TestTargets;
         std::set<int> m_HiddenTestBlips;
         std::map<int, CVector> m_TestAmmoPickups;
         uint64_t m_nNextAction = 0, m_nNextSkip = 0;
+        uint64_t m_nPassengerShot = 0;
         std::map<int, int> m_TestFriends;
         uint64_t m_nNextProbe = 0;
+        std::array<uint64_t, 20> m_TestButtonsUntil{};
+        void ApplyCampaignPad();
+        bool m_bObserveShots = false, m_bSkipMotionCapture = false;
+        std::optional<CVector> m_TestCheckpoint;
+        uint64_t m_nShotCaptureAt = 0;
+        int m_nShotEntity = -1;
+        bool m_bShotVehicle = false;
+        unsigned m_nShotCaptures = 0;
+        std::map<int, std::string> m_TestGestures;
         int m_nTestPursuit = -1;
         int m_nLastTarget = -1, m_nLastTargetHealth = -1;
         bool m_bFollowBehind = false;
+        float m_fFollowDistance = 16.f, m_fFollowHeight = 0.f;
         void CampaignInput(uint64_t now);
         void CampaignCheckpoint();
         bool m_bHoldContacts = false, m_bPreviewMission = false;
@@ -67,7 +103,7 @@ namespace vcs
         std::set<unsigned> m_Captures;
         std::ofstream m_Missing;
         std::set<u32> m_UnboundSites;
-        void AuditMission(const CRunningScript& t, const tScriptCommand& d, eOpcodeStatus status);
+        void AuditMission(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status);
         void MissionTest();
 
         // Test-only. Keep the VM parked at the first controllable frame during the sweep.
@@ -89,6 +125,8 @@ namespace vcs
         void PedTest(unsigned ms);
         int m_nProbeActor = -1;
         unsigned m_nPedIndex = 0, m_nPedStart = 0, m_nPedSample = 0;
+        std::array<int, 24> m_aCrowdTestPeds{};
+        void TestCrowd(unsigned ms, int model);
 
         // Storage methods, called on the game thread only.
         std::optional<save::CPedSaveStructure> m_Resumed;
@@ -100,11 +138,14 @@ namespace vcs
         void SaveProbe(unsigned ms);
 
         void SmokeTest();
+        bool m_bTrafficTest=false;
+        unsigned m_nTrafficSample=0;
+        void TrafficTest(unsigned ms);
         void Input();
         std::ofstream m_LogFile{fs::path(CFileMgr::Build) / "runtime.log"};
-        CDebugLog::CBuffer m_LogBuffer{m_LogFile.rdbuf()};
+        debug::CDebugLog::CBuffer m_LogBuffer{m_LogFile.rdbuf()};
         std::ostream m_Output{&m_LogBuffer};
-        std::unique_ptr<CTheScripts> m_pScripts;
+        std::unique_ptr<scm::CTheScripts> m_pScripts;
         std::unique_ptr<CWorld> m_pWorld;
         unsigned m_nPrevious = 0, m_nConvoyFrame = 0;
         unsigned m_nClimateStart = 0, m_nClimateStep = 0;
@@ -121,4 +162,4 @@ namespace vcs
     };
 
     std::unique_ptr<CGame>& Current();
-} // namespace vcs
+} // namespace stories

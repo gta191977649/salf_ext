@@ -17,7 +17,7 @@ int main(int argc, char** argv)
     if (source.empty())
         return 1;
     std::ofstream output(argv[2]);
-    output << "#pragma once\n#include <windows.h>\nnamespace vcs::shaders {\n";
+    output << "#pragma once\n#include <windows.h>\nnamespace stories::shaders {\n";
     for (int arg = 3; arg < argc; arg += 2)
     {
         Microsoft::WRL::ComPtr<ID3DBlob> code, errors;

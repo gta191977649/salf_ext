@@ -5,12 +5,14 @@
 #include "Platform/SALF/Settings.h"
 #include "Renderer/Coronas.h"
 #include "Core/Game.h"
-namespace vcs
+namespace stories
 {
     bool swimTest = false;
     short testForkAxis = 0;
     extern "C" void VcsMissionPad()
     {
+        if (const auto& game = Current(); game && game->m_bTestMission)
+            game->ApplyCampaignPad();
         if ((!swimTest && !testForkAxis) || *reinterpret_cast<unsigned short*>(sa::addr::ControlsDisabled) ||
             *reinterpret_cast<bool*>(sa::addr::MenuActive))
             return;
@@ -53,6 +55,20 @@ namespace vcs
             ReleaseRastersFn originalReleaseRasters;
             void(__cdecl* originalRenderClouds)();
             void(__cdecl* originalRenderCoronas)();
+            using BulletSightFn = bool(__cdecl*)(const CVector&, const CVector&, void*, u8**, bool, bool, bool, bool,
+                                                  bool, bool, bool, bool);
+            BulletSightFn originalBulletSight;
+            struct tBulletInfo
+            {
+                int weapon;
+                void* creator;
+                float destroyTime;
+                bool exists;
+                CVector position, velocity;
+                short damage;
+            };
+            static_assert(sizeof(tBulletInfo) == 0x2C && offsetof(tBulletInfo, exists) == 0xC &&
+                          offsetof(tBulletInfo, position) == 0x10);
             void(__cdecl* originalSunAndMoon)();
 
             struct tRegisteredCorona
@@ -117,6 +133,61 @@ namespace vcs
                                         CWeather::HourFraction()));
             }
 
+            bool __cdecl OnBulletSight(const CVector& from, const CVector& to, void* point, u8** entity,
+                                       bool buildings, bool cars, bool peds, bool objects, bool dummies,
+                                       bool seeThrough, bool camera, bool shootThrough)
+            {
+                // Only CBulletInfo::Update's own trace. Preserve the collision
+                // and impact effects, but stop the next physics step on 0544.
+                const bool hit = originalBulletSight(from, to, point, entity, buildings, cars, peds, objects, dummies,
+                                                     seeThrough, camera, shootThrough);
+                const auto& game = Current();
+                if (!hit || !booted || !selected || !game || game->m_bStopped || !game->m_pWorld ||
+                    !game->m_pWorld->m_bStopRifleBulletsAtBuildings || !entity || !*entity ||
+                    ((*entity)[sa::addr::EntityTypeOffset] & 7) != 1)
+                    return hit;
+
+                // SA passes copies on the stack. Match both endpoints so
+                // two shots originating at the same muzzle stay independent.
+                const float dt = .5f * *reinterpret_cast<const float*>(sa::addr::TimeStep);
+                auto& bullets = *reinterpret_cast<tBulletInfo(*)[8]>(sa::addr::BulletInfos);
+                for (auto& bullet : bullets)
+                {
+                    if (!bullet.exists || (bullet.weapon != 34 && bullet.weapon != 33) ||
+                        std::memcmp(&from, &bullet.position, sizeof(CVector)) != 0)
+                        continue;
+                    if ((from + bullet.velocity * dt - to).GetLength() < .001f)
+                    {
+                        bullet.exists = false;
+                        break;
+                    }
+                }
+                return hit;
+            }
+
+            template <CHud::eComponent Slot, typename... Args>
+            struct tHudDraw
+            {
+                using DrawFn = void(__cdecl*)(Args...);
+                static inline DrawFn original;
+                static void __cdecl Draw(Args... args)
+                {
+                    const auto& game = Current();
+                    if (booted && selected && game && !game->m_bStopped && game->m_pWorld)
+                    {
+                        const auto& hidden = game->m_pWorld->m_Hud.m_HiddenBy;
+                        if (hidden[Slot] || (Slot == CHud::Ammo && hidden[CHud::Weapon]))
+                            return;
+                    }
+                    original(args...);
+                }
+                static void Install(uintptr_t site, uintptr_t target)
+                {
+                    original = reinterpret_cast<DrawFn>(OriginalCall(site, target));
+                    Branch(site, uintptr_t(&Draw), 0xe8);
+                }
+            };
+
             void __cdecl OnSunAndMoon()
             {
                 const auto& game = Current();
@@ -163,6 +234,8 @@ namespace vcs
                 // The native entity pass owns each DFF light's size, colour and far clip.
                 originalRenderCoronas();
                 auto& game = Current();
+                if (booted && selected && game && !game->m_bStopped && game->m_pWorld)
+                    game->m_pWorld->m_DollarParticle.Render();
                 if (booted && selected && game && !game->m_bStopped && game->m_pWorld &&
                     game->m_pWorld->m_nArea == 0)
                 {
@@ -206,6 +279,17 @@ namespace vcs
                 if (booted && selected && game)
                 {
                     game->m_bPostEffectsDrawn = RenderPostEffects(*game);
+                    if (game->m_pWorld && game->m_pWorld->m_bSecurityCamera && !game->m_bStopped &&
+                        !*reinterpret_cast<const bool*>(sa::addr::MenuActive))
+                    {
+                        if (!game->m_bPostEffectsDrawn)
+                            originalColourFilter(first, second);
+                        auto* device = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
+                        if (!CPostEffects::DrawSecurityCamera(device,
+                                *reinterpret_cast<const unsigned*>(sa::addr::TimeInMilliseconds)))
+                            LogLine("WARNING VCS security camera rendering failed");
+                        return;
+                    }
                     if (game->m_bPostEffectsDrawn)
                         return;
                 }
@@ -268,6 +352,16 @@ namespace vcs
         void InstallPostEffects()
         {
             using namespace sa::addr;
+            originalBulletSight = reinterpret_cast<BulletSightFn>(OriginalCall(BulletSightCall, ProcessLineOfSight));
+            Branch(BulletSightCall, uintptr_t(&OnBulletSight), 0xE8);
+            tHudDraw<CHud::Weapon, void*, int, int, float>::Install(DrawWeaponCall, DrawWeaponIcon);
+            tHudDraw<CHud::Ammo, void*, int, int, float>::Install(DrawPlayerAmmoCall, DrawAmmo);
+            tHudDraw<CHud::Clock, float, float, const char*>::Install(DrawClockCall, PrintString);
+            tHudDraw<CHud::Money, float, float, const char*>::Install(DrawMoneyCall, PrintString);
+            tHudDraw<CHud::Armour, int, int, int>::Install(DrawArmourCall, RenderArmourBar);
+            tHudDraw<CHud::Health, int, int, int>::Install(DrawHealthCall, RenderHealthBar);
+            tHudDraw<CHud::Wanted>::Install(DrawWantedCall, DrawWanted);
+            tHudDraw<CHud::VehicleName>::Install(DrawVehicleNameCall, DrawVehicleName);
             originalSunAndMoon =
                 reinterpret_cast<decltype(originalSunAndMoon)>(OriginalCall(DoSunAndMoonCall, DoSunAndMoon));
             Branch(DoSunAndMoonCall, uintptr_t(&OnSunAndMoon), 0xE8);
@@ -321,7 +415,7 @@ namespace vcs
     }
     extern "C" void VcsSessionEnd(bool reuseWorld)
     {
-        CDebugLog::Enable(false);
+        debug::CDebugLog::Enable(false);
         host::CloseVehicleRender();
         host::CloseBuildingRender();
         swimTest = false;
@@ -336,6 +430,8 @@ namespace vcs
             {
                 for (int i = 0; i < 30; ++i)
                     b.m_Buildings.RemoveEmpireModel(b, i);
+                b.m_Winch.Clear(b);
+                b.m_FerrisWheel.Remove(b);
                 b.m_Objects.RestoreScenery();
                 b.RestoreShells();
             }
@@ -411,7 +507,23 @@ namespace vcs
                     if (!found)
                         continue;
                 }
-                // Match CTheScripts::DrawScriptSpheres, including native pulse and ground alignment.
+                if (marker.checkpoint)
+                {
+                    const auto& c = marker.colour;
+                    reinterpret_cast<PlaceSet>(sa::addr::PlaceMarkerSet)(marker.id, 2, pos, marker.radius,
+                                                                         c[0], c[1], c[2], 255, 128, 0.f, 1);
+                    if (marker.direction.GetLength() > 0.f)
+                    {
+                        using Arrow = void(__cdecl*)(CVector, float, int, int, int, int, float, float, float);
+                        const auto& rgb = marker.arrowColour;
+                        const auto& dir = marker.direction;
+                        pos.z += marker.arrowHeight;
+                        reinterpret_cast<Arrow>(sa::addr::DirectionArrowSet)(pos, 3.2f, rgb[0], rgb[1], rgb[2], 200,
+                                                                             -dir.x, -dir.y, -dir.z);
+                    }
+                    continue;
+                }
+                // Match scm::CTheScripts::DrawScriptSpheres, including native pulse and ground alignment.
                 reinterpret_cast<PlaceSet>(sa::addr::PlaceMarkerSet)(marker.id, cylinder, pos, marker.radius, 255,
                                                                      0, 0, 228, 2048, .1f, 0);
             }
@@ -475,12 +587,12 @@ namespace vcs
         if (!host::booted || !host::selected || !Current())
             return;
         auto& s = *Current();
-        if (s.m_bPostEffectsDrawn && salf::YPbPrEnabled() &&
+        if (salf::YCbCrCorrectionEnabled() && !s.m_bStopped && s.m_pWorld && s.m_pWorld->m_Weather.m_bUpdated &&
             !*reinterpret_cast<const bool*>(sa::addr::MenuActive))
         {
             const bool graded = s.m_PostEffects.GradeDisplay(d);
             if (s.m_PostEffects.FramesRendered() == 1)
-                host::LogLine("DISPLAY VCS YPbPr applied=%d", graded);
+                host::LogLine("DISPLAY VCS YCbCrCorrection applied=%d", graded);
         }
         s.m_View.Draw(d);
     }
@@ -491,6 +603,12 @@ namespace vcs
         auto& s = GetGame();
         if (!s.m_pWorld || *reinterpret_cast<bool*>(sa::addr::MenuActive))
             return;
+        if (!s.m_bStopped && !s.m_pWorld->m_CutsceneMgr.m_bPlaying)
+        {
+            s.m_pWorld->m_Hud.DrawBinoculars();
+            s.m_pWorld->m_Hud.DrawCredits();
+            s.m_pWorld->m_Hud.m_Empire.Draw(s.m_pWorld->m_bHudHidden, s.m_pWorld->m_CutsceneMgr.m_PermanentHelp);
+        }
         if (!s.m_bStopped && !s.m_pWorld->m_bHudHidden && !s.m_pWorld->m_CutsceneMgr.m_bPlaying)
         {
             s.m_pWorld->m_Hud.DrawPager();
@@ -519,4 +637,4 @@ namespace vcs
         reinterpret_cast<void(__cdecl*)()>(sa::addr::DrawFonts)();
     }
 
-} // namespace vcs
+} // namespace stories

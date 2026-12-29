@@ -1,5 +1,5 @@
 #pragma once
-namespace vcs
+namespace stories
 {
 // Runtime paths intentionally remain confined to the single-player lab.
 #define VCS_LAB_ROOT "D:\\dev\\salf_ext\\build\\sandbox"
@@ -14,4 +14,4 @@ namespace vcs
         static bool HasArgument(const char* flag);
     };
     inline constexpr auto rootDir = CFileMgr::Game;
-} // namespace vcs
+} // namespace stories

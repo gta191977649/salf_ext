@@ -1,6 +1,6 @@
 #include "Renderer/PipelineCommon.h"
 
-namespace vcs
+namespace stories
 {
     namespace
     {
@@ -179,4 +179,4 @@ namespace vcs
         saved.Restore(device, reflection != nullptr, m_nFogEnabled, 13 + count);
         return ok;
     }
-} // namespace vcs
+} // namespace stories

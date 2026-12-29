@@ -1,6 +1,26 @@
 #include "Installer/IsoReader.h"
-namespace vcs::install
+extern "C"
 {
+#include "../../vendor/puff/puff.h"
+}
+namespace stories::install
+{
+    View CISOReader::GameData()
+    {
+        if (!m_GameData.empty())
+            return m_GameData;
+        auto compressed = Read(Find("PS2/GAME.DTZ"));
+        Require(Hash256(compressed) == "570a7504048e8a0187b04b20fec63fc57c404c74b84e7d3ee19df8daab1a365b",
+                "invalid GAME.DTZ");
+        Bytes game(6591952);
+        unsigned long n = game.size(), in = compressed.size() - 6;
+        Require(puff(game.data(), &n, compressed.data() + 2, &in) == 0 && in == compressed.size() - 6 &&
+                    n == game.size() && NameAt(game, 0, 4) == "GATG" && Word(game, 8) == n,
+                "invalid VCS game data");
+        m_GameData = std::move(game);
+        return m_GameData;
+    }
+
     u32 Word(View src, size_t at)
     {
         Require(at <= src.size() && src.size() - at >= 4, "truncated record");
@@ -24,7 +44,7 @@ namespace vcs::install
     CISOReader::CISOReader(const fs::path& path) : m_File(path, std::ios::binary)
     {
         static_assert(sizeof(std::streamoff) >= 8);
-        Require(bool(m_File), "Place the US PS2 disc at update\\gtavcs\\gtavcs.iso");
+        Require(bool(m_File), "Cannot open ISO\n" + path.filename().string());
         m_Length = fs::file_size(path);
         auto header = Read({16 * 2048, 2048});
         Require(NameAt(header, 0, 7) == "\1CD001\1" && header[128] == 0 && header[129] == 8,
@@ -44,6 +64,7 @@ namespace vcs::install
     Bytes CISOReader::Read(tDiscExtent ext)
     {
         Require(ext.size > 0 && ext.size <= 16 * 1024 * 1024, "oversized ISO metadata");
+        Require(ext.at <= m_Length && ext.size <= m_Length - ext.at, "bad ISO extent");
         Bytes data(ext.size);
         Fetch(ext.at, data.data(), ext.size);
         return data;
@@ -173,6 +194,22 @@ namespace vcs::install
         return result;
     }
 
+    void TranslateSubtitle(std::string& text)
+    {
+        // VCS uses lowercase t to highlight an entrance or destination. SA CFont
+        // interprets it as the Triangle sprite. Keep the uppercase PS2 button,
+        // the original reset, control and substitution tokens, and SA's palette.
+        for (size_t at = 0; (at = text.find('~', at)) != text.npos;)
+        {
+            const auto end = text.find('~', at + 1);
+            if (end == text.npos)
+                break;
+            if (end == at + 2 && text[at + 1] == 't')
+                text[at + 1] = 'y';
+            at = end + 1;
+        }
+    }
+
     std::string ScriptText(Text main, const Text& extra)
     {
         for (auto& [k, v] : extra)
@@ -223,4 +260,4 @@ namespace vcs::install
     {
         return Bytes(s.begin(), s.end());
     }
-} // namespace vcs::install
+} // namespace stories::install

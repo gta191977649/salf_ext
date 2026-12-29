@@ -1,13 +1,19 @@
 #include "Platform/SA/Addresses.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "Debug/DebugMenu.h"
+#include <cctype>
 #include "Debug/DebugLog.h"
 #include "Core/FileMgr.h"
-namespace vcs
+namespace stories::debug
 {
+    using enum stories::vcs::eScriptCommands;
     void CDebugMenu::Initialise(fs::path data, fs::path build)
     {
         m_Out = build / "opcodes.tsv";
         m_Commands.clear();
+        m_PendingCar.clear();
+        m_Inspection.clear();
+        m_bKillEnemiesRequested = false;
         auto read = [&](const char* file, auto& names)
         {
             names.clear();
@@ -28,7 +34,7 @@ namespace vcs
         read("opcodes.txt", m_Names);
         read("opcode_aliases.txt", m_Aliases);
         m_bConsole = false;
-        m_bFeed = CFileMgr::HasArgument(" -vcs-debug");
+        m_bFeed = CFileMgr::HasArgument(" -stories-debug");
         CDebugLog::Enable(m_bFeed);
         m_bShowFps = m_bFeed;
         m_Fps = {};
@@ -36,7 +42,7 @@ namespace vcs
         m_Pending.clear();
         m_nWatchOp = m_nWatchStatus = -1;
         CloseQuick();
-        if (m_pLogger && CFileMgr::HasArgument(" -vcs-debug"))
+        if (m_pLogger && CFileMgr::HasArgument(" -stories-debug"))
             *m_pLogger << "DEBUG F10 console closed\n";
     }
 
@@ -59,7 +65,7 @@ namespace vcs
 
     // These handlers commit their allocated handle to the last output argument.
     // Commands without an observable allocation (e.g. random parking) are excluded.
-    static bool CreatedElement(const tScriptCommand& command)
+    static bool CreatedElement(const scm::tScriptCommand& command)
     {
         switch (command.op)
         {
@@ -94,8 +100,8 @@ namespace vcs
         }
     }
 
-    void CDebugMenu::Record(const CRunningScript& t, const tScriptCommand& d, eOpcodeStatus status,
-                            eScriptSeverity severity)
+    void CDebugMenu::Record(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status,
+                            scm::eScriptSeverity severity)
     {
         auto& row = m_Rows[{d.op, status, severity}];
         if (!row.hits++)
@@ -114,7 +120,7 @@ namespace vcs
         row.thread = t.m_Name;
         row.mission = t.m_nMissionId;
         row.neg = d.neg;
-        if (m_bFeed && status == eOpcodeStatus::Host && CreatedElement(d))
+        if (m_bFeed && status == scm::eOpcodeStatus::Host && CreatedElement(d))
         {
             const auto name = m_Names.find(d.op);
             char text[256];
@@ -122,18 +128,18 @@ namespace vcs
                      name != m_Names.end() ? name->second.c_str() : "?", t.m_Name.c_str(), unsigned(d.pc));
             CDebugLog::Created(text);
         }
-        if ((m_bFeed && status >= eOpcodeStatus::Missing) ||
+        if ((m_bFeed && status >= scm::eOpcodeStatus::Missing) ||
             (!m_bConsole && (int(d.op) == m_nWatchOp || int(status) == m_nWatchStatus)))
             QueueOpcode(t, d, status, severity);
     }
 
-    void CDebugMenu::QueueOpcode(const CRunningScript& t, const tScriptCommand& d, eOpcodeStatus status,
-                                 eScriptSeverity severity)
+    void CDebugMenu::QueueOpcode(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status,
+                                 scm::eScriptSeverity severity)
     {
         // Batch hot loops before formatting. Preserve the failing instruction
         // address while grouping successful calls across a thread's loop sites.
         Site site{d.op | (d.neg ? 0x8000u : 0u), status, severity,
-                  status >= eOpcodeStatus::Missing ? d.pc : 0u, t.m_Name};
+                  status >= scm::eOpcodeStatus::Missing ? d.pc : 0u, t.m_Name};
         if (m_Pending.size() < 32 || m_Pending.contains(site))
             ++m_Pending[std::move(site)];
     }
@@ -150,7 +156,7 @@ namespace vcs
             f << std::hex << std::uppercase << std::setw(4) << std::setfill('0') << op << '\t' << tag[int(kind)]
               << '\t' << m_Names[op] << '\t' << std::dec << r.hits << '\t' << r.thread << '\t' << r.mission
               << "\t0x" << std::hex << r.pc << std::dec << '\t' << r.neg << '\t' << r.seen << '\t' << r.first
-              << '\t' << CScriptOpcodePolicy::Name(severity) << '\n';
+              << '\t' << scm::CScriptOpcodePolicy::Name(severity) << '\n';
         }
         if (manual && f.flush())
             Say("Saved build/opcodes.tsv");
@@ -246,7 +252,7 @@ namespace vcs
             for (auto& [key, r] : data)
             {
                 auto [op, st, level] = key;
-                const char* severity = CScriptOpcodePolicy::Name(level);
+                const char* severity = scm::CScriptOpcodePolicy::Name(level);
                 int i = int(st);
                 if ((m_nOnlyStatus >= 0 && i != m_nOnlyStatus) || (m_nOnlyOp >= 0 && op != unsigned(m_nOnlyOp)))
                     continue;
@@ -303,18 +309,18 @@ namespace vcs
             m_aCounts[2], m_aCounts[3], m_aCounts[4], m_nSteps);
     }
 
-    void CDebugMenu::List(int status, int code, eScriptSeverity severity)
+    void CDebugMenu::List(int status, int code, scm::eScriptSeverity severity)
     {
         size_t n = 0;
         for (auto& [key, row] : m_Rows)
         {
             auto [op, kind, level] = key;
-            if (severity != eScriptSeverity::None && level != severity)
+            if (severity != scm::eScriptSeverity::None && level != severity)
                 continue;
             if ((status >= 0 && int(kind) != status) || (code >= 0 && op != unsigned(code)))
                 continue;
             Say("%04X %-7s %-7s %-32s %llu hits  %s m=%d ip=%06X", op, tag[int(kind)],
-                CScriptOpcodePolicy::Name(level), m_Names[op].c_str(), row.hits,
+                scm::CScriptOpcodePolicy::Name(level), m_Names[op].c_str(), row.hits,
                 row.thread.c_str(), row.mission, row.pc);
             if (code >= 0)
                 Say("First: %s", row.first.c_str());
@@ -322,7 +328,7 @@ namespace vcs
         }
         if (code >= 0 && m_Names.contains(code))
         {
-            if (!n && severity == eScriptSeverity::None)
+            if (!n && severity == scm::eScriptSeverity::None)
                 Say("%04X %s (not seen)", unsigned(code), m_Names.at(code).c_str());
             if (m_Aliases.contains(code))
                 Say("Runtime alias: %s", m_Aliases.at(code).c_str());
@@ -345,6 +351,281 @@ namespace vcs
             Say("Watching %s", tag[status]);
     }
 
+    // The PS2 directory only stores keys. Resolve the VCS spellings against
+    // the installed roster, never the donor names in SA's vehicles.ide.
+    static std::map<std::string, int> VehicleNames(const CModelInfo& models)
+    {
+        std::istringstream names(
+            "6atv admiral cheetah autogyro baggage banshee peren blistac bmxboy bmxgirl bobcat bulldoze "
+            "burrito cabbie caddy speeder2 pimp deluxo huey hueyhosp electrag electrap esperant fbicar "
+            "firetruk glendale greenwoo hermes hovercr idaho landstal manana mop50 oceanic vicechee sanchez "
+            "stallion policem bobo patriot pony sentinel pcj600 maverick reefer speeder linerun walton barracks "
+            "predator flatbed ammotruk biplane moonbeam rumpo yola taxi ambulan stretch faggio quad angel "
+            "freeway jetski enforce boxvil benson coach mule voodoo securica trash topfun yankee mrwhoo "
+            "sandking rhino dinghy marquis rio tropic forklift streetfi virgo stinger bfinject pheonix squalo "
+            "jetmax mesa vcnmav polmav sparrow sesparow scarab chollo comet cuban fbiran gangbur infernus "
+            "regina sabre sabretb sentxs hunter washin coastg skimmer chopper airtrain");
+        std::map<std::string, int> vehicles;
+        for (std::string name; names >> name;)
+        {
+            const int id = models.FindModel(name);
+            const int slot = models.GetModelId(id);
+            if (id >= 0 && slot >= 400 && slot <= 611)
+                vehicles.emplace(name, id);
+        }
+        // Common display names whose original model keys are abbreviated or misspelled.
+        static constexpr std::pair<const char*, const char*> aliases[] = {
+            {"phoenix", "pheonix"}, {"washington", "washin"}, {"police", "policem"}, {"bmx", "bmxboy"},
+            {"ambulance", "ambulan"}, {"landstalker", "landstal"}, {"firetruck", "firetruk"},
+            {"enforcer", "enforce"}, {"perennial", "peren"}, {"sabreturbo", "sabretb"},
+            {"streetfighter", "streetfi"}, {"seasparrow", "sesparow"}, {"bfinjection", "bfinject"}};
+        for (auto [alias, name] : aliases)
+            if (auto found = vehicles.find(name); found != vehicles.end())
+                vehicles.emplace(alias, found->second);
+        return vehicles;
+    }
+
+    void CDebugMenu::ProcessCarRequest()
+    {
+        // ImGui runs during rendering. Do streaming and entity work on the next game tick.
+        std::string name;
+        name.swap(m_PendingCar);
+        const int vcsId = m_Ui->m_Vehicles.at(name);
+        auto& world = *m_pWorld;
+        const int model = world.m_ModelInfo.GetModelId(vcsId);
+        int handle = -1;
+        const auto error = world.m_Vehicles.SpawnForPlayer(world, model, handle);
+        if (error)
+            Say("%s", error);
+        else
+            Say("Spawned %s (VCS %d, SA %d, handle %d)", name.c_str(), vcsId, model, handle);
+        // Keep pool handles out of the quick feed so repeated requests coalesce.
+        if (!m_bConsole)
+            m_Feed.Add(error ? error : "Spawned " + name, error ? eFeedTone::Warning : eFeedTone::Success,
+                       GetTickCount64());
+    }
+
+    void CDebugMenu::ProcessKillEnemies()
+    {
+        m_bKillEnemiesRequested = false;
+        auto reply = [this](const std::string& text)
+        {
+            Say("%s", text.c_str());
+            if (!m_bConsole)
+                m_Feed.Add(text, eFeedTone::Text, GetTickCount64());
+        };
+        if (!m_pWorld || !m_Assertion.empty() || !m_pWorld->m_bHandedOff || m_pWorld->m_CutsceneMgr.m_bPlaying)
+            return reply("Wait until you have control of the player.");
+
+        auto& world = *m_pWorld;
+        auto& engine = world.m_ScriptEngine;
+        const int player = world.m_Player.m_nActor;
+        if (!world.m_Player.m_bSpawned || !world.IsPedValid(player) ||
+            engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, player))
+            return reply("No active player.");
+
+        std::set<uint64_t> owners;
+        for (const auto& script : world.m_Scripts.m_VM.m_Active)
+            if (script->m_bMissionScoped && !script->m_bFinished && !script->m_bSuspended)
+                owners.insert(script->m_nOwnerId);
+
+        unsigned count = 0;
+        for (const auto& [ped, owner] : world.m_Peds.m_Peds.Entries())
+        {
+            if (!owner || !owners.contains(owner) || ped == player)
+                continue;
+            bool attacking = false;
+            if (auto it = world.m_Peds.m_State.find(ped); it != world.m_Peds.m_State.end())
+            {
+                const auto& state = it->second;
+                if (state.leader == player)
+                    continue;
+                attacking = state.attackTarget == player || state.driveByTarget == player;
+            }
+            if (!world.m_Markers.IsEnemyTarget(ped, owner, attacking) || !world.IsPedValid(ped) ||
+                engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, ped))
+                continue;
+
+            // SA schedules its native die task. The original SCM observes the result on later ticks.
+            world.m_Scripts.m_Log << "ASSIST kill enemy owner=" << owner << " ped=" << ped << "\n" << std::flush;
+            engine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEALTH, ped, 0);
+            ++count;
+        }
+        reply(count ? "Mission enemies targeted: " + std::to_string(count) : "No active mission enemies.");
+    }
+
+    void CDebugMenu::ProcessInspection()
+    {
+        // Both console editors submit during rendering. Resolve live handles
+        // here, on the game thread, before reading anything from the pool.
+        std::string query;
+        query.swap(m_Inspection);
+        auto reply = [this](const char* format, auto... args)
+        {
+            char line[384];
+            std::snprintf(line, sizeof(line), format, args...);
+            Say("%s", line);
+            if (!m_bConsole)
+                m_Feed.Add(line, eFeedTone::Text, GetTickCount64());
+        };
+        if (!m_pWorld || !m_pWorld->m_Player.m_bSpawned)
+            return reply("%s", "No active VCS player.");
+        auto& world = *m_pWorld;
+        auto& engine = world.m_ScriptEngine;
+        const int player = world.m_Player.m_nActor;
+        if (!world.IsPedValid(player))
+            return reply("%s", "Player is unavailable.");
+
+        if (query.starts_with("subtitle "))
+        {
+            const auto key = query.substr(9);
+            auto& scene = world.m_CutsceneMgr;
+            const auto& text = scene.m_Messages.contains(key) ? scene.m_Messages : scene.m_CaptionText;
+            const auto it = text.find(key);
+            if (it == text.end() || it->second.size() >= 256 || it->second.find("~1~") != std::string::npos)
+                return reply("%s", "Expected a short GXT subtitle without arguments.");
+            scene.Print(it->second, 5000);
+            return reply("Subtitle %s %s", key.c_str(), it->second.c_str());
+        }
+        if (query == "global" || query == "local")
+        {
+            const auto index = size_t(m_nInspectionHandle);
+            const auto& vm = world.m_Scripts.m_VM;
+            if (query == "global" && index < vm.m_aScriptSpace.size())
+            {
+                const auto& var = vm.m_aScriptSpace[index];
+                return reply("$%d = %d (%g)", m_nInspectionHandle, var.AsInt(), double(var.AsFloat()));
+            }
+            if (query == "local")
+                for (const auto& task : vm.m_Active)
+                    if (task->m_bMissionScoped && !task->m_bFinished && index < task->m_aLocalVars.size())
+                    {
+                        const auto& var = task->m_aLocalVars[index];
+                        return reply("%s @%d = %d (%g)", task->m_Name.c_str(), m_nInspectionHandle,
+                                     var.AsInt(), double(var.AsFloat()));
+                    }
+            return reply("%s", "No active variable at that index.");
+        }
+        auto ground = [&](CVector at)
+        {
+            bool hit = false;
+            u8* entity = nullptr;
+            const float z = reinterpret_cast<float(__cdecl*)(float, float, float, bool*, u8**)>(
+                sa::addr::FindGroundZFor3DCoord)(at.x, at.y, at.z + .25f, &hit, &entity);
+            if (!hit)
+                return reply("No ground below %.2f %.2f %.2f in area %d", at.x, at.y, at.z, int(world.m_nArea));
+            const int model = entity ? *reinterpret_cast<uint16_t*>(entity + sa::addr::EntityModelOffset) : -1;
+            reply("Ground z=%.2f gap=%.2f model=%d area=%d", z, at.z - z, model, int(world.m_nArea));
+        };
+        auto inspectPed = [&](int ped)
+        {
+            if (!world.IsPedValid(ped))
+                return reply("Unknown ped handle %d", ped);
+            const auto p = world.GetPosition(ped);
+            engine.ExecuteCommand(sa::COMMAND_GET_CHAR_HEALTH, ped, sa::tScriptOutput{0});
+            const auto hp = engine.GetResult();
+            engine.ExecuteCommand(sa::COMMAND_GET_CHAR_ARMOUR, ped, sa::tScriptOutput{0});
+            const auto armour = engine.GetResult();
+            int car = -1;
+            if (engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+            {
+                engine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, ped, sa::tScriptOutput{0});
+                car = engine.GetResult();
+            }
+            reply("Ped %d  %.2f %.2f %.2f  hp=%d armour=%d vehicle=%d", ped, p.x, p.y, p.z, hp, armour, car);
+            if (query == "peds")
+                return;
+            engine.ExecuteCommand(sa::COMMAND_GET_CURRENT_CHAR_WEAPON, ped, sa::tScriptOutput{0});
+            const auto weapon = engine.GetResult();
+            auto* actor = reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetPed)(ped);
+            if (actor && actor[sa::addr::PedActiveWeaponSlot] < 13)
+            {
+                const auto* gun = actor + sa::addr::PedWeapons +
+                                  actor[sa::addr::PedActiveWeaponSlot] * sa::addr::WeaponSize;
+                reply("Weapon state=%u clip=%u next shot=%u clock=%u",
+                      *reinterpret_cast<const u32*>(gun + sa::addr::WeaponState),
+                      *reinterpret_cast<const u32*>(gun + sa::addr::WeaponClip),
+                      *reinterpret_cast<const u32*>(gun + sa::addr::WeaponNextShot),
+                      *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds));
+            }
+            if (auto it = world.m_Peds.m_State.find(ped); it != world.m_Peds.m_State.end())
+            {
+                const auto& s = it->second;
+                reply("Weapon=%d type=%d leader=%d followTask=%d target=%d", weapon, s.scriptType,
+                      s.leader, s.followTask, s.attackTarget);
+            }
+            else
+                reply("Weapon=%d", weapon);
+        };
+        auto inspectCar = [&](int car)
+        {
+            if (!world.IsVehicleValid(car))
+                return reply("Unknown vehicle handle %d", car);
+            const auto p = world.GetPosition(car, true);
+            engine.ExecuteCommand(sa::COMMAND_GET_CAR_HEALTH, car, sa::tScriptOutput{0});
+            const auto hp = engine.GetResult();
+            engine.ExecuteCommand(sa::COMMAND_GET_DRIVER_OF_CAR, car, sa::tScriptOutput{0});
+            const auto driver = engine.GetResult();
+            engine.ExecuteCommand(sa::COMMAND_GET_NUMBER_OF_PASSENGERS, car, sa::tScriptOutput{0});
+            const int passengers = engine.GetResult();
+            auto entity = reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(car);
+            const int model = *reinterpret_cast<const uint16_t*>(entity + sa::addr::EntityModelOffset);
+            reply("Vehicle %d  SA=%d  %.2f %.2f %.2f  hp=%d driver=%d passengers=%d",
+                  car, model, p.x, p.y, p.z, hp, driver, passengers);
+            if (query == "cars")
+                return;
+            engine.ExecuteCommand(sa::COMMAND_GET_MAXIMUM_NUMBER_OF_PASSENGERS, car, sa::tScriptOutput{0});
+            const int seats = std::min(8, int(engine.GetResult()));
+            for (int i = 0; i < seats && passengers > 0; ++i)
+            {
+                engine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, car, i, sa::tScriptOutput{0});
+                if (engine.GetResult() > 0)
+                    reply("Seat %d  ped=%d", i, engine.GetResult());
+            }
+            ground(p);
+        };
+        if (query == "ground")
+            return ground(world.GetPosition(player));
+        if (query == "player" || query == "ped")
+            return inspectPed(query == "player" ? player : m_nInspectionHandle);
+        if (query == "veh")
+            return inspectCar(m_nInspectionHandle);
+        if (query == "remote")
+        {
+            const int car = world.GetRemoteVehicle();
+            reply("RC fire detonation=%s  VCS camera=%d  SA CCTV=%d",
+                  *reinterpret_cast<const bool*>(sa::addr::DisableRemoteDetonation) ? "disabled" : "enabled",
+                  int(world.m_bSecurityCamera), int(*reinterpret_cast<const bool*>(sa::addr::CCTV)));
+            return car < 0 ? reply("%s", "No remote vehicle.") : inspectCar(car);
+        }
+        if (query == "hud")
+        {
+            std::string hidden;
+            for (unsigned slot = 0; slot < world.m_Hud.m_HiddenBy.size(); ++slot)
+                if (world.m_Hud.m_HiddenBy[slot])
+                    hidden += " " + std::to_string(slot);
+            return reply("HUD hidden=%d radar hidden=%d hidden slots=%s", int(world.m_bHudHidden),
+                         int(world.m_bRadarHidden || world.m_bInteriorRadarHidden), hidden.empty() ? "none" : hidden.c_str());
+        }
+
+        const bool cars = query == "cars";
+        const auto& entries = cars ? world.m_Vehicles.m_Cars.Entries() : world.m_Peds.m_Peds.Entries();
+        const auto origin = world.GetPosition(player);
+        std::vector<std::pair<float, int>> nearby;
+        for (const auto& [id, owner] : entries)
+            if (cars ? world.IsVehicleValid(id) : id != player && world.IsPedValid(id))
+            {
+                const float distance = (world.GetPosition(id, cars) - origin).GetLength();
+                if (std::isfinite(distance))
+                    nearby.emplace_back(distance, id);
+            }
+        std::sort(nearby.begin(), nearby.end());
+        const auto count = std::min<size_t>(8, nearby.size());
+        reply("Nearest scripted %s (%u/%u)", query.c_str(), unsigned(count), unsigned(nearby.size()));
+        for (size_t i = 0; i < count; ++i)
+            cars ? inspectCar(nearby[i].second) : inspectPed(nearby[i].second);
+    }
+
     void CDebugMenu::Commands()
     {
         auto& sys = m_Ui->System();
@@ -353,6 +634,61 @@ namespace vcs
             [this](const csys::String& name)
             { Say("%s -> %s", name.m_String.c_str(), VcsSource(name.m_String.c_str())); },
             csys::Arg<csys::String>("filename"));
+        if (m_pWorld)
+            m_Ui->m_Vehicles = VehicleNames(m_pWorld->m_ModelInfo);
+        sys.RegisterCommand("car", "Spawn by VCS name or fragment, e.g. car fern. Tab cycles matches.",
+            [this](const csys::String& value)
+            {
+                const auto key = CDebugConsole::VehicleKey(value.m_String);
+                const auto matches = m_Ui->FindVehicles(value.m_String);
+                if (key.empty() || matches.empty())
+                    return Say("Unknown VCS vehicle. Use car <name> or press Tab after car and a space.");
+                if (matches.size() > 1 && matches.front() != key)
+                {
+                    std::string options;
+                    for (size_t i = 0; i < std::min<size_t>(4, matches.size()); ++i)
+                        options += (i ? ", " : "") + matches[i];
+                    return Say("%u matches: %s%s (Tab to cycle)", unsigned(matches.size()), options.c_str(),
+                               matches.size() > 4 ? ", ..." : "");
+                }
+                if (!m_pWorld || !m_Assertion.empty() || !m_pWorld->m_bHandedOff || m_pWorld->m_CutsceneMgr.m_bPlaying)
+                    return Say("Wait until you have control of the player.");
+                if (!m_PendingCar.empty())
+                    return Say("A vehicle request is already pending.");
+                m_PendingCar = matches.front();
+            }, csys::Arg<csys::String>("name"));
+        sys.RegisterCommand(
+            "kill", "kill enemy - target current mission enemies once (test assistance)",
+            [this](const csys::String& target)
+            {
+                if (target.m_String != "enemy")
+                    return Say("Usage: kill enemy");
+                // Both editors submit during rendering. Resolve live handles on the next game tick.
+                m_bKillEnemiesRequested = true;
+            },
+            csys::Arg<csys::String>("enemy"));
+        for (const auto& [name, description] : std::initializer_list<std::pair<const char*, const char*>>{
+                 {"player", "Show position, health, armour, vehicle and weapon"},
+                 {"peds", "List the nearest eight scripted NPC handles"},
+                 {"cars", "List the nearest eight scripted vehicles"},
+                 {"ground", "Probe collision below the player"},
+                 {"remote", "Inspect the active remote vehicle and its ground clearance"},
+                 {"hud", "Show script-controlled HUD visibility"}})
+            sys.RegisterCommand(name, description, [this, command = name]() { m_Inspection = command; });
+        for (const char* name : {"ped", "veh"})
+            sys.RegisterCommand(name, "Inspect a script handle listed by peds or cars",
+                [this, name](int id) { m_nInspectionHandle = id; m_Inspection = name; }, csys::Arg<int>("handle"));
+        sys.RegisterCommand("subtitle", "Preview a short GXT subtitle using SA's message queue",
+            [this](const csys::String& value)
+            {
+                std::string key = value.m_String;
+                for (auto& ch : key)
+                    ch = char(std::toupper(static_cast<unsigned char>(ch)));
+                m_Inspection = "subtitle " + key;
+            }, csys::Arg<csys::String>("key"));
+        for (const char* name : {"global", "local"})
+            sys.RegisterCommand(name, "Read a global or mission local by absolute index",
+                [this, name](int id) { m_nInspectionHandle = id; m_Inspection = name; }, csys::Arg<int>("index"));
         sys.RegisterCommand("stats", "Opcode counts", [this]() { Stats(); });
         sys.RegisterCommand("fps", "Show or hide the frame counter (on/off)",
             [this](const csys::String& value)
@@ -402,21 +738,21 @@ namespace vcs
             },
             csys::Arg<int>("id"));
         sys.RegisterCommand("missing", "Decoded without a handler", [this]() { List(2); });
-        sys.RegisterCommand("warnings", "List recoverable warnings", [this]() { List(-1, -1, eScriptSeverity::Warning); });
-        sys.RegisterCommand("errors", "List isolated errors", [this]() { List(-1, -1, eScriptSeverity::Error); });
-        sys.RegisterCommand("fatal", "List blocking errors", [this]() { List(-1, -1, eScriptSeverity::Fatal); });
+        sys.RegisterCommand("warnings", "List recoverable warnings", [this]() { List(-1, -1, scm::eScriptSeverity::Warning); });
+        sys.RegisterCommand("errors", "List isolated errors", [this]() { List(-1, -1, scm::eScriptSeverity::Error); });
+        sys.RegisterCommand("fatal", "List blocking errors", [this]() { List(-1, -1, scm::eScriptSeverity::Fatal); });
         sys.RegisterCommand("warning", "Inspect a warning by opcode or Sanny command",
             [this](const csys::String& code)
             {
                 int op = Lookup(code.m_String);
                 if (op < 0)
                     return Say("Usage: warning 00D9 or warning ADD_ONE_OFF_SOUND");
-                List(-1, op, eScriptSeverity::Warning);
+                List(-1, op, scm::eScriptSeverity::Warning);
             }, csys::Arg<csys::String>("code"));
         sys.RegisterCommand("strict", "Stop at the next missing opcode (on/off)",
             [this](const csys::String& arg)
             {
-                if (!m_pWorld || m_pWorld->m_Scripts.m_Mode != eScriptMode::Gameplay)
+                if (!m_pWorld || m_pWorld->m_Scripts.m_Mode != scm::eScriptMode::Gameplay)
                     return Say("Test and launch modes are locked.");
                 if (arg.m_String != "on" && arg.m_String != "off")
                     return Say("Usage: strict on/off");
@@ -821,14 +1157,14 @@ namespace vcs
             const auto& [raw, status, severity, pc, thread] = site;
             auto name = m_Names.find(raw & 0x7fff);
             auto tone = eFeedTone::Text;
-            if (severity >= eScriptSeverity::Error || status >= eOpcodeStatus::Unknown)
+            if (severity >= scm::eScriptSeverity::Error || status >= scm::eOpcodeStatus::Unknown)
                 tone = eFeedTone::Error;
-            else if (status == eOpcodeStatus::Missing && severity != eScriptSeverity::Info)
+            else if (status == scm::eOpcodeStatus::Missing && severity != scm::eScriptSeverity::Info)
                 tone = eFeedTone::Warning;
             char text[256];
-            const char* level = severity == eScriptSeverity::None ? tag[int(status)] : CScriptOpcodePolicy::Name(severity);
+            const char* level = severity == scm::eScriptSeverity::None ? tag[int(status)] : scm::CScriptOpcodePolicy::Name(severity);
             auto label = name == m_Names.end() ? "?" : name->second.c_str();
-            if (status >= eOpcodeStatus::Missing)
+            if (status >= scm::eOpcodeStatus::Missing)
                 snprintf(text, sizeof(text), "%s %04X %s  %s @%06X", level, raw, label, thread.c_str(), pc);
             else
                 snprintf(text, sizeof(text), "%s %04X %s  %s", level, raw, label, thread.c_str());
@@ -1025,4 +1361,4 @@ namespace vcs
         if (SUCCEEDED(hr))
             dev->EndScene();
     }
-} // namespace vcs
+} // namespace stories::debug

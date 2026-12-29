@@ -4,9 +4,10 @@ import sys,json,re,struct,collections,math,hashlib
 from tools.Assets.disc import ISO,Disc,ROOT,check,sha
 from tools.Assets.player_assets import DiscFile,DIGESTS
 from tools.Assets.player_world import ipl_quaternion
-from tools.Assets.ide import ModelDefinitions, name_inputs
+from tools.Assets.ide import ModelDefinitions, bind_garage_doors, name_inputs
 from tools.Build.sandbox import SOURCE
-sys.path[:0]=['D:/dev/MTA-VCS/tools','D:/dev/mta_map_tools']
+if not getattr(sys, 'frozen', False):
+    sys.path[:0] = ['D:/dev/MTA-VCS/tools', 'D:/dev/mta_map_tools']
 import convert as cv, renderware
 from ps2 import GameData,Level,Water
 from modelnames import NameRegistry
@@ -29,29 +30,28 @@ class WorldNames(NameRegistry):
         return name
 
 
-def build():
+def build(*, source=SOURCE, output=OUT, base_dir=BASE, image=ISO, shops=None, scan=None):
+    OUT, BASE, SOURCE = output, base_dir, source
     OUT.mkdir(exist_ok=True)
     inputs={**DIGESTS,'MALL.LVZ':'05f99c88f0442700808505940e79d32263e882c30bb88c08a5831f22d855be57',
             'MALL.IMG':'023d5744e5590d73b625f5042371938e37cbeb89b9b36698f09d4e2e57ad872e',
             'BEACH.LVZ':'2c4070abd5332fe980562bafdd79644acc37e3feda1b9e77f3ee98adfa3c12f5',
             'BEACH.IMG':'0a56d39a64a053d196a46967969fcbfff9408b4ed8b9b5e46c9645f571cbd3c5'}
     cache=OUT/'city.json'
-    coverage=Path('D:/dev/MTA-VCS/mods/deathmatch/resources/[vcs]/vcs/portal-coverage.json')
-    deps=[Path(__file__),Path(__file__).with_name('ide.py'),coverage,BASE/'baxter.json',cv.LINKS,
-          Path(cv.__file__),Path(renderware.__file__),*name_inputs(cv.ROOT)]
-    signature=sha(''.join(sha(f.read_bytes()) for f in deps).encode())
-    iso=Disc(ISO)
+    iso=Disc(image)
     files={}
     for name,digest in inputs.items():
         blob=iso.file(name)
         check(sha(blob)==digest,name)
         files[name]=blob
-    if cache.exists():
-        last=json.loads(cache.read_text())
-        if last['signature']==signature and all(sha((OUT/k).read_bytes())==v for k,v in last['files'].items()):
-            print('Verified map cache',last['counts']);return
     disc=DiscFile(files)
     game=GameData(disc)
+    if scan is None:
+        import subprocess
+        scan = subprocess.check_output([ROOT / 'build/scm.exe', 'scan', ROOT / 'build/disc', 'all'])
+    if shops is None:
+        from tools.Installer.entrances import shops as disc_shops
+        shops = disc_shops(scan, disc, game)
     metadata=ModelDefinitions(game,cv)
     entities={i:(model,matrix,area) for i,model,matrix,area in game.entities()}
     links=cv.linked_models(game)
@@ -133,7 +133,7 @@ def build():
                          distance=distance,position=pos,rotation=q,objectData=oid,properties=props,
                          root=int(phys.get('physicsRoot',0)),fragments=fragments,hours=hours))
         counts[land]+=1
-        if len(rows)%1000==0:print('Converted',len(rows),'placements',len(models),'models',flush=True)
+        if len(rows)%2000==0:print('Converted',len(rows),'placements',len(models),'models',flush=True)
     for land,lvl in groups.items():
         lib=cv.LevelAssets(lvl,lvl.img.read_bytes(),lvl.resources())
         for key,(_,owner,parts) in sorted(catalog.items()):
@@ -155,7 +155,7 @@ def build():
         rooms={}
         shared=u32(game.data,u32(game.data,u32(game.data,96))+56)
         furniture={}
-        for shop in json.loads(coverage.read_text())['shops']:
+        for shop in shops:
             dim=shop['sourceDimension']
             check(swaps[shop['hash'],shop['state']][2]==dim and any(p['model']==shop['model'] and p['dim']==dim for p in rows),'wrong shop template')
             if dim in rooms:
@@ -179,6 +179,7 @@ def build():
         x,y,z=locations[name]
         chunks[math.floor(x/800),math.floor(y/800)]+=col
     for i,blob in enumerate(chunks.values()):assets[f'vcgeo{i:02}.col']=blob
+    bind_garage_doors(scan, rows, models)
     world=dict(models=models,placements=rows,swaps=list(swaps.values()),missingTextures=report['missing_prop_textures'])
     (OUT/'world.json').write_text(json.dumps(world,separators=(',',':')))
     renderware.img(OUT/'city.img',sorted(assets.items()))
@@ -186,5 +187,5 @@ def build():
     (OUT/'water.dat').write_text('processed\n'+''.join(water),encoding='ascii')
     counts.update(models=len(models),placements=len(rows),entries=len(assets),cols=len(chunks),water=len(water),empty=len(report['empty_render_models']))
     print('Ready',counts)
-    cache.write_text(json.dumps(dict(signature=signature,counts=counts,files={k:sha((OUT/k).read_bytes()) for k in ('world.json','city.img','water.dat')}),indent=2))
+    cache.write_text(json.dumps(dict(counts=counts,files={k:sha((OUT/k).read_bytes()) for k in ('world.json','city.img','water.dat')}),indent=2))
 if __name__=='__main__':build()

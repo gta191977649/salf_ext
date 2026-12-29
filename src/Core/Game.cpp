@@ -1,7 +1,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Core/Game.h"
 #include "Debug/Probe.h"
-namespace vcs
+namespace stories
 {
     // Identify the loaded build, even when Ninja has already linked a newer copy.
     static void LogBuild(std::ostream& output)
@@ -9,7 +9,7 @@ namespace vcs
         try
         {
             wchar_t path[MAX_PATH];
-            const auto module = GetModuleHandleW(L"SALF.VCS.asi");
+            const auto module = GetModuleHandleW(L"SALF.STORIES.asi");
             const auto length = module ? GetModuleFileNameW(module, path, MAX_PATH) : 0;
             if (!length || length >= MAX_PATH)
                 return;
@@ -59,6 +59,12 @@ namespace vcs
         auto& b = *m_pWorld;
         if (m_bSmoke)
             SmokeTest();
+        if (!m_View.m_Inspection.empty())
+            m_View.ProcessInspection();
+        if (!m_View.m_PendingCar.empty())
+            m_View.ProcessCarRequest();
+        if (m_View.m_bKillEnemiesRequested)
+            m_View.ProcessKillEnemies();
         if (m_View.m_nSelectRadio >= 0)
         {
             if (b.m_Radio.m_bInCar)
@@ -99,8 +105,8 @@ namespace vcs
             if (!m_pScripts)
             {
                 Require(GetModuleHandleA("SALF.asi") != nullptr, "missing SALF");
-                auto opt = strstr(GetCommandLineA(), " -vcs-office=");
-                if (opt && strstr(GetCommandLineA(), " -vcs-probe"))
+                auto opt = strstr(GetCommandLineA(), " -stories-office=");
+                if (opt && strstr(GetCommandLineA(), " -stories-probe"))
                 {
                     m_nOfficeAt = atoi(opt + 13);
                     Require(m_nOfficeAt >= 0 && m_nOfficeAt <= 139, "office seek range");
@@ -108,15 +114,17 @@ namespace vcs
                 }
                 PrepareSceneTest();
                 m_bTestMission =
-                    strstr(GetCommandLineA(), " -vcs-mission-test") && strstr(GetCommandLineA(), " -vcs-probe");
+                    strstr(GetCommandLineA(), " -stories-mission-test") && strstr(GetCommandLineA(), " -stories-probe");
                 m_bTestWorld =
-                    strstr(GetCommandLineA(), " -vcs-world-test") && strstr(GetCommandLineA(), " -vcs-probe");
+                    strstr(GetCommandLineA(), " -stories-world-test") && strstr(GetCommandLineA(), " -stories-probe");
                 if (m_bTestMission)
                     m_Missing.open(fs::path(CFileMgr::Build) / "mission7-missing.tsv");
-                m_bTestPager = CGenericGameStorage::Probe(" -vcs-pager-test");
+                m_bTestPager = CGenericGameStorage::Probe(" -stories-pager-test");
                 m_bTestConsole =
-                    strstr(GetCommandLineA(), " -vcs-console-test") && strstr(GetCommandLineA(), " -vcs-probe");
-                m_bSmoke = strstr(GetCommandLineA(), " -vcs-smoke") && strstr(GetCommandLineA(), " -vcs-probe");
+                    strstr(GetCommandLineA(), " -stories-console-test") && strstr(GetCommandLineA(), " -stories-probe");
+                m_bTrafficTest =
+                    strstr(GetCommandLineA(), " -stories-traffic-test") && strstr(GetCommandLineA(), " -stories-probe");
+                m_bSmoke = strstr(GetCommandLineA(), " -stories-smoke") && strstr(GetCommandLineA(), " -stories-probe");
                 m_View.m_pLogger = &m_Output;
                 m_View.Initialise(fs::path(rootDir) / "data", CFileMgr::Build);
                 m_Image.Load(fs::path(rootDir) / "data", true);
@@ -131,12 +139,12 @@ namespace vcs
                     if (m_Resumed && !m_bRestored)
                         m_pWorld->m_Garages.RestoreDefinitions(m_pScripts->m_VM, id, m_Output);
                 };
-                auto mode = eScriptMode::Gameplay;
-                if (CFileMgr::HasArgument(" -vcs-exploration"))
-                    mode = eScriptMode::Exploration;
-                else if (CFileMgr::HasArgument(" -vcs-strict") || CFileMgr::HasArgument(" -vcs-probe"))
-                    mode = eScriptMode::Strict;
-                m_pScripts = std::make_unique<CTheScripts>(m_Image, m_Output, mode);
+                auto mode = scm::eScriptMode::Gameplay;
+                if (CFileMgr::HasArgument(" -stories-exploration"))
+                    mode = scm::eScriptMode::Exploration;
+                else if (CFileMgr::HasArgument(" -stories-strict") || CFileMgr::HasArgument(" -stories-probe"))
+                    mode = scm::eScriptMode::Strict;
+                m_pScripts = std::make_unique<scm::CTheScripts>(m_Image, m_Output, mode);
                 m_pScripts->m_CanSuspendWorker = [this]()
                 {
                     return m_pWorld && m_pWorld->m_bHandedOff && !m_pWorld->m_CutsceneMgr.m_bPlaying &&
@@ -153,6 +161,14 @@ namespace vcs
                 constexpr const char* clouds[] = {"cloud1", "cloud2", "cloud3", "cloudhilit", "cloudmasked"};
                 for (unsigned i = 0; i < std::size(clouds); ++i)
                     m_Clouds.m_apRasters[i] = m_WaterRender.ParticleRaster(clouds[i]);
+                // Texture order in the SLUS-21590 particle table at 0x487780.
+                constexpr const char* coronas[] = {"coronastar", "corona", "coronamoon", "coronareflect",
+                                                   "coronaheadlightline", "coronahex", "coronacircle", "coronaringa"};
+                static_assert(std::size(coronas) == std::tuple_size_v<decltype(m_pWorld->m_apCoronaTextures)>);
+                for (size_t i = 0; i < std::size(coronas); ++i)
+                    m_pWorld->m_apCoronaTextures[i] = m_WaterRender.ParticleTexture(coronas[i]);
+                m_pWorld->m_pExplosionShadow = m_WaterRender.ParticleTexture("shad_exp");
+                m_pWorld->m_pDollarRaster = m_WaterRender.ParticleRaster("dollar");
                 m_pSunRaster = m_WaterRender.ParticleRaster("coronastar");
                 m_Output << "SUN coronastar=" << (m_pSunRaster ? "vcparticle" : "SA fallback") << '\n';
                 m_View.m_pWorld = m_pWorld.get();
@@ -163,7 +179,7 @@ namespace vcs
                     else
                         m_View.m_Error += line + "\n";
                 };
-                if (m_bTestMission && CFileMgr::HasArgument(" -vcs-campaign-resume"))
+                if (m_bTestMission && CFileMgr::HasArgument(" -stories-campaign-resume"))
                 {
                     Require(CGenericGameStorage::ms_PendingLoad.empty(), "unexpected second load request");
                     CGenericGameStorage::ms_PendingLoad = save::Read(save::Path(
@@ -182,12 +198,12 @@ namespace vcs
                              << " restart=MAIN\n"
                              << std::flush;
                 }
-                if (strstr(GetCommandLineA(), " -vcs-tail") && strstr(GetCommandLineA(), " -vcs-probe"))
+                if (strstr(GetCommandLineA(), " -stories-tail") && strstr(GetCommandLineA(), " -stories-probe"))
                 {
                     m_Output << "PREVIEW mission tail, office seek 138s\n";
                     m_pWorld->m_CutsceneMgr.m_nPreviewOffset = 138000;
                 }
-                m_pScripts->m_Dispatch = [this](CRunningScript& t, const tScriptCommand& d)
+                m_pScripts->m_Dispatch = [this](scm::CRunningScript& t, const scm::tScriptCommand& d)
                 {
                     if (m_Resumed && !m_bRestored && d.op == 0x107 && t.m_nMissionId < 0 &&
                         d.args.at(1).AsInt() == 1)
@@ -211,7 +227,7 @@ namespace vcs
                     SceneTest();
                 else if (m_nOfficeAt < 0)
                 {
-                    if ((m_bTestWorld || (host::probe::enabled && strstr(GetCommandLineA(), " -vcs-switch="))) &&
+                    if ((m_bTestWorld || (host::probe::enabled && strstr(GetCommandLineA(), " -stories-switch="))) &&
                         m_pScripts->GetMissionRequests(7) && m_pScripts->m_VM.m_nClock >= 2700 &&
                         !m_bRequestedSkip)
                     {
@@ -222,14 +238,16 @@ namespace vcs
                     m_pWorld->BeginPadFrame();
                     m_pWorld->m_CutsceneMgr.SampleAudio();
                     m_pWorld->CheckDeathArrest();
-                    m_pScripts->Process(dt);
+                    m_pScripts->ProcessFrame(dt);
                     ProcessStorage();
                     RestorePlayer(ms);
-                    m_pWorld->Process(dt);
+                    m_pWorld->Process(dt, !m_Resumed || m_bRestored);
+                    if (m_bTrafficTest && !m_bTestWorld && m_pWorld->m_bHandedOff)
+                        TrafficTest(ms);
                     if (m_pWorld->m_bHandedOff)
                         m_pWorld->m_EntryExitMgr.Travel();
-                    if ((CGenericGameStorage::Probe(" -vcs-save-resume") && m_bRestored) ||
-                        CGenericGameStorage::Probe(" -vcs-save-reload"))
+                    if ((CGenericGameStorage::Probe(" -stories-save-resume") && m_bRestored) ||
+                        CGenericGameStorage::Probe(" -stories-save-reload"))
                         SaveProbe(ms);
                 }
                 else if (m_nSample >= 6 && !m_pWorld->m_CutsceneMgr.m_bPlaying)
@@ -250,8 +268,8 @@ namespace vcs
                 m_pWorld->m_CutsceneMgr.UpdateOffscreenActors();
                 if (!m_bTestWorld && !m_bTestConsole && !m_bTestPager && !m_bTestMission && !m_bSmoke &&
                     m_pScripts->GetMissionRequests(7) && !m_pWorld->m_bControlReady &&
-                    !m_pWorld->m_CutsceneMgr.m_bPlaying && strstr(GetCommandLineA(), " -vcs-probe") &&
-                    !strstr(GetCommandLineA(), " -vcs-trace-only"))
+                    !m_pWorld->m_CutsceneMgr.m_bPlaying && strstr(GetCommandLineA(), " -stories-probe") &&
+                    !strstr(GetCommandLineA(), " -stories-trace-only"))
                 {
                     for (const auto& [handle, route] : m_pWorld->m_Vehicles.m_Routes)
                         if (route.moving && m_pWorld->IsVehicleValid(handle))
@@ -283,7 +301,7 @@ namespace vcs
             if (!m_bTestWorld && !m_bTestConsole && !m_bTestPager && !m_bTestMission && m_SceneQueue.empty())
                 VcsProbe(m_pWorld->m_CutsceneMgr.m_nIndex, m_pWorld->m_CutsceneMgr.m_bPlaying,
                          m_pWorld->m_bHandedOff, ms);
-            if (strstr(GetCommandLineA(), " -vcs-weather-test") && strstr(GetCommandLineA(), " -vcs-probe"))
+            if (strstr(GetCommandLineA(), " -stories-weather-test") && strstr(GetCommandLineA(), " -stories-probe"))
                 ClimateProbe(ms);
             m_nPrevious = ms;
             // Suppress only the host game's own help popups during the intro.
@@ -313,11 +331,11 @@ namespace vcs
                 {
                     auto& s = m_pWorld->m_ScriptEngine;
                     s.ExecuteCommand(sa::COMMAND_GET_CHAR_COORDINATES, m_pWorld->m_Player.m_nActor,
-                                     tScriptOutput{0}, tScriptOutput{1}, tScriptOutput{2});
+                                     sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
                     m_Output << " pos=" << s.GetFloatResult(0) << "," << s.GetFloatResult(1) << ","
                              << s.GetFloatResult(2);
                     s.ExecuteCommand(sa::COMMAND_STORE_WANTED_LEVEL, m_pWorld->m_Player.m_nPlayer,
-                                     tScriptOutput{0});
+                                     sa::tScriptOutput{0});
                     m_Output << " wanted=" << s.GetResult();
                 }
                 m_Output << "\n" << std::flush;
@@ -335,7 +353,7 @@ namespace vcs
                     return it == m_View.m_Names.end() ? std::string{} : " " + it->second;
                 };
                 const auto& last = scripts.m_Recent[(scripts.m_nTrace - 1) % scripts.m_Recent.size()];
-                m_View.m_Assertion = std::string(CDebugMenu::tag[int(scripts.m_Status)]) + " " +
+                m_View.m_Assertion = std::string(debug::CDebugMenu::tag[int(scripts.m_Status)]) + " " +
                                      scripts.m_Failure + commandName(last.opcode) + "\n" + e.what();
                 std::ofstream report(fs::path(CFileMgr::Build) / "assertion.txt");
                 report << m_View.m_Assertion << "\nRecent instructions (mission, pc, opcode, status, severity, command)\n";
@@ -343,7 +361,7 @@ namespace vcs
                 {
                     auto& row = scripts.m_Recent[(scripts.m_nTrace - n) % scripts.m_Recent.size()];
                     report << std::dec << row.mission << " 0x" << std::hex << row.pc << " 0x" << row.opcode
-                           << " " << CDebugMenu::tag[int(row.status)] << " " << CScriptOpcodePolicy::Name(row.severity)
+                           << " " << debug::CDebugMenu::tag[int(row.status)] << " " << scm::CScriptOpcodePolicy::Name(row.severity)
                            << commandName(row.opcode) << "\n";
                 }
                 m_Output << "ASSERT " << m_View.m_Assertion << "\n" << std::flush;
@@ -364,4 +382,4 @@ namespace vcs
             m_View.Dump();
         }
     }
-} // namespace vcs
+} // namespace stories

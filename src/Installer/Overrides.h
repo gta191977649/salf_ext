@@ -1,6 +1,6 @@
 #pragma once
 #include "Installer/Installer.h"
-namespace vcs::install
+namespace stories::install
 {
     using Overrides = std::map<std::string, std::string>;
     using Folders = std::map<std::string, unsigned>;
@@ -25,4 +25,4 @@ namespace vcs::install
                         Overrides& used, const std::function<void(const std::string&)>& warn);
     Overrides MountOverrides(const fs::path& base, const Overrides& choices,
                              const std::function<void(const std::string&)>& warn);
-} // namespace vcs::install
+} // namespace stories::install

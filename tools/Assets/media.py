@@ -79,7 +79,7 @@ def command_names(data=INI.parent.parent):
 
 def index(dest):
     names = command_names()
-    header = (ROOT / 'src/Scripts/ScriptCommands.h').read_text(encoding='utf8')
+    header = (ROOT / 'src/Game/VCS/ScriptCommands.h').read_text(encoding='utf8')
     aliases = {}
     for name, number, alias in re.findall(
             r'COMMAND_(\w+) = 0x([0-9A-F]+),(?: // Runtime: (\w+))?', header):
@@ -100,4 +100,12 @@ if __name__ == '__main__':
 
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('dest', type=Path)
-    index(parser.parse_args().dest)
+    parser.add_argument('--embed', type=Path)
+    args = parser.parse_args()
+    index(args.dest)
+    if args.embed:
+        code = ['#include "Installer/OpcodeCatalog.h"', 'namespace stories::install', '{']
+        for symbol, file in [('OpcodeNames', 'opcodes.txt'), ('OpcodeAliases', 'opcode_aliases.txt')]:
+            literal = json.dumps((args.dest / file).read_bytes().decode('ascii'))
+            code.append(f'    const std::string_view {symbol} = {literal};')
+        args.embed.write_text('\n'.join(code + ['}', '']), encoding='ascii')

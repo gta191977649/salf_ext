@@ -4,7 +4,7 @@
 #include "Core/Game.h"
 #include "Renderer/Coronas.h"
 
-namespace vcs::host
+namespace stories::host
 {
     namespace
     {
@@ -97,12 +97,16 @@ namespace vcs::host
         LogLine("WATER dictionary=%s surface=%d wake=%d", path.string().c_str(), !!m_pSurface, !!m_pWake);
     }
 
-    void* CWaterRender::ParticleRaster(const char* name) const
+    void* CWaterRender::ParticleTexture(const char* name) const
     {
         if (!m_pDictionary)
             return nullptr;
-        const auto texture =
-            reinterpret_cast<void**(__cdecl*)(void*, const char*)>(sa::addr::FindTexture)(m_pDictionary, name);
+        return reinterpret_cast<void*(__cdecl*)(void*, const char*)>(sa::addr::FindTexture)(m_pDictionary, name);
+    }
+
+    void* CWaterRender::ParticleRaster(const char* name) const
+    {
+        auto texture = static_cast<void**>(ParticleTexture(name));
         return texture ? *texture : nullptr;
     }
 
@@ -146,4 +150,4 @@ namespace vcs::host
         if (getState(1, &raster) && raster == m_pSurface)
             m_nShaded += m_Level.Shade(vertices);
     }
-} // namespace vcs::host
+} // namespace stories::host

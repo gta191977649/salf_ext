@@ -1,9 +1,46 @@
 #include "Core/Game.h"
-#include "Scripts/ScriptSignatures.h"
-namespace vcs
+#include "Game/VCS/ScriptCommands.h"
+#include "Entities/Weapon.h"
+#include "Platform/SA/GameAudio.h"
+#include "Game/VCS/ScriptSignatures.h"
+namespace stories
 {
+    using enum stories::vcs::eScriptCommands;
     namespace
     {
+        void CheckProfiles(CWorld& world, int handle, std::ostream& out)
+        {
+            using namespace sa::addr;
+            auto vehicle = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(handle);
+            Require(vehicle, "smoke vehicle unavailable");
+            const auto slot = *reinterpret_cast<uint16_t*>(vehicle + EntityModelOffset);
+            const auto& h = world.m_ModelInfo.m_Vehicles.at(slot).handling;
+            auto live = *reinterpret_cast<u8**>(vehicle + VehicleHandling);
+            Require(live && *reinterpret_cast<float*>(vehicle + PhysicalMass) == h.mass &&
+                        *reinterpret_cast<float*>(vehicle + PhysicalTurnMass) == h.turn &&
+                        *reinterpret_cast<float*>(live + HandlingAcceleration) == h.acceleration &&
+                        *reinterpret_cast<float*>(live + HandlingBrake) == h.brake &&
+                        *reinterpret_cast<float*>(live + HandlingTraction) == h.traction &&
+                        live[HandlingGears] == h.gears &&
+                        !memcmp(live + HandlingTransmission, h.ratios.data(), sizeof(h.ratios)),
+                    "live vehicle handling mismatch");
+            unsigned profiles = 0;
+            for (const auto& [type, w] : world.m_ModelInfo.m_Weapons)
+            {
+                auto info = reinterpret_cast<u8*(__cdecl*)(int, int)>(GetWeaponInfo)(type, 1);
+                Require(
+                    info && *reinterpret_cast<int*>(info + WeaponModel) == world.m_ModelInfo.GetModelId(w.model) &&
+                        *reinterpret_cast<float*>(info + WeaponRange) == w.range &&
+                        *reinterpret_cast<float*>(info + WeaponTargetRange) == w.range &&
+                        *reinterpret_cast<u32*>(info + WeaponClipDamage) == (u32(w.clip) | u32(w.damage) << 16),
+                    "live weapon profile mismatch");
+                ++profiles;
+            }
+            out << "SMOKE profiles=" << profiles << " handling=" << slot << " gears=" << h.gears
+                << " mass=" << h.mass << "\n"
+                << std::flush;
+        }
+
         // Exercise native parameter consumption without touching mission locals, IP or IF state.
         void CheckLocateCommands(CWorld& world, int bike, std::ostream& out)
         {
@@ -17,7 +54,7 @@ namespace vcs
             Require(object >= 0, "missing smoke test object");
             const int player = world.m_Player.m_nActor;
             const auto p = world.GetPosition(player);
-            CRunningScript scratch;
+            scm::CRunningScript scratch;
             unsigned count = 0;
             for (auto [first, last] : {std::pair{0x46, 0x47},
                                        {0x53, 0x54},
@@ -30,17 +67,17 @@ namespace vcs
             {
                 for (int op = first; op <= last; ++op)
                 {
-                    tScriptCommand q;
+                    scm::tScriptCommand q;
                     q.op = op;
                     const int subject =
                         op >= 0x304 ? object : ((op >= 0x100 && op <= 0x105) || first == 0x53 ? bike : player);
-                    q.args.push_back({SCRIPT_VAR(subject)});
+                    q.args.push_back({scm::SCRIPT_VAR(subject)});
                     const int arity = operandCounts[op];
-                    auto add = [&](float value) { q.args.push_back({SCRIPT_VAR::FromFloat(value)}); };
+                    auto add = [&](float value) { q.args.push_back({scm::SCRIPT_VAR::FromFloat(value)}); };
                     if ((op >= 0x86 && op <= 0x88) || (op >= 0x8f && op <= 0x91) || first == 0x132 ||
                         first == 0x2c1)
                     {
-                        q.args.push_back({SCRIPT_VAR(first == 0x132 ? bike : first == 0x2c1 ? object : player)});
+                        q.args.push_back({scm::SCRIPT_VAR(first == 0x132 ? bike : first == 0x2c1 ? object : player)});
                         while (q.args.size() < arity - 1)
                             add(10.f);
                     }
@@ -56,7 +93,7 @@ namespace vcs
                         if (arity == 8)
                             add(box ? p.z + 10.f : 10.f);
                     }
-                    q.args.push_back({SCRIPT_VAR(0)});
+                    q.args.push_back({scm::SCRIPT_VAR(0)});
                     Require(q.args.size() == arity && world.ProcessLocateCommands(scratch, q),
                             "invalid location probe");
                     const bool inside = scratch.m_bCondition;
@@ -144,6 +181,7 @@ namespace vcs
                 m_Output << "SMOKE bike=" << bike << " valid=" << b.IsVehicleValid(bike) << "\n" << std::flush;
                 if (b.IsVehicleValid(bike))
                 {
+                    CheckProfiles(b, bike, m_Output);
                     CheckLocateCommands(b, bike, m_Output);
                     b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_WARP_CHAR_INTO_CAR, b.m_Player.m_nActor, bike);
                 }
@@ -195,10 +233,33 @@ namespace vcs
                     b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, b.m_Player.m_nActor, 22);
                 }
             }
+            if (m_nSmokeFrame == 655)
+            {
+                // Exercise the shared rifle action with the VCS heavy weapon model.
+                const int type = CWeapon::Resolve(b.m_ScriptEngine, 34);
+                Require(type == 31, "missing heavy weapon model");
+                b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GIVE_WEAPON_TO_CHAR, b.m_Player.m_nActor, type, 100);
+                b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, b.m_Player.m_nActor, type);
+            }
+            // SA finishes changing the active weapon on subsequent frames.
+            if (m_nSmokeFrame == 695)
+                CWeapon::ApplyModel(b.m_Player.m_nActor, 34);
+            if (m_nSmokeFrame == 620 || m_nSmokeFrame == 645 || m_nSmokeFrame == 696)
+            {
+                // Exercise the actual SA weapon sound event, without firing a projectile.
+                auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(b.m_Player.m_nActor);
+                Require(ped && ped[sa::addr::PedActiveWeaponSlot] < 13, "missing audio test ped");
+                auto weapon =
+                    ped + sa::addr::PedWeapons + ped[sa::addr::PedActiveWeaponSlot] * sa::addr::WeaponSize;
+                m_Output << "SMOKE active weapon=" << *reinterpret_cast<int*>(weapon) << "\n";
+                reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::PedWeaponAudioEvent)(
+                    ped + sa::addr::PedWeaponAudio, sa::addr::WeaponFireEvent);
+                m_Output << "SMOKE weapon audio event\n" << std::flush;
+            }
             if (m_nSmokeFrame == 652)
                 VcsSnapshot(210006);
-            if (m_nSmokeFrame == 660)
+            if (m_nSmokeFrame == 720)
                 m_Output << "SMOKE end\n" << std::flush;
         }
     }
-} // namespace vcs
+} // namespace stories

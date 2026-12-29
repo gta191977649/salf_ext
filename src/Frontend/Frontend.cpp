@@ -5,7 +5,7 @@
 #include "Frontend/SavePages.h"
 #include "Frontend/LoadingScreen.h"
 #include "Debug/Probe.h"
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     MenuCallback startProcess, pauseProcess, startDraw, pauseDraw;
     using Option = void(__thiscall*)(void*, int, bool*, int);
@@ -39,7 +39,7 @@ namespace vcs::host::setup
     {
         AppendTitle();
         originalList(self, title);
-        if (screen == 7 && probe::enabled && strstr(GetCommandLineA(), " -vcs-menu-test"))
+        if (screen == 7 && probe::enabled && strstr(GetCommandLineA(), " -stories-menu-test"))
         {
             static int frames = 0;
             if (++frames == 6)
@@ -165,6 +165,8 @@ namespace vcs::host::setup
         }
         if (phase == Complete)
         {
+            // Keep the directory watch on the persistent frontend thread.
+            j.WatchInstallation();
             if (fromPause)
             {
                 confirming = true;
@@ -281,11 +283,22 @@ namespace vcs::host::setup
         }
         else
         {
-            line(.796f, .35f, label.c_str());
+            if (const auto split = label.find('\n'); split != std::string::npos)
+            {
+                line(.781f, .31f, label.substr(0, split).c_str());
+                line(.833f, .31f, label.c_str() + split + 1);
+            }
+            else if (label.starts_with("Missing converted files:"))
+            {
+                line(.781f, .31f, "VCS installation is incomplete");
+                line(.833f, .31f, "See the log for missing files");
+            }
+            else
+                line(.796f, .35f, label.c_str());
             line(.90f, .36f, j.m_bNeedsConsent ? "Enter - Back up and repair    ESC - Back" : "ESC - Back");
         }
         reinterpret_cast<void(__cdecl*)()>(sa::addr::DrawFonts)();
-        if (probe::enabled && strstr(GetCommandLineA(), " -vcs-menu-test") && j.m_pTexture && progress >= 1)
+        if (probe::enabled && strstr(GetCommandLineA(), " -stories-menu-test") && j.m_pTexture && progress >= 1)
         {
             static bool recorded = false;
             if (!recorded)
@@ -350,4 +363,4 @@ namespace vcs::host::setup
         }
     }
 
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

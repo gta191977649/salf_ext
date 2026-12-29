@@ -1,16 +1,18 @@
 #include "Core/Game.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "Platform/SA/Host.h"
-namespace vcs
+namespace stories
 {
+    using enum stories::vcs::eScriptCommands;
     // Use a private script image so the exercised mission remains unloaded in the live VM.
     static void CheckScriptAudio(std::ostream& log)
     {
-        CScriptImage image;
+        scm::CScriptImage image;
         image.Load(fs::path(rootDir) / "data", true);
         image.LoadMission(44);
-        auto scripts = std::make_unique<CTheScripts>(image, log, eScriptMode::Gameplay);
+        auto scripts = std::make_unique<scm::CTheScripts>(image, log, scm::eScriptMode::Gameplay);
         auto radio = std::make_unique<CAERadioTrackManager>(*scripts);
-        CRunningScript thread;
+        scm::CRunningScript thread;
         auto issue = [&](u32 pc, unsigned id)
         {
             thread.m_nCurrentIP = pc;
@@ -58,7 +60,7 @@ namespace vcs
         // start the empire thread or change any mission variables or cash.
         auto dispatch = [&](u32 pc, unsigned opcode, unsigned slot, int value)
         {
-            CRunningScript scratch;
+            scm::CRunningScript scratch;
             scratch.m_nCurrentIP = pc;
             scratch.m_aLocalVars.at(slot) = value;
             const auto command = vm.ReadCommand(scratch);
@@ -96,7 +98,7 @@ namespace vcs
                 // Leave the command unbound in a separate VM to exercise the
                 // gameplay policy without disabling any real engine handlers.
                 std::ostringstream diagnostics;
-                auto isolated = std::make_unique<CTheScripts>(vm.m_Image, diagnostics, eScriptMode::Gameplay);
+                auto isolated = std::make_unique<scm::CTheScripts>(vm.m_Image, diagnostics, scm::eScriptMode::Gameplay);
                 isolated->m_CanSuspendWorker = m_pScripts->m_CanSuspendWorker;
                 auto& root = *isolated->m_VM.m_Active.front();
                 root.m_nCurrentIP = 0x79c0;
@@ -114,7 +116,7 @@ namespace vcs
                          << "\n" << std::flush;
                 // Replay real resident calls against the host with private locals.
                 // These diagnostics must not pollute the strict session's counts.
-                isolated->m_Dispatch = [&](CRunningScript& t, const tScriptCommand& d)
+                isolated->m_Dispatch = [&](scm::CRunningScript& t, const scm::tScriptCommand& d)
                 {
                     return world.ProcessScriptCommand(t, d);
                 };
@@ -127,14 +129,14 @@ namespace vcs
                         root.m_bCondition = true;
                         root.m_nLogic = 3;
                         const auto expected = isolated->m_VM.ReadCommand(root);
-                        Require(expected.op == unsigned(op) && isolated->m_VM.ProcessNextCommand(root) == CScriptVM::Continue &&
+                        Require(expected.op == unsigned(op) && isolated->m_VM.ProcessNextCommand(root) == scm::CScriptVM::Continue &&
                                     root.m_nCurrentIP == expected.next && root.m_bCondition && root.m_nLogic == 3 &&
-                                    isolated->m_Status == eOpcodeStatus::Missing &&
-                                    isolated->m_Severity == (op == 0x41f ? eScriptSeverity::Info : eScriptSeverity::Warning),
+                                    isolated->m_Status == scm::eOpcodeStatus::Missing &&
+                                    isolated->m_Severity == (op == 0x41f ? scm::eScriptSeverity::Info : scm::eScriptSeverity::Warning),
                                 "optional call interrupted the worker or changed its comparison");
                     }
                     m_Output << "SCM_TEST gameplay op=" << std::hex << op << std::dec << " hits="
-                             << isolated->m_Unsupported.at(op) << " severity=" << CScriptOpcodePolicy::Name(isolated->m_Severity)
+                             << isolated->m_Unsupported.at(op) << " severity=" << scm::CScriptOpcodePolicy::Name(isolated->m_Severity)
                              << " advanced=1 console=" << m_View.m_bConsole << "\n";
                 }
                 Require(isolated->m_Reported.size() == 3 && !m_View.m_bConsole, "optional call spam or console interruption");
@@ -165,6 +167,71 @@ namespace vcs
         VcsSnapshot(661002);
         m_Output << "PAGER_TEST passed\n" << std::flush;
         m_bTestPager = false;
+    }
+
+    void CGame::TestEnemyCommand(unsigned frame)
+    {
+        auto& world = *m_pWorld;
+        auto& engine = world.m_ScriptEngine;
+        if (frame == 418)
+        {
+            // Disposable SA actors only. Leave the original script, locals and objectives untouched.
+            const auto& scripts = world.m_Scripts.m_VM.m_Active;
+            auto active = std::find_if(scripts.begin(), scripts.end(), [](const auto& t)
+                                       { return t->m_bMissionScoped && !t->m_bFinished && !t->m_bSuspended; });
+            Require(active != scripts.end(), "console test needs an active mission");
+            const auto owner = (*active)->m_nOwnerId;
+            const auto at = world.GetPosition(world.m_Player.m_nActor);
+            constexpr int model = 14;
+            engine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, model);
+            engine.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
+            Require(engine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model), "console test actor model");
+            for (unsigned i = 0; i < m_aConsolePeds.size(); ++i)
+            {
+                auto& [ped, blip] = m_aConsolePeds[i];
+                engine.ExecuteCommand(sa::COMMAND_CREATE_CHAR, 4, model, at.x + 2.f * i, at.y + 4.f, at.z,
+                                      sa::tScriptOutput{0});
+                ped = engine.GetResult();
+                Require(ped > 0 && engine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, ped), "console test ped");
+                world.m_Peds.m_Peds.Register(ped, owner);
+                engine.ExecuteCommand(sa::COMMAND_TASK_STAND_STILL, ped, -1);
+                engine.ExecuteCommand(sa::COMMAND_ADD_BLIP_FOR_CHAR, ped, sa::tScriptOutput{0});
+                blip = engine.GetResult();
+                Require(blip != -1, "console test blip");
+                world.m_Markers.AddPedBlip(blip, owner, ped);
+                m_Output << "ENEMY_TEST index=" << i << " ped=" << ped << "\n";
+            }
+            engine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, model);
+            const int hidden = m_aConsolePeds[2].blip, friendly = m_aConsolePeds[3].blip;
+            world.m_Markers.SetDisplay(hidden, 0);
+            engine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, hidden, 0);
+            world.m_Markers.SetPedBlipColour(friendly, 2);
+            engine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_COLOUR, friendly, 3);
+            return;
+        }
+
+        const bool quick = frame == 1020;
+        for (unsigned i = 0; i < m_aConsolePeds.size(); ++i)
+        {
+            const auto [ped, blip] = m_aConsolePeds[i];
+            Require(world.IsPedValid(ped), "console test lost actor");
+            const bool dead = engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, ped);
+            m_Output << "ENEMY_TEST input=" << (quick ? "T" : "F10") << " index=" << i << " dead=" << dead << "\n";
+            Require(dead == (i < (quick ? 3u : 2u)), "console enemy selection or death task");
+            if (quick)
+            {
+                world.m_Markers.RemoveBlip(blip);
+                engine.ExecuteCommand(sa::COMMAND_REMOVE_BLIP, blip);
+                world.m_Peds.m_Peds.Remove(ped);
+                engine.ExecuteCommand(sa::COMMAND_DELETE_CHAR, ped);
+            }
+        }
+        if (!quick)
+        {
+            const int blip = m_aConsolePeds[2].blip;
+            world.m_Markers.SetDisplay(blip, 3);
+            engine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, blip, 3);
+        }
     }
 
     void CGame::ConsoleTest()
@@ -213,7 +280,7 @@ namespace vcs
         {
         case 1:
             for (const auto& line : m_View.m_Feed.Lines())
-                if (line.tone == eFeedTone::Success)
+                if (line.tone == debug::eFeedTone::Success)
                     m_Output << "QUICK_TEST created=" << line.count << " " << line.text << "\n";
             VcsTestMessage(WM_KEYDOWN, 'T');
             VcsTestMessage(WM_CHAR, 't');
@@ -296,6 +363,7 @@ namespace vcs
         case 300:
         case 320:
         case 342:
+        case 366:
             VcsTestMessage(WM_KEYDOWN, 'T');
             VcsTestMessage(WM_CHAR, 't');
             VcsTestMessage(WM_KEYUP, 'T');
@@ -335,12 +403,13 @@ namespace vcs
             break;
         case 335:
             m_Output << "QUICK_TEST clear=" << m_View.m_Feed.Lines().empty() << "\n";
-            CDebugLog::Enable(true);
+            debug::CDebugLog::Enable(true);
             for (int i = 0; i < 14; ++i)
-                CDebugLog::Warning("Console test line " + std::to_string(i));
+                debug::CDebugLog::Warning("Console test line " + std::to_string(i));
             for (int i = 0; i < 23; ++i)
                 host::LogLine("WARNING console test host");
-            m_Output << "RESOURCE ERROR console test stream\n";
+            // Keep the simulated error identifiable in runtime and progress reports.
+            m_Output << "QUICK_TEST ERROR console test stream\n";
             break;
         case 338:
             for (const auto& line : m_View.m_Feed.Lines())
@@ -355,21 +424,21 @@ namespace vcs
             break;
         case 341:
             tap(VK_END);
-            CDebugLog::Enable(m_View.m_bFeed);
+            debug::CDebugLog::Enable(m_View.m_bFeed);
             break;
         case 354:
         {
             // Exercise a real optional instruction without touching the strict
             // session's script state, opcode counters or exported TSV.
             std::ostringstream log;
-            auto vm = std::make_unique<CTheScripts>(m_pScripts->m_VM.m_Image, log, eScriptMode::Gameplay);
+            auto vm = std::make_unique<scm::CTheScripts>(m_pScripts->m_VM.m_Image, log, scm::eScriptMode::Gameplay);
             auto& root = *vm->m_VM.m_Active.front();
             for (int i = 0; i < 23; ++i)
             {
                 root.m_nCurrentIP = 0x37931;
                 auto command = vm->m_VM.ReadCommand(root);
-                Require(vm->m_VM.ProcessNextCommand(root) == CScriptVM::Continue &&
-                            vm->m_Status == eOpcodeStatus::Missing && vm->m_Severity == eScriptSeverity::Warning,
+                Require(vm->m_VM.ProcessNextCommand(root) == scm::CScriptVM::Continue &&
+                            vm->m_Status == scm::eOpcodeStatus::Missing && vm->m_Severity == scm::eScriptSeverity::Warning,
                         "feed probe did not produce a warning");
                 m_View.QueueOpcode(root, command, vm->m_Status, vm->m_Severity);
             }
@@ -377,21 +446,83 @@ namespace vcs
         }
         case 360:
             for (const auto& line : m_View.m_Feed.Lines())
-                if (line.tone == eFeedTone::Warning)
+                if (line.tone == debug::eFeedTone::Warning)
                     m_Output << "QUICK_TEST warning=" << line.count << " " << line.text << "\n";
             VcsSnapshot(310019);
             break;
+        case 371:
+        {
+            std::set<int> ids;
+            for (const auto& [name, id] : m_View.m_Ui->m_Vehicles)
+                ids.insert(id);
+            m_Output << "CAR_TEST mapped=" << ids.size() << "\n";
+            for (auto ch : std::string("ca"))
+                VcsTestMessage(WM_CHAR, ch);
+            break;
         }
-        if (f > 360 && !m_Captures.contains(310018))
+        case 373:
+        case 378:
+            tap(VK_TAB);
+            break;
+        case 376:
+            for (auto ch : std::string("fern"))
+                VcsTestMessage(WM_CHAR, ch);
+            break;
+        case 382:
+            m_Output << "CAR_TEST completed=" << m_View.m_Ui->m_QuickBuffer << "\n";
+            tap(VK_RETURN);
+            break;
+        case 391:
+            for (const auto& line : m_View.m_Feed.Lines())
+                if (line.tone == debug::eFeedTone::Success)
+                    m_Output << "CAR_TEST quick=" << line.text << "\n";
+            tap(VK_F10);
+            break;
+        case 418:
+        case 1020:
+            TestEnemyCommand(f);
+            break;
+        case 720:
+            TestEnemyCommand(f);
+            tap('T');
+            break;
+        case 424:
+            tap(VK_F10);
+            break;
+        case 520:
+        {
+            auto& engine = m_pWorld->m_ScriptEngine;
+            for (const auto& item : m_View.m_Ui->System().Items())
+            {
+                int id, model, handle;
+                if (std::sscanf(item.m_Data.c_str(), "Spawned %*s (VCS %d, SA %d, handle %d)", &id, &model,
+                                &handle) != 3 || !engine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, handle))
+                    continue;
+                engine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, handle, sa::tScriptOutput{0});
+                const auto actual = engine.GetResult();
+                const auto player = m_pWorld->GetPosition(m_pWorld->m_Player.m_nActor);
+                const auto vehicle = m_pWorld->GetPosition(handle, true);
+                const float distance = (vehicle - player).GetLength();
+                const auto clear = reinterpret_cast<bool(__cdecl*)(const CVector&, const CVector&, bool, bool,
+                    bool, bool, bool, bool, bool)>(sa::addr::GetIsLineOfSightClear);
+                const bool visible = clear(player, vehicle, true, false, false, true, true, false, false);
+                m_Output << "CAR_TEST vcs=" << id << " actual=" << actual << " distance=" << distance
+                         << " owned=" << m_pWorld->m_Vehicles.m_Cars.Contains(handle) << " clear=" << visible
+                         << " dz=" << (vehicle.z - player.z) << "\n" << std::flush;
+            }
+            break;
+        }
+        }
+        if (f > 1020 && !m_Captures.contains(310018))
         {
             const auto& lines = m_View.m_Feed.Lines();
             if (!lines.empty())
             {
                 const auto age = GetTickCount64() - lines.back().time;
-                if (age >= CDebugFeed::HoldMs + CDebugFeed::FadeMs / 2 && m_Captures.insert(310017).second)
+                if (age >= debug::CDebugFeed::HoldMs + debug::CDebugFeed::FadeMs / 2 && m_Captures.insert(310017).second)
                 {
                     VcsSnapshot(310017);
-                    m_Output << "QUICK_TEST fading=" << CDebugFeed::Alpha(age) << "\n";
+                    m_Output << "QUICK_TEST fading=" << debug::CDebugFeed::Alpha(age) << "\n";
                 }
             }
             else if (m_Captures.insert(310018).second)
@@ -428,5 +559,12 @@ namespace vcs
         cmd(306, "bogus_scm_command");
         cmd(326, "clear");
         cmd(348, "stats");
+        cmd(394, "kill all");
+        cmd(398, "car invalid_vehicle");
+        cmd(405, "car SANCHZE");
+        cmd(409, "car sa");
+        cmd(414, "car speeder");
+        cmd(420, "kill enemy");
+        cmd(728, "kill enemy");
     }
-} // namespace vcs
+} // namespace stories

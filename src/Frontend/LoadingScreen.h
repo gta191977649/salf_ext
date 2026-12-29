@@ -2,7 +2,8 @@
 #include "Platform/SA/Host.h"
 #include "Renderer/TimeCycle.h"
 #include <atomic>
-namespace vcs::host::setup
+#include <memory>
+namespace stories::host::setup
 {
     enum eLoadingPhase
     {
@@ -27,14 +28,20 @@ namespace vcs::host::setup
         std::thread m_aThread;
         install::Overrides m_NextMods;
         bool m_bHeld = false, m_bNeedsConsent = false;
-        fs::path m_Root = TEST_ROOT "\\update\\gtavcs";
+        fs::path m_Root = CFileMgr::Game;
         void Update(std::string message, int value);
         void Begin(bool consent = false);
+        void WatchInstallation();
         static void InstallSplashDraw();
         void ReleaseSplashes();
         void* SplashTexture(unsigned slot);
 
     private:
+        using ChangeHandle = std::unique_ptr<void, decltype(&FindCloseChangeNotification)>;
+        ChangeHandle m_Changes{nullptr, FindCloseChangeNotification};
+        fs::path m_VerifiedRoot;
+        bool CanReuseInstallation();
+
         struct tSplash
         {
             void* dictionary = nullptr;
@@ -46,4 +53,4 @@ namespace vcs::host::setup
     };
     CLoadingScreen& GetLoadingScreen();
 
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

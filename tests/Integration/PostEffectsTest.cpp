@@ -17,7 +17,7 @@ namespace
 
     // A uniform input removes texture filtering from the reference calculation.
     // Each GS sprite still truncates before the next one reads its result.
-    DWORD ReferencePixel(const vcs::CTimeCycle::Row& row, DWORD input = 0x406890)
+    DWORD ReferencePixel(const stories::CTimeCycle::Row& row, DWORD input = 0x406890)
     {
         DWORD colour = 0;
         for (int channel = 0; channel < 3; ++channel)
@@ -38,7 +38,18 @@ namespace
     }
 
     // Exercise the real D3D9 shader path on a hidden window without a game session.
-    void Verify(IDirect3DDevice9* device, vcs::CPostEffects& post, unsigned width, unsigned height)
+    DWORD ReferenceDisplay(DWORD colour)
+    {
+        const double r = colour >> 16, g = (colour >> 8) & 255, b = colour & 255;
+        const double y = (.299 * r + .587 * g + .114 * b) * 219 / 255 + 16;
+        const double cb = (-.168736 * r - .331264 * g + .5 * b) * 1.23;
+        const double cr = (.5 * r - .418688 * g - .081312 * b) * 1.23;
+        auto channel = [](double v) { return DWORD(std::round(std::clamp(v, 0., 255.))); };
+        return (channel(y + 1.402 * cr) << 16) | (channel(y - .344136 * cb - .714136 * cr) << 8) |
+               channel(y + 1.772 * cb);
+    }
+
+    void Verify(IDirect3DDevice9* device, stories::CPostEffects& post, unsigned width, unsigned height)
     {
         ComPtr<IDirect3DSurface9> target, depth, pixels;
         Check(SUCCEEDED(device->GetRenderTarget(0, &target)) &&
@@ -46,7 +57,7 @@ namespace
                   SUCCEEDED(device->CreateOffscreenPlainSurface(width, height, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM,
                                                                 &pixels, nullptr)),
               "readback allocation");
-        vcs::CTimeCycle::Row row{};
+        stories::CTimeCycle::Row row{};
         bool trails = true, sanAndreas = false, grade = false;
         auto frame = [&](unsigned ms, DWORD colour, int area = 0, bool cutscene = false, bool split = false)
         {
@@ -62,7 +73,7 @@ namespace
             bool rendered = sanAndreas ? post.RenderTrails(device, ms, area, cutscene)
                                        : post.Render(device, row, ms, area, cutscene, trails);
             if (grade)
-                Check(post.GradeDisplay(device), "YPbPr pass");
+                Check(post.GradeDisplay(device), "YCbCr correction pass");
             Check(SUCCEEDED(device->EndScene()) && rendered, "render");
             ComPtr<IDirect3DSurface9> current, z;
             D3DVIEWPORT9 view{};
@@ -84,6 +95,26 @@ namespace
             return value;
         };
         const unsigned mid = width / 2;
+        auto security = [&](unsigned ms)
+        {
+            Check(SUCCEEDED(device->ColorFill(target.Get(), nullptr, 0x404040)) &&
+                      SUCCEEDED(device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE)) &&
+                      SUCCEEDED(device->BeginScene()) && post.DrawSecurityCamera(device, ms) &&
+                      SUCCEEDED(device->EndScene()), "security camera render");
+            DWORD blend{};
+            Check(SUCCEEDED(device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend)) && !blend &&
+                      SUCCEEDED(device->GetRenderTargetData(target.Get(), pixels.Get())), "camera state restore");
+            return pixel(mid);
+        };
+        const auto initial = security(0);
+        const auto sweep = security(1024);
+        const auto wrapped = security(2048);
+        Check(((sweep >> 8) & 255) > (sweep & 255) && ((wrapped >> 8) & 255) == (wrapped & 255) &&
+                  security(0) == initial,
+              "security camera green sweep and field timing");
+        Check(SUCCEEDED(device->ColorFill(target.Get(), nullptr, 0xffffff)) && post.GradeDisplay(device) &&
+                  SUCCEEDED(device->GetRenderTargetData(target.Get(), pixels.Get())) && pixel(mid) == 0xebebeb,
+              "standalone display correction without the world pipeline");
         frame(10, 0x808080);
         Check(pixel(mid) == 0x808080, "neutral");
         frame(40, 0);
@@ -134,20 +165,22 @@ namespace
         row = {};
         grade = true;
         trails = false;
+        frame(795, 0);
+        Check(pixel(mid) == 0x101010, "YCbCr black pedestal");
         frame(800, 0x2060a0);
-        Check(pixel(mid) == 0x2060a0, "full-range YPbPr independent of Trails");
+        Check(pixel(mid) == 0x1867b6, "YCbCr independent of Trails");
         frame(805, 0xdb6d00);
-        Check(pixel(mid) == 0xdb6d00, "EXTRASUNNY halo retains its original chroma");
+        Check(pixel(mid) == 0xed6600, "YCbCr golden halo and final RGB clipping");
         frame(810, 0x808080);
-        Check(pixel(mid) == 0x808080, "YPbPr neutral grey");
+        Check(pixel(mid) == 0x7e7e7e, "YCbCr neutral grey");
         trails = true;
         frame(820, 0x2060a0);
-        Check(pixel(mid) == 0x2060a0, "full-range YPbPr with Trails");
+        Check(pixel(mid) == 0x1867b6, "YCbCr with Trails");
         grade = false;
         frame(830, 0);
-        Check(pixel(mid) == 0x030b13, "YPbPr display output excluded from history");
+        Check(pixel(mid) == 0x030b13, "YCbCr display output excluded from history");
         post.ClearHistory();
-        vcs::CTimeCycle time;
+        stories::CTimeCycle time;
         time.LoadTimeCycle("build/sandbox/update/gtavcs/data/timecyc.dat");
         const auto& dawn = time.m_aTable[4 * 24 + 6];
         row = dawn;
@@ -158,32 +191,33 @@ namespace
                 grade = display;
                 post.ClearHistory();
                 frame(840, input);
-                Check(pixel(mid) == ReferencePixel(row, input), "06:00 GS colour and full-range output");
+                const DWORD world = ReferencePixel(row, input);
+                Check(pixel(mid) == (display ? ReferenceDisplay(world) : world), "06:00 GS and display colour");
             }
         }
         grade = false;
         post.ClearHistory();
-        const auto sun = vcs::CCoronas::SunRadii(dawn, .2722f);
+        const auto sun = stories::CCoronas::SunRadii(dawn, .2722f);
         Check(std::abs(sun.core - 184.4976f) < .001f && std::abs(sun.halo - 346.8f) < .001f && dawn[21] == 255 &&
                   dawn[22] == 255 && dawn[23] == 0 && dawn[24] == 219 && dawn[25] == 109 && dawn[26] == 0,
               "SkyGfx-VCS EXTRASUNNY 06:00 coronas");
-        Check(vcs::CCoronas::SunRadii(dawn, -.2f).core == 0.f && vcs::CCoronas::SunRadii(dawn, 0.f).core > 0.f &&
-                  vcs::CCoronas::SunRadii(dawn, 0.f).halo == 0.f,
+        Check(stories::CCoronas::SunRadii(dawn, -.2f).core == 0.f && stories::CCoronas::SunRadii(dawn, 0.f).core > 0.f &&
+                  stories::CCoronas::SunRadii(dawn, 0.f).halo == 0.f,
               "sun horizon gates");
-        Check(std::abs(vcs::CCoronas::SunScale(640.f, 70.f, 70.f, 150.f) - 3.2f) < .001f &&
-                  std::abs(vcs::CCoronas::SunScale(1280.f, 70.f, 86.067f, 150.f) - 4.8f) < .001f,
+        Check(std::abs(stories::CCoronas::SunScale(640.f, 70.f, 70.f, 150.f) - 3.2f) < .001f &&
+                  std::abs(stories::CCoronas::SunScale(1280.f, 70.f, 86.067f, 150.f) - 4.8f) < .001f,
               "PS2 sun projection at 4:3 and 16:9");
-        using vcs::CClouds;
+        using stories::CClouds;
         Check(CClouds::SunLight(63.99f, 0, 0, 1).blocked && !CClouds::SunLight(64, 0, 0, 0).blocked &&
                   CClouds::SunLight(212, 0, 0, 0).red && !CClouds::SunLight(213, 0, 0, 0).red &&
                   CClouds::SunLight(479, 0, 0, 0).strength > 0 && CClouds::SunLight(480, 0, 0, 0).strength == 0,
               "PS2 cloud mask, highlight and tint boundaries");
         const auto sunrise = time.SunDirection(300.f), morning = time.SunDirection(540.f);
         const auto noon = time.SunDirection(720.f), sunset = time.SunDirection(1140.f);
-        Check((sunrise - vcs::CVector{.6912f, .7156f, .1010f}).GetLength() < .0002f &&
-                  (morning - vcs::CVector{.5650f, .6305f, .5322f}).GetLength() < .0002f &&
-                  (noon - vcs::CVector{0, .5812f, .8137f}).GetLength() < .0002f &&
-                  (sunset - vcs::CVector{-.6912f, .7156f, .1010f}).GetLength() < .0002f,
+        Check((sunrise - stories::CVector{.6912f, .7156f, .1010f}).GetLength() < .0002f &&
+                  (morning - stories::CVector{.5650f, .6305f, .5322f}).GetLength() < .0002f &&
+                  (noon - stories::CVector{0, .5812f, .8137f}).GetLength() < .0002f &&
+                  (sunset - stories::CVector{-.6912f, .7156f, .1010f}).GetLength() < .0002f,
               "PS2 solar arc");
         time.m_State.old = time.m_State.next = 4;
         const auto surface = time.Sample(6, .25f);
@@ -236,7 +270,7 @@ int main()
         Check(SUCCEEDED(api->CreateDevice(0, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING, &params,
                                           &device)),
               "create device");
-        vcs::CPostEffects post;
+        stories::CPostEffects post;
         TestMeshRender(device.Get());
         Verify(device.Get(), post, 640, 448);
         post.Close();

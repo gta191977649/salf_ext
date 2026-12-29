@@ -22,6 +22,14 @@ python -B -m tools.Validation.story --require-first-two
 
 StoryTest uses the existing Soldier travel and vehicle assistance. It follows the contact point published by the script after the barracks exit. In the next mission it requests a normal cutscene skip after three seconds, enters the marked vehicle and travels to coordinate blips when control returns. The driver follows live enemy blips and assigns native SA shooting and melee tasks to the player. Between missions, the driver visits the nearest pistol pickup published by INITPU and logs the actual inventory before approaching the next contact. SA resolves hits, damage, pickups and death. No test command grants weapons, armour or health. Passenger entry remains under game control. It captures the first marked enemies after control returns. It does not write the script's globals, start a particular segment or advance the instruction pointer. Run MapTest separately. MapTest requests the SA pause map after the barracks exit. The lab captures BMP frames under build\sandbox\probe. The test must be stopped before starting another run.
 
+### Checking the return to Fort Baxter in Conduct Unbecoming
+
+Use the [campaign controls](test-build.md#campaign-controls). Enable `shots on` after the club scene and before returning with Mary. Drive into the objective with Mary in the passenger seat. Leave observation enabled through the trailer shots and the completion cue. The first approach marker can lie outside the entry trigger. Follow the road into the base.
+
+Run `python -B -m tools.Validation.check_base_return` from the project root. The checker expects the US vehicle branch. It checks movement, speech and gesture overlap, both aim commands, the walk away, and camera interpolation. Review frames beginning at `build/sandbox/probe/670000.bmp` for composition. Position and blend samples alone cannot verify the rendered pose.
+
+For a session started from a campaign checkpoint, also run `python -B -m tools.Validation.story --require-resumed JER_A03`. This separately checks the original segment and completion sequence. Record travel, boarding, and combat assistance when reporting results.
+
 ### Interpreting the first two missions
 
 The US disc stores Soldier as segment 7 and Cleaning House as segment 44. They share a resident routine that issues 01EB. Check for both the script call and a matching host key. A message on the HUD alone does not establish completion. The validator reads the offsets from the eight-byte-prefixed SCM and verifies SHA-256 over each loaded range.

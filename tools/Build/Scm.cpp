@@ -1,21 +1,22 @@
 #include "Scripts/Script.h"
+#include "Game/VCS/ScriptCommands.h"
 #include <iostream>
-using namespace vcs;
+using namespace stories;
 int main(int argc, char** argv)
 try
 {
-    CScriptImage im;
+    scm::CScriptImage im;
     im.Load(argc >= 3 ? argv[2] : "build/disc");
     std::string mode = argc > 1 ? argv[1] : "strict";
     if (mode == "scan")
     {
-        CScriptVM vm(im);
+        scm::CScriptVM vm(im);
         const bool all = argc > 3 && std::string(argv[3]) == "all";
         const int selected = argc > 3 && !all ? std::stoi(argv[3]) : -2;
         size_t total = 0;
         for (int id = -1; id < 101; id++)
         {
-            CRunningScript t;
+            scm::CRunningScript t;
             t.m_nMissionId = id;
             t.m_nCurrentIP = id == -1 ? (all ? 0 : im.m_nEntry) : im.m_Offsets[id];
             u32 end = im.m_Offsets[id + 1];
@@ -52,7 +53,7 @@ try
         return 0;
     }
     Require(mode == "strict" || mode == "audit", "expected strict, audit or scan");
-    CTheScripts run(im, std::cout, mode == "audit" ? eScriptMode::Exploration : eScriptMode::Strict);
+    scm::CTheScripts run(im, std::cout, mode == "audit" ? scm::eScriptMode::Exploration : scm::eScriptMode::Strict);
     try
     {
         for (int i = 0; i < (argc > 3 ? std::stoi(argv[3]) : 300) && !run.m_bEnded; i++)

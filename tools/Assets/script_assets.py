@@ -5,23 +5,25 @@ from tools.Assets.disc import ISO,Disc,ROOT,check,sha,inspect_scm
 from tools.Assets.player_assets import DiscFile,DIGESTS
 from tools.Assets.ide import ModelDefinitions
 from tools.Build.sandbox import SOURCE
-sys.path[:0]=['D:/dev/MTA-VCS/tools','D:/dev/mta_map_tools']
+if not getattr(sys, 'frozen', False):
+    sys.path[:0] = ['D:/dev/MTA-VCS/tools', 'D:/dev/mta_map_tools']
 import convert as cv,renderware
 from ps2 import GameData,Instance,u32
 from modelnames import NameRegistry
-from import_vcs_traffic import model_name_key
+from modelnames import model_hash as model_name_key
 OUT=ROOT/'build/script_assets'
 # Asset selection only. Runtime resolves negative operands through the original model-name directory.
 NATIVE_PICKUPS={'HEALTH','BODYARMOUR','INFO','BRIBE','KILLFRENZY','PICKUPSAVE'}
-def numeric_objects(scm):
-    """Find constant model arrays consumed by CREATE_OBJECT in the same segment."""
+def numeric_objects(scm, scanner=None, data=None, city_path=None):
+    """Collect object and pickup models, including shared display props."""
     import subprocess
     build = ROOT / "build"
-    check((build / "disc/main.scm").read_bytes() == scm, "object scan is for a different image")
-    scan = subprocess.check_output([build / "scm.exe", "scan", build / "disc", "all"], timeout=60)
+    data = data or build / 'disc'
+    check((data / 'main.scm').read_bytes() == scm, 'Wrong SCM source')
+    scan = subprocess.check_output([scanner or build / 'scm.exe', 'scan', data, 'all'], timeout=100)
     # Preserve map identity for models that are only forwarded through a call.
     # A second dedicated ID there would defeat matching of static IPL copies.
-    city = (build / "city/city.ide").read_text("latin1")
+    city = (city_path or build / 'city/city.ide').read_text('latin1')
     mapped = {int(mid) for mid in re.findall(r"(?im)^\s*\d+,\s*vcw(\d+),", city)}
     return referenced_models(scan.splitlines(), mapped)
 
@@ -44,7 +46,7 @@ def referenced_models(lines, mapped=frozenset()):
                 if name.startswith((b"$", b"@")) and name[1:].isdigit():
                     scope = scopes[segment] if name.startswith(b"@") else None
                     forwarded.update(values.get((segment, scope, int(name[1:])), ()))
-        if opcode not in (b"op=0092", b"op=01aa", b"op=02e2"):
+        if opcode not in (b"op=0092", b"op=01aa", b"op=013f", b"op=01f9", b"op=02e2"):
             continue
         create = opcode != b"op=02e2"
         dst = fields[4].split(b"=")[0]
@@ -77,8 +79,34 @@ def empire_models(elf, source):
         yield name.upper(), source[model_name_key(name.upper())]
 
 
-def export(extend=False):
-    iso=Disc(ISO)
+def collision_only_atomic(game, model, key, report):
+    """Build a non-rendering RW atomic for a script model with only resident COL."""
+    data = game.data
+    info = game.model(model)
+    col = u32(data, info + 20)
+    stream = struct.unpack_from("<II", data, game.streaming_table + model * 24 + 16)
+    flags, distance, timed = cv.draw_metadata(game, model, "high", None)
+    check(stream == (0xffffffff, 0) and data[info + 16] == 1 and col and not u32(data, info + 40)
+          and 0 < distance <= 1 and timed is None, f"Missing streamed script geometry for {model}")
+    sphere = struct.unpack_from("<4f", data, col)
+    check(sphere[3] > 0, f"Invalid resident collision sphere for {model}")
+    collision = cv.serialize_collision(key, data, col, report["surfaces"], 0)
+    check(collision, f"Missing collision for script atomic {model}")
+    # SA streaming requires an atomic. A transparent zero-area primitive
+    # contributes no surface. Keep the real PS2 sphere and collision shape.
+    bounds = (struct.unpack_from("<3f", data, col + 16), struct.unpack_from("<3f", data, col + 32), sphere)
+    dff = renderware.dff(key, [sphere[:3]] * 3, [(0., 0.)] * 3, [(0, 0, 0, 0)] * 3,
+                         [(0, 1, 2, 0)], [("", 2)], bounds=bounds)
+    # The SA IDE generator requires a minimum draw distance of four.
+    # This changes no pixels and does not expand the collision bounds.
+    flags.append("disable_backface_culling")
+    attrs = dict(lodDistance=max(4., distance), flags=",".join(flags), sourceDistance=distance)
+    return attrs, dff, collision, bounds
+
+
+def export(extend=False, *, iso_path=ISO, scanner=None, data=None, city_path=None, host=SOURCE, output=OUT):
+    OUT = output
+    iso=Disc(iso_path)
     scm=iso.file('MAIN.SCM')
     m=inspect_scm(scm)['model_table']+8
     p=m+12+2*u32(scm,m+8)
@@ -103,7 +131,7 @@ def export(extend=False):
     used=set(range(19000,19085))|set(range(4763,4804))|set(range(3136,3164))
     from tools.Build.mission_pack import OMITTED_MAP_DIRS
     excluded = set()
-    for ide in [*(SOURCE/'data').rglob('*.ide'),ROOT/'build/city/city.ide']:
+    for ide in [*(host/'data').rglob('*.ide'),city_path or ROOT/'build/city/city.ide']:
         pool = excluded if ide.parent.name.lower() in OMITTED_MAP_DIRS else used
         pool.update(map(int,re.findall(r'(?m)^\s*(\d+)[,\s]',ide.read_text('latin1'))))
     previous = []
@@ -126,23 +154,39 @@ def export(extend=False):
         requested = [(name, source[model_name_key(name)]) for name in sorted(names - NATIVE_PICKUPS)]
         requested.extend(empire_models(iso.file('SLUS_215.90'), source))
         named = {mid for _, mid in requested}
-        for mid in sorted(numeric_objects(scm) - named):
+        for mid in sorted(numeric_objects(scm, scanner, data, city_path) - named):
             if 370 <= mid < game.model_count and game.model(mid) and game.data[game.model(mid) + 16] == 1:
                 requested.append((f"MODEL_{mid}", mid))
+        # SLUS-21590 0x176454 requests the gondola from the resident
+        # model index table. No CREATE_OBJECT operand references this mesh.
+        indices = u32(game.data, 0x5c)
+        wheel, cabin = struct.unpack_from('<HH', game.data, indices + 0x132)
+        check((wheel, cabin) == (5499, 7069), 'Unknown US wheel model indices')
+        if cabin not in {mid for _, mid in requested}:
+            requested.append(('FERRIS_CABIN', cabin))
+        # The winch constructor (SLUS-21590 0x227560) also resolves its
+        # hook through the resident model table, outside the SCM model list.
+        magnet, = struct.unpack_from('<H', game.data, indices + 0x90)
+        check(magnet == 7392, 'Unknown US helicopter magnet model index')
+        if magnet not in {mid for _, mid in requested}:
+            requested.append(('HELI_MAGNET', magnet))
         existing = {row[1] for row in previous}
         for name, model in requested:
             if f'vco{model}' in existing:
                 continue
-            if not game.stream_asset(archive,model):
-                print('No streamed geometry',name,model)
-                continue
-            key=f'vco{model}' 
+            key=f'vco{model}'
             report=dict(missing_prop_textures={},empty_render_models=[],effects=collections.Counter(),surfaces=collections.Counter())
-            assets=cv.StreamAssets(game,archive,model,report,shared_dictionary=shared)
-            parts={0:(inst,identity,(model,identity,0),None)}
-            result=cv.make_model(game,((0,0),-1,model,'high'),parts,assets,col,report,NameRegistry(),key)
-            check(result and not report['missing_prop_textures'],f'{name}: {report}')
-            attrs,_,_,dff,collision,bounds,_,textures,_,effects=result
+            if game.stream_asset(archive,model):
+                assets=cv.StreamAssets(game,archive,model,report,shared_dictionary=shared)
+                parts={0:(inst,identity,(model,identity,0),None)}
+                result=cv.make_model(game,((0,0),-1,model,'high'),parts,assets,col,report,NameRegistry(),key)
+                check(result and not report['missing_prop_textures'],f'{name}: {report}')
+                attrs,_,_,dff,collision,bounds,_,textures,_,effects=result
+            elif model in named:
+                attrs,dff,collision,bounds=collision_only_atomic(game,model,key,report)
+                textures, effects = (), ()
+            else:
+                continue
             shape=cv.fit_light_bounds(cv.fit_collision_bounds(collision,bounds),effects)
             (OUT/(key+'.col')).write_bytes(shape[:8]+key.encode().ljust(22,b'\0')+shape[30:])
             (OUT/(key+'.dff')).write_bytes(dff)
@@ -150,11 +194,45 @@ def export(extend=False):
             slot=next(ids)
             rows.append([name,key,slot,bool(textures)])
             info=metadata.read(model,attrs,'high')
+            if "sourceDistance" in attrs:
+                info.update(collisionOnly=True, sourceDistance=attrs["sourceDistance"])
             definitions.append(dict(id=slot,name=key,txd=key if textures else 'generic',
                                     drawDistance=float(attrs['lodDistance']),**info))
             print(rows[-1],len(dff),len(shape),flush=True)
+    missing = names - NATIVE_PICKUPS - {row[0] for row in rows}
+    check(not missing, f"Unbound script models: {sorted(missing)}")
     (OUT/'assets.json').write_text(json.dumps(rows))
     (OUT/'definitions.json').write_text(json.dumps(definitions,indent=2))
+    write_object_profiles(game.data, rows, OUT / "object.dat")
+
+
+def write_object_profiles(data, rows, output):
+    """Convert movable script props with the same units as the PS2 map objects."""
+    profiles = {}
+    for _, name, _, _ in rows:
+        check(name.startswith('vco') and name[3:].isdigit(), 'Invalid script asset name')
+        ptr = u32(data, u32(data, 60) + 4 * int(name[3:]))
+        index, = struct.unpack_from('<h', data, ptr + 26)
+        if index < 0:
+            continue
+        props = struct.unpack_from('<7f5B', data, u32(data, 116) + index * 36)
+        mass, turn, drag, bounce, buoy, uproot, mult, damage, response, camera, boom, _ = props
+        if mass >= 99999:
+            continue
+        check(mass > 0 and turn > 0, 'Invalid PS2 object inertia')
+        values = (mass, turn, drag, bounce, .8 * mass / buoy if buoy else 50, uproot, mult,
+                  20 if damage else 0, response if response <= 5 else 0, int(bool(camera)), int(bool(boom)))
+        profiles[name] = ' '.join(f'{v:.7g}' for v in values) + ' 0 0 0 0 none 100 0 0 0.1 0.07 0 1'
+    output.write_text(''.join(f'{key} {profiles[key]}\n' for key in sorted(profiles)), encoding='ascii')
+
+
+def merge_object_profiles(city, script, output):
+    lines = (city / 'object.dat').read_text('ascii').splitlines()
+    check(lines.pop() == '*', 'Unterminated map object profiles')
+    lines.extend((script / 'object.dat').read_text('ascii').splitlines())
+    check(len({s.split()[0] for s in lines}) == len(lines), 'Duplicate object profile')
+    check(len({tuple(s.split()[1:]) for s in lines}) < 150, 'SA object profile pool')
+    output.write_text('\n'.join([*lines, '*', '']), encoding='ascii')
 
 def refresh_lab_objects():
     """Append missing numeric models to the standalone lab without rebuilding other assets."""

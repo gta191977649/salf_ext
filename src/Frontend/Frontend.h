@@ -1,7 +1,7 @@
 #pragma once
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     using MenuCallback = void(__thiscall*)(void*);
     extern MenuCallback startProcess, pauseProcess, startDraw, pauseDraw;
@@ -18,4 +18,4 @@ namespace vcs::host::setup
     inline auto& screen = menu[0x15d];
     inline auto& row = *reinterpret_cast<int*>(menu + 0x54);
 
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

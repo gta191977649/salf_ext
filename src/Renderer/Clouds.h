@@ -1,7 +1,7 @@
 #pragma once
 #include "Renderer/TimeCycle.h"
 
-namespace vcs
+namespace stories
 {
     class CClouds
     {
@@ -20,4 +20,4 @@ namespace vcs
     private:
         double m_fRotation = 0, m_fIndividual = 0;
     };
-} // namespace vcs
+} // namespace stories

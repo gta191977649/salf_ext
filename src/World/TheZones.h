@@ -1,25 +1,23 @@
 #pragma once
 #include "Scripts/Script.h"
 #include "Core/Vector.h"
+#include "World/TrafficData.h"
 
-namespace vcs
+namespace stories
 {
     class CWorld;
     class CTheZones
     {
-        struct tPopulation
-        {
-            std::array<int, 11> peds{}, cars{};
-            std::array<int, 13> civilian{};
-            int group = -1;
-        };
+        friend class CPopulation;
+        friend class CGame;
+        decltype(tTrafficData::records) m_Records{};
         struct tZone
         {
             std::string name;
             int type;
             CVector min, max;
             int level;
-            std::array<tPopulation, 2> population;
+            std::array<uint16_t, 2> population{};
             bool Contains(CVector p) const;
         };
         struct tSite
@@ -37,7 +35,7 @@ namespace vcs
         };
         struct tStats
         {
-            int jumps = 0, totalJumps = 0, totalRampages = 0, exported = 0, totalExports = 0;
+            int totalJumps = 0, totalRampages = 0, exported = 0, totalExports = 0;
             uint16_t balloons = 0, totalBalloons = 0;
             float weaponSpending = 0.f;
             u32 empireDevelopment = 0, empireRepair = 0;
@@ -56,20 +54,24 @@ namespace vcs
         bool m_bBound = false, m_bSavedPlane = false;
         std::map<std::string, std::string> m_AreaLabels;
         const char* m_pAreaLabel = nullptr;
-        bool m_bDisplayArea = true;
         std::vector<std::pair<CVector, CVector>> m_Crossings;
         int m_nLevel = 1;
         const tZone& ZoneAt(CVector p, bool info) const;
-        const tZone& Info(CVector p) const { return ZoneAt(p, true); }
+        const tZone& Info(CVector p) const
+        {
+            return ZoneAt(p, true);
+        }
         int Level(CVector p) const;
         int StreamSite(CWorld& world, int index);
 
     public:
         ~CTheZones();
-        void Initialise(std::ostream& log);
-        bool ProcessCommand(CWorld& world, CRunningScript& t, const tScriptCommand& d);
-        bool m_bGenerateCars = false, m_bAllowPlanes = true;
+        void Initialise(std::ostream& log, const tTrafficData& data);
+        tTrafficData::tRecord PopulationAt(CVector p, int hour) const;
+        bool ProcessCommand(CWorld& world, scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool m_bGenerateBoats = true, m_bAllowPlanes = true;
         int PedType(int requested, int model) const;
         void Update(CWorld& world, CVector pos);
+        void DisplayAreaLabel(bool enabled) const;
     };
-} // namespace vcs
+} // namespace stories

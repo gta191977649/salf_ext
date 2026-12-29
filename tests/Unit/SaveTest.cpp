@@ -2,7 +2,7 @@
 #include "SaveGame/PcSave.h"
 #include "Frontend/SavePageInput.h"
 #include <iostream>
-using namespace vcs;
+using namespace stories;
 template <class Fn> void reject(Fn fn)
 {
     try
@@ -55,9 +55,9 @@ try
     auto root = fs::absolute("build") /
                 ("test-saves-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
     Require(fs::create_directory(root), "test directory exists");
-    CScriptImage image;
+    scm::CScriptImage image;
     image.Load("build/sandbox/update/gtavcs/data", true);
-    auto a = std::make_unique<CScriptVM>(image), b = std::make_unique<CScriptVM>(image);
+    auto a = std::make_unique<scm::CScriptVM>(image), b = std::make_unique<scm::CScriptVM>(image);
     auto table = image.m_nModelTable;
     auto n = image.Read<u32>(table + 8);
     Require(n == 1092, "unexpected SCM variable table");
@@ -66,9 +66,9 @@ try
         indices.insert(image.Read<uint16_t>(table + 12 + 2 * i) / 4);
     Require(indices.size() == n && indices.contains(4) && !indices.contains(677), "bad VCS global layout");
     for (int i = 0; i < 6400; ++i)
-        a->m_aScriptSpace[i] = SCRIPT_VAR(75000 + i);
-    a->m_aScriptSpace[4] = SCRIPT_VAR(1);
-    a->m_aScriptSpace[166] = SCRIPT_VAR(50);
+        a->m_aScriptSpace[i] = scm::SCRIPT_VAR(75000 + i);
+    a->m_aScriptSpace[4] = scm::SCRIPT_VAR(1);
+    a->m_aScriptSpace[166] = scm::SCRIPT_VAR(50);
     save::CPedSaveStructure p;
     p.area = 110;
     p.entrance = "ARMYH";
@@ -81,6 +81,24 @@ try
     p.hour = 14;
     p.minute = 16;
     auto buf = save::Pack(p, *a);
+    Require(save::Unpack(buf).days == 0, "legacy day counter");
+    auto stats = p;
+    stats.days = 12;
+    stats.largestEmpireEarning = 410;
+    stats.empireEarnings = 700;
+    auto restored = save::Unpack(save::Pack(stats, *a), b.get());
+    Require(restored.days == 12 && restored.largestEmpireEarning == 410 && restored.empireEarnings == 700,
+            "VCS economy stats round trip");
+    Require(restored.driving == tDrivingStats{}, "legacy saves start without stunt records");
+    stats.driving = {115.25f, 9.5f, 2, 720, 6, 3, 16, 3400};
+    const auto stunt = save::Unpack(save::Pack(stats, *a), b.get());
+    Require(stunt.driving == stats.driving && stunt.days == stats.days, "VCS driving stats round trip");
+    Require(stunt.empire == tEmpireStats{}, "legacy save has no empire battles");
+    stats.empire = {2, 3, 5, 7};
+    const auto battle = save::Unpack(save::Pack(stats, *a), b.get());
+    Require(battle.empire == stats.empire && battle.driving == stats.driving, "VCS empire stats round trip");
+    stats.driving.height = -1.f;
+    reject([&] { save::Pack(stats, *a); });
     auto loaded = save::Unpack(buf, b.get());
     Require(loaded.hour == 14 && loaded.cash == 50 && loaded.area == 110 && loaded.rooms == p.rooms &&
                 loaded.selected == 22 && loaded.weapons[2].ammo == 75 && loaded.weather.next == 7,

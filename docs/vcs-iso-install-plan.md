@@ -4,14 +4,14 @@ This design describes the intended player experience and acceptance criteria. Th
 
 ## Player directory layout
 
-The proposed player installation uses `D:\Game\gtasa_clean\update\gtavcs\gtavcs.iso`. The player supplies the US PS2 image, selects VCS in SALF, and removes the image after successful conversion. The installed files follow the VC directory layout. Mods follow the per-title rules in lines 42–50 of the SALF 1.0.0 readme, extended with a fourth directory.
+The proposed player installation uses `D:\Game\gtasa_clean\update\gtavcs\Grand Theft Auto - Vice City Stories (USA).iso`. The player supplies the US PS2 image, selects VCS in SALF, and removes the image after successful conversion. The installed files follow the VC directory layout. Mods follow the per-title rules in lines 42–50 of the SALF 1.0.0 readme, extended with a fourth directory.
 
 ```text
 gtasa_clean\
 ├─ update\
 │  ├─ gtavc\                  Original VC files
 │  └─ gtavcs\                 VCS image and converted base files
-│     ├─ gtavcs.iso           Removable after installation
+│     ├─ Grand Theft Auto - Vice City Stories (USA).iso           Removable after installation
 │     ├─ data\main.scm        Original PS2 bytecode and mission segments
 │     └─ models\              Base IMG archives
 └─ modloader\
@@ -70,7 +70,7 @@ All paths below are relative to `update\gtavcs\`. Choose formats supported by SA
 
 | Path | Purpose |
 |---|---|
-| `gtavcs.iso` | US image used during installation, resume, and reconversion |
+| `Grand Theft Auto - Vice City Stories (USA).iso` | US image used during installation, resume, and reconversion |
 | `data\main.scm` | Original script and embedded mission table |
 | `data\gta_vcs.dat`, `data\maps\` | Load list, definitions, placements, interiors, and entrances |
 | `models\` | Models, textures, indices, and collision |

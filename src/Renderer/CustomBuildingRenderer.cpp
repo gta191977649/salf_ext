@@ -1,7 +1,7 @@
 #include "Renderer/CustomBuildingRenderer.h"
 #include "Shader/BuildingShaders.h"
 
-namespace vcs
+namespace stories
 {
     bool CCustomBuildingRenderer::Render(IDirect3DDevice9* device, const tMesh& mesh, const CTimeCycle::Row& time)
     {
@@ -22,4 +22,4 @@ namespace vcs
         }
         return Draw(mesh, transform, constants, std::size(constants), pixel, eAlphaMode::DualPass);
     }
-} // namespace vcs
+} // namespace stories

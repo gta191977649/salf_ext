@@ -2,7 +2,7 @@
 #include "Frontend/Frontend.h"
 #include "Frontend/SavePageInput.h"
 #include "SaveGame/GenericGameStorage.h"
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     // Runs inside setup. SALF 1.0 only has title IDs 0..2. VCS never passes
     // another ID or a VCS filename to any of its save/load/delete functions.
@@ -47,4 +47,4 @@ namespace vcs::host::setup
     CMenuManager& Slots();
 
     void BindNativeSlots();
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

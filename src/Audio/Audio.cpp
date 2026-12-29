@@ -1,10 +1,14 @@
 #include "Platform/SA/Addresses.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "Audio/Audio.h"
 #include "Installer/UsDisc.h"
+#include "Installer/SoundBank.h"
+#include <cstdlib>
 #include "Platform/SA/Host.h"
 #include "Core/FileMgr.h"
-namespace vcs
+namespace stories
 {
+    using enum stories::vcs::eScriptCommands;
     CAudioVoice::~CAudioVoice()
     {
         Close();
@@ -53,6 +57,32 @@ namespace vcs
             else
                 f.seekg(n + (n % 2), std::ios::cur);
         }
+        Prepare();
+    }
+
+    void CAudioVoice::LoadEffect(unsigned id, unsigned frequency)
+    {
+        Close();
+        auto path = fs::path(rootDir) / install::EffectsBank;
+        if (auto it = host::activeMods.find(path.filename().string()); it != host::activeMods.end())
+            path = fs::path(CFileMgr::Lab) / it->second;
+        std::ifstream file(path, std::ios::binary);
+        install::tSoundBank bank{};
+        Require(file.read(reinterpret_cast<char*>(&bank), sizeof(bank)) && bank.count <= std::size(bank.entries) &&
+                    id < bank.count && id + 1 < bank.count, "invalid effects bank");
+        const auto& entry = bank.entries[id];
+        const auto size = bank.entries[id + 1].offset - entry.offset;
+        const auto rate = frequency ? frequency : entry.rate;
+        Require(size && !(size % 2) && size <= 2000000 && rate >= 6400 && rate <= 48000, "invalid effect");
+        m_Format = {WAVE_FORMAT_PCM, 1, rate, 2 * rate, 2, 16, 0};
+        m_Bytes.resize(size);
+        file.seekg(sizeof(bank) + entry.offset);
+        Require(bool(file.read(m_Bytes.data(), size)), "missing effect data");
+        Prepare();
+    }
+
+    void CAudioVoice::Prepare()
+    {
         Require(waveOutOpen(&m_Device, WAVE_MAPPER, &m_Format, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR,
                 "audio output unavailable");
         m_Header.lpData = m_Bytes.data();
@@ -64,8 +94,14 @@ namespace vcs
     {
         // SLUS 00366500 routes these SCM sounds to the frontend mixer.
         // The pager draw path at 00322D44 requests the same event (0x65) as sound 34.
-        const char* sample;
+        const char* sample = install::EffectsBank;
+        unsigned bankId = 0, frequency = 0;
         float gain = 1.f;
+        auto vary = [](int base, int spread)
+        {
+            const int delta = std::rand() % spread;
+            return unsigned(base + ((std::rand() & 1) ? delta : -delta));
+        };
         switch (sound)
         {
         case 1:
@@ -77,6 +113,46 @@ namespace vcs
         case 14: sample = "weaponlow.wav"; break;
         case 16: sample = "armbomb.wav"; break;
         case 34: sample = "pager.wav"; break;
+        // SLUS 0x1C3D70 dispatches positional one-shots by script ID.
+        case 17:
+            bankId = 261;
+            frequency = vary(0x6380, 0x31c);
+            gain = float(115 + std::rand() % 10) / 127.f * std::max(0.f, 1.f - distance / 120.f);
+            break;
+        case 37:
+            bankId = 2;
+            frequency = vary(0x994b, 300);
+            gain = (75.f / 127.f) * std::max(0.f, 1.f - distance / 30.f);
+            break;
+        case 38:
+            bankId = 195;
+            frequency = vary(16000, 300);
+            gain = std::max(0.f, 1.f - distance / 50.f);
+            break;
+        case 42:
+            bankId = 170;
+            gain = std::max(0.f, 1.f - distance / 50.f);
+            break;
+        case 55:
+        case 56:
+        case 57:
+        case 58:
+        case 59:
+        case 60:
+        case 61:
+        case 62:
+        case 63:
+        case 64:
+        {
+            // SLUS 0x1C3DC0..0x1C4044, 0x1C453C. Only the last
+            // event overrides the original sample's playback rate.
+            constexpr unsigned samples[] = {131, 97, 104, 105, 121, 122, 123, 121, 122, 91};
+            bankId = samples[sound - 55];
+            if (sound == 64)
+                frequency = 0x4ebf;
+            gain = (70.f / 127.f) * std::max(0.f, 1.f - distance / 40.f);
+            break;
+        }
         // SLUS 001C4668 and 001C46B4 give the range and base volume.
         case 68:
             sample = "gateopen.wav";
@@ -92,10 +168,15 @@ namespace vcs
         }
         try
         {
-            auto path = fs::path(rootDir) / "audio/sfx" / sample;
-            if (auto it = host::activeMods.find(sample); it != host::activeMods.end())
-                path = fs::path(CFileMgr::Lab) / it->second;
-            Load(path);
+            if (bankId)
+                LoadEffect(bankId, frequency);
+            else
+            {
+                auto path = fs::path(rootDir) / "audio/sfx" / sample;
+                if (auto it = host::activeMods.find(sample); it != host::activeMods.end())
+                    path = fs::path(CFileMgr::Lab) / it->second;
+                Load(path);
+            }
             const auto volume = std::min(64, int(*reinterpret_cast<const u8*>(sa::addr::SfxVolume)));
             for (size_t off = 0; off < m_Bytes.size(); off += 2)
             {
@@ -105,9 +186,9 @@ namespace vcs
                 memcpy(m_Bytes.data() + off, &value, sizeof(value));
             }
             Play();
-            host::LogLine("%s sound=%d sample=%s rate=%u duration=%u volume=%d",
+            host::LogLine("%s sound=%d sample=%s rate=%u duration=%u volume=%d bankId=%u",
                           sound == 34 ? "PAGER activate" : "SFX", sound, sample,
-                          unsigned(m_Format.nSamplesPerSec), GetLength(), volume);
+                          unsigned(m_Format.nSamplesPerSec), GetLength(), volume, bankId);
             return true;
         }
         catch (const std::exception& e)
@@ -118,7 +199,7 @@ namespace vcs
         }
     }
 
-    void CAudioVoice::Play(unsigned startMs)
+    void CAudioVoice::Play(unsigned startMs, bool loop)
     {
         if (startMs)
         {
@@ -131,8 +212,13 @@ namespace vcs
             m_Header.dwFlags = 0;
             Require(!waveOutPrepareHeader(m_Device, &m_Header, sizeof m_Header), "seeked header");
         }
-        if (CFileMgr::HasArgument(" -vcs-background-test"))
+        if (CFileMgr::HasArgument(" -stories-background-test"))
             std::fill(m_Bytes.begin(), m_Bytes.end(), 0);
+        if (loop)
+        {
+            m_Header.dwFlags |= WHDR_BEGINLOOP | WHDR_ENDLOOP;
+            m_Header.dwLoops = MAXDWORD;
+        }
         Require(m_Device && !m_bPlayed && !waveOutWrite(m_Device, &m_Header, sizeof m_Header), "play sound");
         m_bPlayed = true;
     }
@@ -162,7 +248,7 @@ namespace vcs
         return unsigned(mt.u.sample * 1000ull / m_Format.nSamplesPerSec);
     }
 
-    CAERadioTrackManager::CAERadioTrackManager(CTheScripts& owner) : m_Scripts(owner) {}
+    CAERadioTrackManager::CAERadioTrackManager(scm::CTheScripts& owner) : m_Scripts(owner) {}
 
     CAERadioTrackManager::~CAERadioTrackManager()
     {
@@ -207,7 +293,7 @@ namespace vcs
                         "station index");
             }
             for (const auto& stream : install::scriptStreams)
-                m_aStations[stream.id] = {stream.name, stream.size};
+                m_aStations[stream.id] = {stream.name, stream.size, m_aStations[stream.id].offset};
         }
         auto& s = m_aStations[m_nStream];
         auto path = root / "audio/streams" / (s.name + ".vb");
@@ -225,6 +311,26 @@ namespace vcs
         if (!m_Device || m_nStream != m_nChannel || m_bPlayingZone)
             return m_aStations[m_nChannel].offset;
         return StreamPosition();
+    }
+
+    bool CAERadioTrackManager::IsStreamPlaying(int id) const
+    {
+        // SLUS 0x189078 requires both an active output and a matching stream ID.
+        return m_Device && m_nStream == id && m_nQueued > m_nCompleted;
+    }
+
+    bool CAERadioTrackManager::SetStreamPosition(int id, int offset)
+    {
+        // 0x188F80 writes the stream's saved position without starting it.
+        if (id < 0 || id >= int(std::size(m_aStations)) || offset < 0)
+            return false;
+        m_aStations[id].offset = ToDisc(offset);
+        return true;
+    }
+
+    unsigned CAERadioTrackManager::ActiveStreamPosition()
+    {
+        return m_nStream >= 0 && m_Device ? StreamPosition() : 0;
     }
 
     unsigned CAERadioTrackManager::StreamPosition()
@@ -310,7 +416,7 @@ namespace vcs
                             << std::flush;
         }
         m_nCursor = (m_nCursor + pairBytes) % s.size;
-        if (CFileMgr::HasArgument(" -vcs-background-test"))
+        if (CFileMgr::HasArgument(" -stories-background-test"))
             b.pcm.fill(0);
         Require(!waveOutWrite(m_Device, &b.header, sizeof(WAVEHDR)), "station playback");
         ++m_nQueued;
@@ -334,7 +440,7 @@ namespace vcs
         }
     }
 
-    void CAERadioTrackManager::Update(CScriptEngine& sa, int actor, bool control, bool pause)
+    void CAERadioTrackManager::Update(sa::CScriptEngine& sa, int actor, bool control, bool pause)
     {
         // Keep the host music bus silent inside this mission pack, including
         // vehicle auto-tune and pause-menu reinitialisation. Never change prefs.
@@ -408,7 +514,7 @@ namespace vcs
         }
     }
 
-    bool CAERadioTrackManager::ProcessAudioCommand(const tScriptCommand& d, bool attachedToVehicle)
+    bool CAERadioTrackManager::ProcessAudioCommand(const scm::tScriptCommand& d, bool attachedToVehicle)
     {
         const auto& a = d.args;
         switch (d.op)
@@ -474,4 +580,4 @@ namespace vcs
         }
         return true;
     }
-} // namespace vcs
+} // namespace stories

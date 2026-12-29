@@ -1,9 +1,10 @@
 #pragma once
-#include "Installer/IsoReader.h"
-namespace vcs::install
+#include "Installer/ResourceDirectory.h"
+namespace stories::install
 {
     Bytes Raster(View data, size_t header, unsigned expected, unsigned height = 0);
     inline constexpr unsigned SplashCount = 12;
+    Bytes GameTextMetrics(View game);
     Bytes Splash(CISOReader& disc, unsigned index = 0);
     void Append(Bytes& out, View part);
     void Number(Bytes& out, u32 value, unsigned length = 4);
@@ -14,5 +15,6 @@ namespace vcs::install
         Bytes dictionary, index, hud, empire, particles, fonts;
     };
     tRadarAssets RadarIcons(CISOReader& disc, const Text& labels);
-    Bytes Radar(CISOReader& disc, const std::function<void()>& poll);
-} // namespace vcs::install
+    Bytes StreamDictionary(View source);
+    Bytes Radar(const CResourceDirectory& directory, const std::function<void()>& poll);
+} // namespace stories::install

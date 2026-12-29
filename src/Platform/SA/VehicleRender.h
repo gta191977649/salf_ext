@@ -1,8 +1,8 @@
 #pragma once
 
-namespace vcs::host
+namespace stories::host
 {
     void InstallVehicleRender();
     void CaptureVehicleReflection();
     void CloseVehicleRender();
-} // namespace vcs::host
+} // namespace stories::host

@@ -48,6 +48,70 @@ class Rig(FrameList):
             rw_chunk(26,rw_chunk(1,struct.pack('<I',len(self.geometry)))+b''.join(self.geometry))+
             b''.join(atom for _,_,atom in self.parts)+self.extension)
 
+def bind_hovercraft(source):
+    """Supply the panel pivot required by the SA Vortex chassis."""
+    rig = Rig(source)
+    if 'gear_l' in rig.names:
+        return source
+    if any(rig.names.count(key) != 1 for key in ('chassis_dummy', 'rudder', 'moving_prop', 'static_prop')):
+        raise ValueError('Incomplete hovercraft hierarchy')
+    # CPlane sets a bouncing panel on PLANE_GEAR_L even for a hovercraft.
+    # The PS2 hull has no separate gear mesh. Give the panel an independent
+    # root pivot so ProcessPanel cannot rotate the hull or its propeller.
+    identity = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+    rig.records.append(bytearray(struct.pack('<12fii', *identity, 0, 0, 0, 0, 0)))
+    rig.extensions.append(rw_chunk(3, rw_chunk(0x253F2FE, b'gear_l')))
+    return rig.serialize()
+
+
+def bind_quad(source):
+    """Convert embedded PS2 quad wheels to SA's four suspension anchors."""
+    rig = Rig(source)
+    names = ('wheel_rf', 'wheel_lf', 'wheel_rb', 'wheel_lb')
+    if any(rig.names.count(key) != 1 for key in (*names, 'chassis_hi', 'chassis_dummy')):
+        raise ValueError('Incomplete quad hierarchy')
+    chassis = rig.names.index('chassis_hi')
+    anchors = [rig.names.index(key) for key in names]
+    identity = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+    for index in anchors:
+        frame = rig.records[index]
+        parent, = struct.unpack_from('<i', frame, 48)
+        if parent != chassis or sum(f == index for f, _, _ in rig.parts) != 1:
+            raise ValueError('Invalid quad wheel parent or mesh')
+        # GetWheelPosn reads the frame's local translation. Fold the
+        # identity-oriented chassis ancestors into the new root attachment.
+        point = struct.unpack_from('<3f', frame, 36)
+        while parent:
+            if not 0 < parent < index:
+                raise ValueError('Invalid quad chassis hierarchy')
+            transform = struct.unpack_from('<12f', rig.records[parent])
+            if any(abs(a - b) > .00001 for a, b in zip(transform, identity)):
+                raise ValueError('Rotated quad chassis')
+            point = tuple(a + b for a, b in zip(point, transform[9:]))
+            previous = parent
+            parent, = struct.unpack_from('<i', rig.records[parent], 48)
+            if parent >= previous:
+                raise ValueError('Cyclic quad chassis')
+        struct.pack_into('<3fi', frame, 36, *point, 0)
+        rig.extensions[index] = rw_chunk(3, rw_chunk(0x253F2FE, (rig.names[index] + '_dummy').encode('ascii')))
+    rig.extensions[chassis] = rw_chunk(3, rw_chunk(0x253F2FE, b'chassis'))
+
+    # SA CVehicleModelInfo clones the right front atomic onto the other
+    # three frames. Retain every disc geometry in the geometry list and
+    # bind only the source wheel, so none of the wheels render twice.
+    child = len(rig.records)
+    rig.records.append(bytearray(struct.pack('<12fii', *identity, 0, 0, 0, anchors[0], 0)))
+    rig.extensions.append(rw_chunk(3, rw_chunk(0x253F2FE, b'wheel')))
+    parts = []
+    for frame, geometry, atomic in rig.parts:
+        if frame == anchors[0]:
+            parts.append((child, geometry, atomic[:24] + struct.pack('<I', child) + atomic[28:]))
+        elif frame not in anchors:
+            parts.append((frame, geometry, atomic))
+    rig.parts = parts
+    return rig.serialize()
+
+
 def resident_wheel(game, model, converter, workspace):
     """Export LOD 0 of a GAME.DTZ simple model with the same PS2 converter as the body."""
     import subprocess
@@ -107,17 +171,66 @@ def resident_wheel(game, model, converter, workspace):
     return rig.geometry[rig.parts[0][1]], textures
 
 
-def scaled_wheel(mesh, scale):
-    """Bake the PS2 model's wheel scale into the SA atomic, including its bounding sphere."""
-    import math
-    data = bytearray(mesh)
+def wheel_layout(data):
+    """Return the sphere offset and vertex count of a decoded wheel geometry."""
     kind, start, end = next(iter(chunks(data, 12, len(data))))
     flags, triangles, vertices, morphs = struct.unpack_from('<4I', data, start)
-    if kind != 1 or morphs != 1 or flags & 0x1000000 or not 0 < scale < 10 or not vertices:
+    if kind != 1 or morphs != 1 or flags & 0x1000000 or not vertices:
         raise ValueError('Unsupported wheel geometry')
     offset = start + 16 + vertices * (4 * bool(flags & 8) + 8 * ((flags >> 16) & 255)) + triangles * 8
     if offset + 24 + vertices * 12 > end or not struct.unpack_from('<I', data, offset + 16)[0]:
         raise ValueError('Missing wheel morph target')
+    return offset, vertices
+
+
+def bind_plane_wheels(source):
+    """Give SA's GetWheelPosn four pivots without duplicating the PS2 landing gear."""
+    import math
+    rig = Rig(source)
+    required = {f'wheel_{side}{end}_dummy' for side in 'lr' for end in 'fb'}
+    if required.issubset(rig.names):
+        return source
+    if required.intersection(rig.names):
+        raise ValueError('Incomplete plane suspension')
+    identity = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+    for axle, end in (('front', 'f'), ('rear', 'b')):
+        name = 'wheel_' + axle
+        frame = rig.names.index(name)
+        if struct.unpack_from('<i', rig.records[frame], 48)[0] != rig.names.index(name + '_dummy'):
+            raise ValueError('Unexpected plane axle hierarchy')
+        mesh, = (rig.geometry[g] for f, g, _ in rig.parts if f == frame)
+        offset, count = wheel_layout(mesh)
+        points = list(struct.iter_unpack('<3f', mesh[offset + 24:offset + 24 + count * 12]))
+        # Transform the paired wheel mesh into clump space. The root
+        # transform belongs to the world instance, not the suspension.
+        while frame:
+            matrix = struct.unpack_from('<12f', rig.records[frame])
+            parent, = struct.unpack_from('<i', rig.records[frame], 48)
+            if not 0 <= parent < frame:
+                raise ValueError('Invalid plane axle parent')
+            points = [tuple(x * matrix[j] + y * matrix[j+3] + z * matrix[j+6] + matrix[j+9]
+                            for j in range(3)) for x, y, z in points]
+            frame = parent
+        if not all(math.isfinite(v) for point in points for v in point):
+            raise ValueError('Invalid landing gear coordinates')
+        for side, sign in (('l', -1), ('r', 1)):
+            half = [p for p in points if sign * p[0] > 0]
+            if not half:
+                raise ValueError('Missing side of plane landing gear')
+            center = [(min(axis) + max(axis)) * .5 for axis in zip(*half)]
+            key = f'wheel_{side}{end}_dummy'.encode('ascii')
+            rig.records.append(bytearray(struct.pack('<12fii', *identity, *center, 0, 0)))
+            rig.extensions.append(rw_chunk(3, rw_chunk(0x253F2FE, key)))
+    return rig.serialize()
+
+
+def scaled_wheel(mesh, scale):
+    """Bake the PS2 model's wheel scale into the SA atomic, including its bounding sphere."""
+    import math
+    if not 0 < scale < 10:
+        raise ValueError('Unsupported wheel scale')
+    data = bytearray(mesh)
+    offset, vertices = wheel_layout(data)
     for pos, count in ((offset, 4), (offset + 24, vertices * 3)):
         coords = memoryview(data)[pos:pos + 4 * count].cast('f')
         for i, value in enumerate(coords):

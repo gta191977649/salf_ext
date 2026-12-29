@@ -1,7 +1,20 @@
 #include "Core/Vector.h"
 
-namespace vcs
+namespace stories
 {
+    bool CVector::IsInsideCone(CVector axis, float minCosine) const
+    {
+        const float scale = GetLength() * axis.GetLength();
+        return scale > 0.f && (x * axis.x + y * axis.y + z * axis.z) > minCosine * scale;
+    }
+
+    float CVector::GetAngleBetweenPoints2D(CVector other) const
+    {
+        // SLUS 0x3690B0 passes coordinate differences to atan2f. Keep the
+        // signed result, including the original zero and wrap convention.
+        return std::atan2(other.x - x, y - other.y) * 57.29578f;
+    }
+
     bool CVector::IsWithinAngledArea(CVector origin, CVector endA, CVector endB, float height) const
     {
         // 04A2 supplies two adjacent edges. Projecting along each edge only
@@ -22,4 +35,4 @@ namespace vcs
         };
         return between(cross(p, b), b) && between(cross(a, p), a);
     }
-} // namespace vcs
+} // namespace stories

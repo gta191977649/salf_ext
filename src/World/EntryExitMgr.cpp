@@ -1,7 +1,7 @@
 #include "Platform/SA/Addresses.h"
 #include "World/EntryExitMgr.h"
 #include "World/World.h"
-namespace vcs
+namespace stories
 {
     CEntryExitManager::CEntryExitManager(CWorld& owner) : m_World(owner) {}
 
@@ -168,4 +168,4 @@ namespace vcs
         }
         return nullptr;
     }
-} // namespace vcs
+} // namespace stories

@@ -38,6 +38,11 @@ def verify(mode, runtime, host, slot, before=None):
                 'MISSION cleanup 7', 'PHASE 999 ', 'SAVE TEST approaching ')
     else:
         if mode == 'reload':
+            reload_menu = menus.partition('SLOTS success page=9 slot=1')[2].partition('INIT restart pending=1')[0]
+            check('INSTALL session cache hit' in reload_menu or 'INSTALL published receipt unchanged' in reload_menu,
+                  'reload did not reuse verified assets')
+            check('Verifying installed files' not in reload_menu and 'INSTALL verified ' not in reload_menu,
+                  'reload repeated the full installation check')
             ordered(menus, 'INIT player ready', 'TEST pause load screen=9', 'SLOTS open page=9 ',
                     'SLOTS success page=9 slot=1', 'INIT restart pending=1', 'PACK VCSBOOT marker=VCS4 ok',
                     'INIT player ready')

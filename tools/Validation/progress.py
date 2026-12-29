@@ -12,7 +12,7 @@ from .progress_assets import measure
 from .progress_evidence import OUT, evidence, scan_project
 from .story import BUILD, PACK
 
-BOOK = 'SALF-VCS-Progress.xlsx'
+BOOK = 'SALF-STORIES-Progress.xlsx'
 STAGES = {0: 'Not Started', 10: 'Decoded', 25: 'Opcodes Ready', 40: 'Assets Ready',
           55: 'Playable', 75: 'Strict Passed', 90: 'Regression Passed', 100: 'Verified'}
 WEIGHTS = {'Story Missions': 30, 'SCM Engine': 15, 'World & Map': 12, 'Vehicles': 8,
@@ -64,7 +64,7 @@ def collect(history):
     source = (BUILD / 'disc/main.scm').read_bytes()
     if source != (PACK / 'data/main.scm').read_bytes():
         raise ValueError('Installed MAIN.SCM differs from the scanned original')
-    plugin = sha((BUILD / 'SALF.VCS.asi').read_bytes())
+    plugin = sha((BUILD / 'SALF.STORIES.asi').read_bytes())
     version = plugin + ':' + sha(source)
     missions, story, side, commands = scan_project(source)
     current, prior, observations = evidence(source, missions, version, history)
@@ -88,7 +88,7 @@ def collect(history):
         'Audio': (mean(ratios[r['name']] for r in audio), 'Streams, waves, index, SFX and tune'),
         'Save & Load': (ratios['Slot tests'], 'Offline isolation and slot tests'),
         'Graphics & Weather': (ratios['Weather tables'], 'Weather and timecycle receipt sizes'),
-        'SALF Integration': (ratios['Core installer'], 'Core pack integration check')
+        'SALF Integration': (ratios['Runtime package'], 'Core receipt and complete runtime package')
     }
     modules = []
     for key, weight in WEIGHTS.items():

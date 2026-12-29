@@ -3,7 +3,7 @@
 #include "Frontend/SavePages.h"
 #include "Frontend/LoadingScreen.h"
 #include "Debug/Probe.h"
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     uintptr_t salfBase = 0;
     int CMenuManager::Title()
@@ -171,7 +171,7 @@ namespace vcs::host::setup
         m_nPage = target;
         m_nSlot = 1;
         m_Step = List;
-        if (m_nPage == 16 && CGenericGameStorage::Probe(" -vcs-save-resume-"))
+        if (m_nPage == 16 && CGenericGameStorage::Probe(" -stories-save-resume-"))
             m_bProbeUsed = false;
         m_bYes = false;
         m_nFrames = 0;
@@ -387,10 +387,10 @@ namespace vcs::host::setup
             if (++m_nNativeFrames == 12)
             {
                 LogLine("SLOTS native title=%d screen=%d", Title(), screen);
-                if (!m_bProbeUsed && CGenericGameStorage::Probe(" -vcs-save-"))
+                if (!m_bProbeUsed && CGenericGameStorage::Probe(" -stories-save-"))
                     edge = VK_LEFT;
             }
-            if (!m_bProbeUsed && m_nNativeFrames == 24 && CGenericGameStorage::Probe(" -vcs-save-"))
+            if (!m_bProbeUsed && m_nNativeFrames == 24 && CGenericGameStorage::Probe(" -stories-save-"))
                 edge = VK_TAB;
             if ((entering && booted) || edge == VK_TAB || (edge == VK_LEFT && Title() == 0) ||
                 (edge == VK_RIGHT && Title() == 2))
@@ -402,15 +402,15 @@ namespace vcs::host::setup
         }
         ++m_nFrames;
         if (!m_bProbeUsed &&
-            (CGenericGameStorage::Probe(" -vcs-save-store") || CGenericGameStorage::Probe(" -vcs-save-resume") ||
-             CGenericGameStorage::Probe(" -vcs-save-delete") ||
-             (m_nPage == 9 && CGenericGameStorage::Probe(" -vcs-save-reload"))))
+            (CGenericGameStorage::Probe(" -stories-save-store") || CGenericGameStorage::Probe(" -stories-save-resume") ||
+             CGenericGameStorage::Probe(" -stories-save-delete") ||
+             (m_nPage == 9 && CGenericGameStorage::Probe(" -stories-save-reload"))))
         {
             if ((m_nFrames == 40 && m_nPage == 9) || m_nFrames == 60)
                 m_bProbeUsed = true;
-            if (m_nFrames >= 10 && m_nFrames < 17 && !CGenericGameStorage::Probe(" -vcs-save-reload"))
+            if (m_nFrames >= 10 && m_nFrames < 17 && !CGenericGameStorage::Probe(" -stories-save-reload"))
                 edge = VK_DOWN;
-            if (m_nPage == 16 && m_nFrames == 20 && CGenericGameStorage::Probe(" -vcs-save-resume-cancel"))
+            if (m_nPage == 16 && m_nFrames == 20 && CGenericGameStorage::Probe(" -stories-save-resume-cancel"))
             {
                 m_bProbeUsed = true;
                 edge = VK_ESCAPE;
@@ -585,4 +585,4 @@ namespace vcs::host::setup
         menu[0x15f] = oldSlot;
     }
 
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

@@ -1,5 +1,14 @@
 #include "Installer/Installer.h"
+#include "Installer/SoundBank.h"
+#include "Installer/TrafficConverter.h"
+#include "World/TrafficData.h"
+#include "Installer/DiscConversion.h"
+#include "Installer/RuntimeFiles.h"
 #include "Installer/BuildingConverter.h"
+#include "Installer/WaterConverter.h"
+#include "Installer/ModelArchive.h"
+#include "Installer/AnimationConverter.h"
+#include "Installer/OpcodeCatalog.h"
 #include <bit>
 #include <cmath>
 #include "Installer/TextureConverter.h"
@@ -7,7 +16,8 @@
 #include "Installer/CutsceneConverter.h"
 #include "Installer/TimeCycleConverter.h"
 #include "Installer/VehicleConverter.h"
-namespace vcs::install
+#include "Installer/VehicleColours.h"
+namespace stories::install
 {
     Cancelled::Cancelled() : runtime_error("Installation cancelled") {}
 
@@ -116,9 +126,39 @@ namespace vcs::install
                                          ".install/voices.txt", "anim/cuts.dir",
                                          "anim/cuts.img"};
         list.insert(list.end(), {"data/timecyc.dat", "data/weather.dat", ".install/source/timecyc.bin"});
-        list.insert(list.end(), {"models/fonts.txd", "models/hud.txd", "models/emphud.txd", "models/vcparticle.txd", "data/modelkeys.tsv",
-                                 "data/info.zon", "data/empire.dat", "data/scriptcol.dat"});
-        list.insert(list.end(), {"models/vcsicons.txd", "data/radar.tsv", ".install/speech.txt", "audio/MISCOM2.wav"});
+        list.insert(list.end(),
+                    {"models/fonts.txd", "data/fonts.dat", SpeechLookup, "models/hud.txd", "models/emphud.txd", "models/vcparticle.txd",
+                     "data/modelkeys.tsv", "data/info.zon", "data/empire.dat", "data/scriptcol.dat"});
+        list.insert(list.end(),
+                    {"models/vcsicons.txd", "data/radar.tsv", ".install/speech.txt", "audio/MISCOM2.wav", "audio/THEME.wav"});
+        list.insert(list.end(), {VehicleSource,
+                                 VehicleConfig,
+                                 HandlingConfig,
+                                 WeaponConfig,
+                                 ".install/streams.tsv",
+                                 "models/gta3.img",
+                                 "models/gta3.dir",
+                                 ".install/roster.tsv",
+                                 "data/vcposes.tsv",
+                                 "data/water.dat",
+                                 "data/opcodes.txt",
+                                 "data/opcode_aliases.txt",
+                                 ".install/resident-speech.txt",
+                                 "data/carcols.dat",
+                                 "data/map.zon",
+                                 "data/maps/empire.dat",
+                                 "data/maps/buildings.dat",
+                                 "data/paths/roads.dat",
+                                 "data/paths/ped.dat",
+                                 tTrafficData::FileName,
+                                 EffectsBank,
+                                 VehicleAudio});
+        for (unsigned i = 0; i < SplashCount; ++i)
+            list.push_back("txd/loadsc" + std::to_string(i) + ".txd");
+        for (const auto& sample : frontendSamples)
+            list.push_back(FrontendSoundName(sample.name));
+        for (const auto& stream : scriptStreams)
+            list.push_back(ScriptStreamName(stream));
         for (const auto& stream : sceneStreams)
             if (std::string_view(stream.scene) != "JERA1")
                 list.push_back(SpeechName(stream.scene));
@@ -127,13 +167,11 @@ namespace vcs::install
         return list;
     }
 
-    std::string Receipt(const fs::path& root)
+    static std::vector<std::string> InstalledFiles(const fs::path& root)
     {
-        std::ostringstream out;
-        out << revision << '\n';
         auto files = Required();
-        if (fs::exists(root / VehicleSource))
-            files.push_back(VehicleSource);
+        if (fs::exists(root / RuntimeIndex) && !AddRuntimeFiles(root, files))
+            return {};
         auto index = root / ".install/speech.txt";
         if (!fs::is_regular_file(index) || fs::file_size(index) > 32768)
             return {};
@@ -147,23 +185,118 @@ namespace vcs::install
         }
         if (names.size() != 1352)
             return {};
-        for (auto& name : files)
+        auto resident = root / ".install/resident-speech.txt";
+        if (!fs::is_regular_file(resident) || fs::file_size(resident) > 4096)
+            return {};
+        std::ifstream extra(resident);
+        for (std::string name; extra >> name;)
         {
-            auto p = root / name;
-            if (!fs::is_regular_file(p))
+            if (!SpeechKey(name) || !names.insert(name).second)
                 return {};
-            out << name << ' ' << fs::file_size(p) << ' ' << fs::last_write_time(p).time_since_epoch().count()
-                << '\n';
+            files.push_back(SpeechName(name));
+        }
+        if (names.size() != 1380)
+            return {};
+        return files;
+    }
+
+    // A receipt is published only after the complete digest and IMG checks.
+    // On subsequent launches use metadata, including NTFS ChangeTime, so
+    // restoring the old modification time cannot hide a same-length edit.
+    static bool FileStamp(const fs::path& path, Size& size, LONGLONG& change)
+    {
+        const auto handle =
+            CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            return false;
+        FILE_BASIC_INFO info{};
+        LARGE_INTEGER length{};
+        const bool ok = GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof(info)) &&
+                        GetFileSizeEx(handle, &length);
+        CloseHandle(handle);
+        if (!ok || (info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+            !info.ChangeTime.QuadPart || length.QuadPart <= 0)
+            return false;
+        size = Size(length.QuadPart);
+        change = info.ChangeTime.QuadPart;
+        return true;
+    }
+
+    bool VerifiedInstallUnchanged(const fs::path& root)
+    {
+        Size bytes{};
+        LONGLONG published{};
+        const auto path = root / ReceiptPath;
+        if (!FileStamp(path, bytes, published) || bytes > 256 * 1024 || !fs::is_regular_file(root / RuntimeIndex))
+            return false;
+        std::ifstream receipt(path);
+        std::string version;
+        if (!std::getline(receipt, version) || version != revision)
+            return false;
+        const auto files = InstalledFiles(root);
+        if (files.empty())
+            return false;
+        std::string name, digest;
+        for (const auto& file : files)
+        {
+            Size expected{};
+            LONGLONG changed{};
+            if (!(receipt >> name >> expected >> digest) || name != file || digest.size() != 64 ||
+                digest.find_first_not_of("0123456789abcdef") != std::string::npos ||
+                !FileStamp(root / file, bytes, changed) || expected != bytes || changed > published)
+                return false;
+        }
+        return (receipt >> std::ws).eof();
+    }
+
+    static std::string Receipt(const fs::path& root, const std::function<bool()>& cancel = {},
+                               const std::map<std::string, std::string>* expected = nullptr,
+                               bool beforeTraffic = false, bool beforeEffects = false, bool beforeFonts = false,
+                               bool beforeLookup = false, bool beforeTheme = false)
+    {
+        const auto files = InstalledFiles(root);
+        if (files.empty())
+            return {};
+        std::ostringstream out;
+        out << revision << '\n';
+        Bytes buffer(512 * 1024);
+        for (const auto& name : files)
+        {
+            if ((beforeTheme && name == "audio/THEME.wav") || (beforeLookup && name == SpeechLookup) ||
+                (beforeFonts && name == "data/fonts.dat") || (beforeTraffic && name == tTrafficData::FileName) ||
+                (beforeEffects && (name == EffectsBank || name == VehicleAudio)))
+                continue;
+            const auto path = root / name;
+            if (!fs::is_regular_file(path) || !fs::file_size(path))
+                return {};
+            CDigest digest;
+            const auto size = fs::file_size(path);
+            std::ifstream file(path, std::ios::binary);
+            for (Size left = size; left;)
+            {
+                if (cancel && cancel())
+                    throw Cancelled();
+                auto n = u32(std::min<Size>(left, buffer.size()));
+                if (!file.read(reinterpret_cast<char*>(buffer.data()), n))
+                    return {};
+                digest.Add(buffer.data(), n);
+                left -= n;
+            }
+            const auto hash = digest.Finish();
+            if (expected && expected->contains(name))
+                Require(expected->at(name) == hash, "published file changed: " + name);
+            out << name << ' ' << size << ' ' << hash << '\n';
         }
         return out.str();
     }
 
-    bool Ready(const fs::path& root)
+    bool Ready(const fs::path& root, const std::function<bool()>& cancel)
     {
-        auto path = root / "data/install.core";
+        auto path = root / ReceiptPath;
         if (!fs::is_regular_file(path) || fs::file_size(path) > 256 * 1024)
             return false;
-        auto stamp = Receipt(root);
+        auto stamp = Receipt(root, cancel);
         return !stamp.empty() && SmallFile(path) == AsBytes(stamp);
     }
 
@@ -178,7 +311,7 @@ namespace vcs::install
         if (m_Cancelled && m_Cancelled())
             throw Cancelled();
         if (m_Progress)
-            m_Progress(name, std::min(m_Total, m_Done + extra), m_Total);
+            m_Progress(name, std::min(m_Total, m_Done + extra), m_Total + (m_Host.empty() ? 0 : m_Reserve));
     }
 
     CISOReader& CGameInstaller::Source()
@@ -186,7 +319,10 @@ namespace vcs::install
         if (!m_Disc)
         {
             Report("Checking US disc");
-            m_Disc = std::make_unique<CISOReader>(m_SourcePath.empty() ? m_Root / "gtavcs.iso" : m_SourcePath);
+            const auto path = m_SourcePath.empty() ? m_Root / DiscFileName : m_SourcePath;
+            if (m_SourcePath.empty() && !fs::is_regular_file(path))
+                throw std::runtime_error(std::string("Place this ISO in update\\gtavcs\n") + DiscFileName);
+            m_Disc = std::make_unique<CISOReader>(path);
             if (m_Background)
             {
                 try
@@ -239,6 +375,7 @@ namespace vcs::install
     fs::path CGameInstaller::Stage(const std::string& name, u32 size, const std::string& expected,
                                    const std::function<void(Size, u8*, u32)>& fill)
     {
+        Require(m_Expected.emplace(name, expected).second, "duplicate output " + name);
         const fs::path relative(name);
         Directories(m_Root, relative.parent_path());
         Directories(m_Work, relative.parent_path());
@@ -246,7 +383,7 @@ namespace vcs::install
         Safe(dst);
         Safe(tmp);
         Report("Checking " + name);
-        if (IsValid(dst, size, expected))
+        if (!m_bRebuild && IsValid(dst, size, expected))
         {
             m_Done += size;
             m_nReused++;
@@ -306,6 +443,11 @@ namespace vcs::install
         Report("Committing verified files");
         auto backup =
             m_Root / ".backups" / std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+        Size required = 256 * 1024;
+        for (const auto& item : m_Pending)
+            if (item.replace)
+                required += fs::file_size(m_Root / item.name);
+        Require(fs::space(m_Work).available >= required, "insufficient space for installation backup");
         for (auto& item : m_Pending)
             if (item.replace)
             {
@@ -316,17 +458,23 @@ namespace vcs::install
         size_t applied = 0;
         try
         {
+            Report("Publishing converted files");
             for (auto& item : m_Pending)
             {
+                if (m_Cancelled && m_Cancelled())
+                    throw Cancelled();
                 auto dst = m_Root / item.name, temp = m_Work / item.name;
                 Require(MoveFileExW(temp.c_str(), dst.c_str(),
                                     MOVEFILE_WRITE_THROUGH | (item.replace ? MOVEFILE_REPLACE_EXISTING : 0)) != 0,
                         "could not publish " + item.name);
                 applied++;
             }
-            auto stamp = Receipt(m_Root);
+            Report("Verifying published files");
+            if (!m_Host.empty())
+                m_nVerifiedMembers = ValidateRuntimeFiles(m_Root);
+            auto stamp = Receipt(m_Root, m_Cancelled, &m_Expected);
             Require(!stamp.empty(), "incomplete installation");
-            auto tmp = m_Work / "stamp.tmp", dst = m_Root / "data/install.core";
+            auto tmp = m_Work / "stamp.tmp", dst = m_Root / ReceiptPath;
             Safe(tmp);
             Safe(dst);
             std::ofstream f(tmp, std::ios::binary);
@@ -337,21 +485,23 @@ namespace vcs::install
         }
         catch (...)
         {
+            bool restored = true;
             while (applied)
             {
                 const auto& item = m_Pending[--applied];
                 auto dst = m_Root / item.name;
-                MoveFileExW(dst.c_str(), (m_Work / item.name).c_str(), MOVEFILE_REPLACE_EXISTING);
+                restored &= MoveFileExW(dst.c_str(), (m_Work / item.name).c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
                 if (item.replace)
-                    CopyFileW((backup / item.name).c_str(), dst.c_str(), TRUE);
+                    restored &= CopyFileW((backup / item.name).c_str(), dst.c_str(), TRUE) != 0;
             }
+            Require(restored, "Rollback incomplete. Previous files are under " + backup.string());
             throw;
         }
     }
 
     static Bytes ModelKeys(CISOReader& source)
     {
-        const auto bytes = ReadGameData(source);
+        const auto bytes = source.GameData();
         const auto count = Word(bytes, 56), table = Word(bytes, 60);
         Require(count == 7941 && table <= bytes.size() - count * 4, "bad VCS model directory");
         std::ostringstream out;
@@ -373,65 +523,9 @@ namespace vcs::install
         return AsBytes(out.str());
     }
 
-    static std::pair<Bytes, Bytes> RoadGraph(CISOReader& disc)
+    static Bytes ScriptColours(CISOReader& disc)
     {
-        const auto game = ReadGameData(disc);
-        auto half = [&](unsigned pos)
-        {
-            Require(pos + 2 <= game.size(), "invalid path index");
-            return unsigned(game[pos]) | unsigned(game[pos + 1]) << 8;
-        };
-        // US GAME.DTZ root[0] stores directed adjacency, weights and
-        // references to shared lane records. The last nodes are pedestrians.
-        const auto graph = Word(game, 0x20);
-        const auto nodes = Word(game, graph), roads = Word(game, graph + 4), indices = Word(game, graph + 8);
-        const auto links = Word(game, graph + 0x7BA0), weights = Word(game, graph + 0x7BA4);
-        const auto count = Word(game, graph + 16);
-        Require(count == 3079 && Word(game, graph + 12) == 8387 && Word(game, graph + 32) == 3177,
-                "unsupported traffic graph");
-        std::ostringstream out;
-        unsigned cursor = 0;
-        for (unsigned id = 0; id < count; ++id)
-        {
-            const unsigned at = nodes + id * 10;
-            const auto flags = half(at + 8);
-            int z = int8_t(game[at + 4]);
-            Require(half(at + 6) == cursor, "invalid traffic adjacency");
-            out << id << ' ' << int16_t(half(at)) << ' ' << int16_t(half(at + 2)) << ' ' << (z < 0 ? z - 100 : z)
-                << ' ' << flags;
-            for (unsigned i = 0; i < (flags & 15); ++i, ++cursor)
-            {
-                const unsigned target = half(links + cursor * 2) & 0x3fff;
-                const auto index = half(indices + cursor * 2);
-                Require(target < count && index < 3177 && weights + cursor < game.size(), "invalid traffic edge");
-                const auto anchor = half(roads + index * 4) & 0x3fff;
-                const auto lanes = half(roads + index * 4 + 2);
-                Require(anchor == id || anchor == target, "invalid traffic lane anchor");
-                out << ' ' << target << ' ' << unsigned(game[weights + cursor]) << ' '
-                    << ((lanes >> (anchor == id ? 3 : 0)) & 7);
-            }
-            out << '\n';
-        }
-        Require(cursor == 6354, "incomplete traffic graph");
-        std::ostringstream pedestrians;
-        Require(Word(game, graph + 20) == 5308 && nodes + 8387 * 10ULL <= game.size(), "bad pedestrian graph");
-        for (unsigned id = count; id < 8387; ++id)
-        {
-            const unsigned at = nodes + id * 10;
-            const int z = int8_t(game[at + 4]);
-            const auto flags = half(at + 8);
-            Require(half(at + 6) == cursor && !(flags & 0x100), "invalid pedestrian node");
-            pedestrians << id << ' ' << int16_t(half(at)) << ' ' << int16_t(half(at + 2)) << ' '
-                        << (z < 0 ? z - 100 : z) << ' ' << flags << '\n';
-            cursor += flags & 15;
-        }
-        Require(cursor == 17652, "incomplete pedestrian graph");
-        return {AsBytes(out.str()), AsBytes(pedestrians.str())};
-    }
-
-    static Bytes ScriptColours(CISOReader& disc, bool traffic = false)
-    {
-        const auto game = ReadGameData(disc);
+        const auto game = disc.GameData();
         const auto palette = Word(game, 0x90), table = Word(game, 60);
         std::ostringstream out;
         for (unsigned id = 0; id < Word(game, 56); ++id)
@@ -440,13 +534,8 @@ namespace vcs::install
             if (!at || (game[at + 16] != 6 && game[at + 16] != 7))
                 continue;
             const bool car = game[at + 16] == 6;
-            if (traffic && !car)
-                continue;
-            // SLUS 00395E08/00395ED0 and the script-only table have different offsets.
-            unsigned count = game[at + (traffic ? 0x161 : car ? 0x162 : 0x47)];
-            if (traffic && !count)
-                continue;
-            Require(!traffic || 0x163 + 2 * count <= 0x177, "invalid vehicle palette count");
+            // Script colours occupy a separate table from normal vehicle variations.
+            unsigned count = game[at + (car ? 0x162 : 0x47)];
             unsigned stride = car ? 2 : 4;
             for (unsigned set = 0; set < std::max(1u, count); ++set)
             {
@@ -454,7 +543,7 @@ namespace vcs::install
                 for (unsigned k = 0; k < stride; ++k)
                 {
                     // Slot colours come from the shared palette or local RGB triples.
-                    const auto index = game[at + (traffic ? 0x163 : car ? 0x173 : 0x49) + set * stride + k];
+                    const auto index = game[at + (car ? 0x173 : 0x49) + set * stride + k];
                     unsigned rgb = index < 240 ? palette + 3 * (index + (car ? 128 : 0))
                                                : at + (car ? 0x177 : 0x99) + 3 * (index - 240);
                     Require(rgb + 3 <= game.size(), "invalid model colour");
@@ -468,7 +557,7 @@ namespace vcs::install
 
     static Bytes ExtractZones(CISOReader& disc, bool levels = false)
     {
-        const auto game = ReadGameData(disc);
+        const auto game = disc.GameData();
         const auto table = Word(game, 0x48);
         std::ostringstream out;
         out.precision(9);
@@ -513,7 +602,8 @@ namespace vcs::install
                 reg[fs] = std::bit_cast<float>(constant);
             else if ((ins & 0xffff003f) == 0x46000006)
                 reg[(ins >> 6) & 31] = reg[fs];
-            else if (const auto store = ins & 0xffe0ffff; store == 0xe7a00010 || store == 0xe6600004 || store == 0xe6600008)
+            else if (const auto store = ins & 0xffe0ffff;
+                     store == 0xe7a00010 || store == 0xe6600004 || store == 0xe6600008)
             {
                 const auto axis = (ins & 15) >> 2;
                 pos[axis] = reg[rt];
@@ -535,88 +625,191 @@ namespace vcs::install
         return AsBytes(out.str());
     }
 
+    // Remove only known, empty staging directories. Interrupted files stay available for resume.
+    static void FinishInstall(const fs::path& root, const fs::path& work, bool consent)
+    {
+        auto legacy = root / "data/install.core";
+        if (consent && fs::is_regular_file(legacy))
+        {
+            Safe(legacy);
+            std::ifstream input(legacy);
+            std::string header;
+            std::getline(input, header);
+            input.close();
+            if (header.starts_with("VCS-SLUS21590-core-"))
+            {
+                auto dir = fs::path(".backups") /
+                           std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) / "data";
+                Directories(root, dir);
+                Require(MoveFileExW(legacy.c_str(), (root / dir / "install.core").c_str(),
+                                    MOVEFILE_WRITE_THROUGH) != 0,
+                        "Cannot archive the legacy receipt");
+            }
+        }
+        std::error_code ec;
+        auto removeEmpty = [&](const fs::path& path)
+        {
+            if (fs::is_directory(fs::symlink_status(path, ec)) && fs::is_empty(path, ec))
+                fs::remove(path, ec);
+        };
+        std::set<fs::path> folders;
+        auto files = Required();
+        if (fs::exists(root / RuntimeIndex))
+            AddRuntimeFiles(root, files);
+        for (const auto& file : files)
+        {
+            auto dir = (work / file).parent_path();
+            while (dir != work && dir.has_relative_path())
+            {
+                folders.insert(dir);
+                dir = dir.parent_path();
+            }
+        }
+        for (auto it = folders.rbegin(); it != folders.rend(); ++it)
+            removeEmpty(*it);
+        removeEmpty(work);
+    }
+
     void CGameInstaller::Install()
     {
-        const bool ready = Ready(m_Root);
-        // Older installations without a vehicle table remain usable without a disc.
-        const bool offline = m_SourcePath.empty() && !fs::is_regular_file(m_Root / "gtavcs.iso");
-        if (ready && offline && !fs::is_regular_file(m_Root / VehicleSource))
-            return;
         Directories(m_Root, fs::path(".install") / revision);
-        InstallVehicles(*this);
-        if (ready && offline)
+        Report("Verifying installed files");
+        const bool full = !m_Host.empty();
+        const bool installed = fs::is_regular_file(m_Root / RuntimeIndex);
+        if ((!full || installed) && Ready(m_Root, m_Cancelled))
         {
-            if (!m_Pending.empty())
-                Publish();
+            if (full)
+                m_nVerifiedMembers = ValidateRuntimeFiles(m_Root);
+            FinishInstall(m_Root, m_Work, m_bConsent);
             return;
         }
-        const bool needSounds = std::any_of(std::begin(frontendSamples), std::end(frontendSamples),
-            [&](auto s) { return !fs::is_regular_file(m_Root / FrontendSoundName(s.name)); });
-        Size extra = 0;
-        for (const auto& s : scriptStreams)
-            if (!fs::is_regular_file(m_Root / ScriptStreamName(s)))
-                extra += s.size;
-        const bool needColours = !fs::exists(m_Root / "data/carcols.dat");
-        const bool needRoads = !fs::exists(m_Root / "data/paths/roads.dat");
-        const bool needPedestrians = !fs::exists(m_Root / "data/paths/ped.dat");
-        const bool needBuildings = !fs::exists(m_Root / "data/maps/buildings.dat");
-        const bool needLevels = !fs::exists(m_Root / "data/map.zon");
-        const bool needEmpireModels = !fs::exists(m_Root / "data/maps/empire.dat");
-        if (ready && !needEmpireModels && !needLevels && !needBuildings && !needPedestrians && !needRoads && !needColours && !needSounds && !extra &&
-            fs::is_regular_file(m_Root / "txd/loadsc0.txd"))
+        // A previous format cannot prove the origin of its outputs. Only resume
+        // verified staging files from this revision, never the old installation.
+        std::ifstream old(m_Root / ReceiptPath);
+        std::string version;
+        std::getline(old, version);
+        old.close();
+        m_bRebuild = version != revision || (full && !installed);
+        Require(full || !installed, "Use the full installer to repair runtime assets");
+        Source();
+        // Add the new tables only if the entire earlier Core 15 package
+        // still matches its original receipt. Never trust a partial pair.
+        const bool needTraffic = !fs::exists(m_Root / tTrafficData::FileName);
+        const bool needEffects = !fs::exists(m_Root / EffectsBank) && !fs::exists(m_Root / VehicleAudio);
+        const bool needFonts = !fs::exists(m_Root / "data/fonts.dat");
+        const bool needLookup = !fs::exists(m_Root / SpeechLookup);
+        const bool needTheme = !fs::exists(m_Root / "audio/THEME.wav");
+        if (!m_bRebuild && (needTraffic || needEffects || needFonts || needLookup || needTheme))
         {
-            bool complete = true;
-            for (unsigned i = 0; i < SplashCount; ++i)
-                complete &= fs::is_regular_file(m_Root / ("txd/loadsc" + std::to_string(i) + ".txd"));
-            if (complete)
+            const auto previous = Receipt(m_Root, m_Cancelled, nullptr, needTraffic, needEffects, needFonts,
+                                          needLookup, needTheme);
+            if (!previous.empty() && SmallFile(m_Root / ReceiptPath) == AsBytes(previous))
             {
-                if (!m_Pending.empty())
-                    Publish();
+                if (needTheme)
+                    Put(SpeechName(endGame.scene),
+                        CutDialogue(Source(), endGame, [&] { Report("Decoding ending theme"); }));
+                if (needLookup)
+                    Put(SpeechLookup, CSpeechBank(Source()).MissionLookup());
+                if (needFonts)
+                    Put("data/fonts.dat", GameTextMetrics(Source().GameData()));
+                if (needTraffic)
+                    Put(tTrafficData::FileName, ConvertTraffic(Source()).traffic);
+                if (needEffects)
+                    InstallSoundBank(*this);
+                Publish();
+                FinishInstall(m_Root, m_Work, m_bConsent);
                 return;
             }
         }
-        m_Total = SplashCount * 1024 * 1024 + extra;
-        if (!ready)
-        {
-            m_Total += 156 * 1024 * 1024 + missionPassed.size / 16 * 56 + 44;
-            for (const auto& stream : sceneStreams)
-                m_Total += Size(stream.size) / 16 * 56 + 44;
-            for (auto& st : stations)
-                m_Total += st.size;
-        }
+        if (m_bRebuild && !m_bConsent &&
+            (fs::exists(m_Root / "data/install.core") || fs::exists(m_Root / ReceiptPath)))
+            throw std::runtime_error("Backup required to rebuild the previous installation");
+
+        m_Total = SplashCount * 1024 * 1024 + 156 * 1024 * 1024 + (missionPassed.size + endGame.size) / 16 * 56 + 88;
+        for (const auto& stream : sceneStreams)
+            m_Total += Size(stream.size) / 16 * 56 + 44;
+        for (const auto& st : stations)
+            m_Total += st.size;
+        for (const auto& stream : scriptStreams)
+            m_Total += stream.size;
+
+        InstallVehicles(*this);
         for (unsigned i = 0; i < SplashCount; ++i)
         {
             auto name = "loadsc" + std::to_string(i);
-            auto file = "txd/" + name + ".txd";
-            if (!fs::exists(m_Root / file))
-                Put(file, Dictionary(name, Splash(Source(), i), 512));
+            Put("txd/" + name + ".txd", Dictionary(name, Splash(Source(), i), 512));
         }
-        if (needEmpireModels)
-            Put("data/maps/empire.dat", ExtractEmpireModels(Source()));
-        if (needLevels)
-            Put("data/map.zon", ExtractZones(Source(), true));
-        if (needBuildings)
-            Put("data/maps/buildings.dat", ExtractBuildingData(Source()));
-        if (needRoads || needPedestrians)
-        {
-            const auto [roads, pedestrians] = RoadGraph(Source());
-            if (needRoads)
-                Put("data/paths/roads.dat", roads);
-            if (needPedestrians)
-                Put("data/paths/ped.dat", pedestrians);
-        }
-        if (needColours)
-            Put("data/carcols.dat", ScriptColours(Source(), true));
-        if (needSounds)
-            for (const auto& [name, wave] : FrontendSounds(Source()))
-                if (!fs::exists(m_Root / FrontendSoundName(name)))
-                    Put(FrontendSoundName(name), wave);
+        Put("data/maps/empire.dat", ExtractEmpireModels(Source()));
+        Put("data/map.zon", ExtractZones(Source(), true));
+        Put("data/vcposes.tsv", ConvertAssociations(Source().GameData()));
+        Put("data/water.dat", ConvertWater(Source().GameData()));
+        Put("data/opcodes.txt", AsBytes(std::string(OpcodeNames)));
+        Put("data/opcode_aliases.txt", AsBytes(std::string(OpcodeAliases)));
+        Put("data/maps/buildings.dat", ExtractBuildingData(Source()));
+        const auto [roads, pedestrians, traffic] = ConvertTraffic(Source());
+        Put("data/paths/roads.dat", roads);
+        Put("data/paths/ped.dat", pedestrians);
+        Put(tTrafficData::FileName, traffic);
+        Put("data/carcols.dat", ConvertCarColours(Source().GameData()));
+        for (const auto& [name, wave] : FrontendSounds(Source()))
+            Put(FrontendSoundName(name), wave);
         for (const auto& s : scriptStreams)
-            if (!fs::exists(m_Root / ScriptStreamName(s)))
-                Extract(ScriptStreamName(s), ScriptStreamMember(s), s.size, s.hash);
-        if (ready)
-            return Publish();
+            Extract(ScriptStreamName(s), ScriptStreamMember(s), s.size, s.hash);
+        CResourceDirectory directory(Source());
+        Put(".install/streams.tsv", directory.Verify([&] { Report("Verifying GTA3PS2.IMG"); }));
+        auto runtime = std::make_unique<CDiscConversion>(*this);
+        InstallModelArchive(*this, directory, runtime->RawModels());
+        InstallSoundBank(*this);
         auto main = Extract("data/main.scm", "MAIN.SCM", 1876562, mainHash);
+        {
+            CSpeechBank voices(Source());
+            Put(SpeechLookup, voices.MissionLookup());
+            CDigest digest;
+            for (u32 p = 0; p < voices.m_Bank.size;)
+            {
+                Report("Verifying speech bank");
+                u32 n = std::min<u32>(m_Buffer.size(), voices.m_Bank.size - p);
+                Source().Fetch(voices.m_Bank.at + p, m_Buffer.data(), n);
+                digest.Add(m_Buffer.data(), n);
+                p += n;
+            }
+            Require(digest.Finish() == "83a30d53a8464aaaa6cd87417a614e86f38cb0dfb161691e2b60ba562189f548",
+                    "damaged speech bank");
+            auto script = SmallFile(main);
+            auto code = View(script).subspan(8);
+            auto count = Word(code, Word(code, Word(code, 3) + 3) + 16);
+            std::set<std::string> keys;
+            for (u32 id = 0; id < count; ++id)
+            {
+                Report("Indexing mission dialogue");
+                auto entries = SpeechKeys(script, voices.m_Names, id);
+                keys.insert(entries.begin(), entries.end());
+            }
+            Require(keys.size() == 1352, "incomplete mission speech directory");
+            auto resident = SpeechKeys(script, voices.m_Names, -1);
+            for (const auto& key : keys)
+                resident.erase(key);
+            Require(resident.size() == 28, "incomplete resident speech directory");
+            std::string index;
+            for (const auto& key : resident)
+            {
+                Put(SpeechName(key), voices.ReadCommand(key));
+                index += key + "\n";
+            }
+            Put(".install/resident-speech.txt", AsBytes(index));
+            index.clear();
+            for (auto& key : keys)
+            {
+                Put(SpeechName(key), voices.ReadCommand(key));
+                index += key + "\n";
+            }
+            Put(".install/speech.txt", AsBytes(index));
+            // Keep the existing opening regression's reference list available.
+            index.clear();
+            for (auto& key : SpeechKeys(script, voices.m_Names, 7))
+                index += key + "\n";
+            Put(".install/voices.txt", AsBytes(index));
+        }
         Put("data/script/missions.sha256", MissionDigests(SmallFile(main)));
         auto gxt = Extract("text/american.gxt", "AMERICAN.GXT", 586214, gxtHash);
         auto bytes = SmallFile(gxt);
@@ -628,6 +821,7 @@ namespace vcs::install
         auto icons = RadarIcons(Source(), text);
         Put("models/vcsicons.txd", icons.dictionary);
         Put("models/fonts.txd", icons.fonts);
+        Put("data/fonts.dat", GameTextMetrics(Source().GameData()));
         Put("models/hud.txd", icons.hud);
         Put("models/emphud.txd", icons.empire);
         Put("models/vcparticle.txd", icons.particles);
@@ -651,11 +845,12 @@ namespace vcs::install
               [&](Size offset, u8* dst, u32 n)
               {
                   if (!offset)
-                      tiles = Radar(Source(), [&] { Report("Converting radar tiles"); });
+                      tiles = Radar(directory, [&] { Report("Converting radar tiles"); });
                   Require(tiles.size() == 4495360, "incorrect radar archive size");
                   memcpy(dst, tiles.data() + offset, n);
               });
         Bytes().swap(tiles);
+        Put(SpeechName(endGame.scene), CutDialogue(Source(), endGame, [&] { Report("Decoding ending theme"); }));
         Put(SpeechName(missionPassed.scene),
             CutDialogue(Source(), missionPassed, [&] { Report("Decoding mission completion cue"); }));
         for (const auto& stream : sceneStreams)
@@ -663,51 +858,18 @@ namespace vcs::install
             auto message = std::string("Decoding cutscene ") + stream.scene;
             Put(SpeechName(stream.scene), CutDialogue(Source(), stream, [&] { Report(message); }));
         }
-        {
-            CSpeechBank voices(Source());
-            CDigest digest;
-            for (u32 p = 0; p < voices.m_Bank.size;)
-            {
-                Report("Verifying speech bank");
-                u32 n = std::min<u32>(m_Buffer.size(), voices.m_Bank.size - p);
-                Source().Fetch(voices.m_Bank.at + p, m_Buffer.data(), n);
-                digest.Add(m_Buffer.data(), n);
-                p += n;
-            }
-            Require(digest.Finish() == "83a30d53a8464aaaa6cd87417a614e86f38cb0dfb161691e2b60ba562189f548",
-                    "damaged speech bank");
-            auto script = SmallFile(main);
-            auto code = View(script).subspan(8);
-            auto count = Word(code, Word(code, Word(code, 3) + 3) + 16);
-            std::set<std::string> keys;
-            for (u32 id = 0; id < count; ++id)
-            {
-                Report("Indexing mission dialogue");
-                auto entries = SpeechKeys(script, voices.m_Names, id);
-                keys.insert(entries.begin(), entries.end());
-            }
-            Require(keys.size() == 1352, "incomplete mission speech directory");
-            std::string index;
-            for (auto& key : keys)
-            {
-                Put(SpeechName(key), voices.ReadCommand(key));
-                index += key + "\n";
-            }
-            Put(".install/speech.txt", AsBytes(index));
-            // Keep the existing opening regression's reference list available.
-            index.clear();
-            for (auto& key : SpeechKeys(script, voices.m_Names, 7))
-                index += key + "\n";
-            Put(".install/voices.txt", AsBytes(index));
-        }
         m_Total = m_Done + 1;
         for (auto& st : stations)
             m_Total += st.size;
         for (auto& st : stations)
             Extract(AudioName(st), std::string("AUDIO/MUSIC/") + st.name + ".VB", st.size, st.hash);
         m_Disc.reset();
+        runtime->Convert();
+        m_Reserve = 0;
+        runtime.reset();
         Publish();
+        FinishInstall(m_Root, m_Work, m_bConsent);
         if (m_Progress)
-            m_Progress("Core complete", m_Total, m_Total);
+            m_Progress(full ? "Installation complete" : "Core complete", m_Total, m_Total);
     }
-} // namespace vcs::install
+} // namespace stories::install

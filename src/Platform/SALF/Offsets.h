@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 // SALF 1.0.0 module-relative offsets for settings and the native save page.
-namespace vcs::salf::offset
+namespace stories::salf::offset
 {
     // SALF 1.0.0 mission-pack confirmation and restart dispatcher.
     inline constexpr std::uintptr_t GetTitleManagerCall = 0x179158;
@@ -48,4 +48,4 @@ namespace vcs::salf::offset
     inline constexpr std::uintptr_t SlotStates = 0x5C1B1B4;
     inline constexpr std::uintptr_t SaveNames = 0x5C1B1E8;
     inline constexpr std::uintptr_t SaveDates = 0x5C1BF20;
-} // namespace vcs::salf::offset
+} // namespace stories::salf::offset

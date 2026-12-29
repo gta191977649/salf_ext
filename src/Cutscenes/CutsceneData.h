@@ -1,7 +1,7 @@
 #pragma once
 #include "Core/General.h"
 #include <locale>
-namespace vcs
+namespace stories
 {
     class CCutsceneData
     {
@@ -24,4 +24,4 @@ namespace vcs
         void ReadCamera(std::string text);
         CCutsceneData(const fs::path& anim, const std::string& key);
     };
-} // namespace vcs
+} // namespace stories

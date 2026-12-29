@@ -5,7 +5,7 @@
 #include "Core/Vector.h"
 #include <windows.h>
 #include <mmsystem.h>
-namespace vcs
+namespace stories
 {
     // Each PCM buffer stays at a stable address until the driver returns it.
     class CAudioVoice
@@ -22,7 +22,9 @@ namespace vcs
         bool m_bPlayed = false;
         void Close();
         void Load(const fs::path& path);
-        void Play(unsigned startMs = 0);
+        void LoadEffect(unsigned id, unsigned frequency);
+        void Prepare();
+        void Play(unsigned startMs = 0, bool loop = false);
         bool PlayEffect(int sound, float distance = 0.f);
         unsigned GetLength() const;
         bool Done() const;
@@ -57,16 +59,19 @@ namespace vcs
         bool m_bPlayingZone = false;
         void UpdateZone(const CVector* listener);
         unsigned StreamPosition();
+        unsigned ActiveStreamPosition();
+        bool IsStreamPlaying(int id) const;
+        bool SetStreamPosition(int id, int offset);
         std::string m_aLabels[10];
         Buffer m_aRing[3];
         CADPCMDecoder m_aHistory[2];
         std::ifstream m_Stream;
         HWAVEOUT m_Device{};
-        CTheScripts& m_Scripts;
+        scm::CTheScripts& m_Scripts;
         int m_nChannel = 0, m_nQueued = 0, m_nCompleted = 0, m_nSlot = 0;
         bool m_bEnabled = true, m_bForced = false, m_bPaused = false, m_bInCar = false, m_bFailed = false;
         unsigned m_nStart = 0, m_nCursor = 0, m_nNoticeUntil = 0;
-        explicit CAERadioTrackManager(CTheScripts& owner);
+        explicit CAERadioTrackManager(scm::CTheScripts& owner);
         ~CAERadioTrackManager();
         static constexpr unsigned ToDisc(int script)
         {
@@ -84,8 +89,8 @@ namespace vcs
         void Rotate(int delta);
         void Fill(Buffer& b);
         void StartStream();
-        void Update(CScriptEngine& sa, int actor, bool control, bool pause);
-        bool ProcessAudioCommand(const tScriptCommand& d, bool attachedToVehicle);
+        void Update(sa::CScriptEngine& sa, int actor, bool control, bool pause);
+        bool ProcessAudioCommand(const scm::tScriptCommand& d, bool attachedToVehicle);
     };
 
-} // namespace vcs
+} // namespace stories

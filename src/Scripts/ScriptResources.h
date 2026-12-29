@@ -1,6 +1,6 @@
 #pragma once
 #include "Core/General.h"
-namespace vcs
+namespace stories
 {
     class CScriptHandles
     {
@@ -39,4 +39,4 @@ namespace vcs
             return m_Owners;
         }
     };
-} // namespace vcs
+} // namespace stories

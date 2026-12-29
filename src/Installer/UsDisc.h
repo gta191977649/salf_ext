@@ -1,6 +1,7 @@
 #pragma once
-namespace vcs::install
+namespace stories::install
 {
+    inline constexpr char DiscFileName[] = "Grand Theft Auto - Vice City Stories (USA).iso";
     inline constexpr char mainHash[] = "3cd356b27e6abedbcc59422840d96d31685f9de6911f9b968e544d5ce1ffdb32";
     inline constexpr char exeHash[] = "3b43be57d60a29df35e41504d67bbf728d5ce2fc5aab6bbf928cbbc5963fe547";
     inline constexpr char gxtHash[] = "57dab4df58c59b222a1c4cb3bdce074e3a12cc0cee643bc30f7c5ff2f9ac38af";
@@ -68,6 +69,10 @@ namespace vcs::install
         unsigned size;
         const char* hash;
     };
+    // CDSTREAM.IRX stream 109, selected by 0x366D40 in SLUS-21590.
+    inline constexpr tSceneStream endGame{
+        "THEME", "AUDIO/MUSIC/THEME.VB", 3047424,
+        "f328ddffba240dd3e3959a0690bae56b6afb86f4c6fa2ed244b30260fca50065"};
     inline constexpr tSceneStream missionPassed{
         "MISCOM2", "AUDIO/MUSIC/MISCOM2.VB", 147456,
         "415695b8fb4b88d247d309c30a828e8149930a7c61e866fb288dc9f6d4d8c658"};
@@ -169,4 +174,4 @@ namespace vcs::install
         {"UMBB4", "AUDIO/CUTSCN2/UMBB4.VB", 2752512,
          "0beac6823186dc5906adab9e09acd02f1a87d0ad4e463302d2d64fe62388bd62"},
     };
-} // namespace vcs::install
+} // namespace stories::install

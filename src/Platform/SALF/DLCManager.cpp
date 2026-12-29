@@ -2,7 +2,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/TxdStore.h"
 #include "Platform/SALF/Offsets.h"
-namespace vcs::host
+namespace stories::host
 {
     bool pendingWorldRestart = false;
     static BYTE* TitleManager()
@@ -197,8 +197,7 @@ namespace vcs::host
         }
         else
             LogLine("PACK text using external handler");
-        if (!RegularDirectory(TEST_ROOT "\\update\\gtavcs") ||
-            !RegularDirectory(TEST_ROOT "\\userfiles\\MPACK\\MPACK4"))
+        if (!RegularDirectory(TEST_ROOT "\\update\\gtavcs"))
             Stop("missing VCS root");
         for (auto site : {0x53bc95u, 0x53bc9bu, 0x468e66u, 0x468ec9u, 0x6eaf4du, 0x468e24u, 0x468e79u})
             LogLine("PACK site=%x op=%02x arg=%08x", site, *reinterpret_cast<BYTE*>(site),
@@ -225,4 +224,4 @@ namespace vcs::host
         Branch(0x6eaf4d, uintptr_t(&Water), 0xe8);
     }
 
-} // namespace vcs::host
+} // namespace stories::host

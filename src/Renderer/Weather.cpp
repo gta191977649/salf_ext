@@ -2,8 +2,11 @@
 #include "Platform/SALF/Settings.h"
 #include "Renderer/Weather.h"
 #include "Core/FileMgr.h"
+#include <cmath>
+#include <cstdlib>
+#include <numbers>
 #include <windows.h>
-namespace vcs
+namespace stories
 {
     void CWeather::Initialise(std::ostream& log)
     {
@@ -16,7 +19,7 @@ namespace vcs
             << std::flush;
     }
 
-    void CWeather::Set(CScriptEngine& sa, int id, bool now)
+    void CWeather::Set(sa::CScriptEngine& sa, int id, bool now)
     {
         Force(id, now);
         if (id < 0)
@@ -25,7 +28,7 @@ namespace vcs
             sa.ExecuteCommand(now ? sa::COMMAND_FORCE_WEATHER_NOW : sa::COMMAND_FORCE_WEATHER, effects[id]);
     }
 
-    void CWeather::Restore(CScriptEngine& sa)
+    void CWeather::Restore(sa::CScriptEngine& sa)
     {
         if (!m_bStored)
             return;
@@ -37,6 +40,17 @@ namespace vcs
             sa.ExecuteCommand(sa::COMMAND_FORCE_WEATHER, effects[m_State.forced]);
     }
 
+    void CWeather::SetDrunkEffect(int level)
+    {
+        m_nDrunkLevel = level;
+        if (level)
+        {
+            // SLUS 0x167D78 chooses a new period on each oscillation.
+            m_nDrunkStart = *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds);
+            m_nDrunkCycle = 8192 / level + std::rand() % (16384 / level - 8192 / level);
+        }
+    }
+
     float CWeather::HourFraction()
     {
         const int minute = *reinterpret_cast<const u8*>(sa::addr::ClockMinutes) % 60;
@@ -44,7 +58,7 @@ namespace vcs
         return (minute + second / 60.f) / 60.f;
     }
 
-    void CWeather::Apply(CScriptEngine& sa, std::ostream& log)
+    void CWeather::Apply(sa::CScriptEngine& sa, std::ostream& log)
     {
         unsigned ms = *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds);
         int hour = *reinterpret_cast<const u8*>(sa::addr::ClockHours) % 24;
@@ -122,6 +136,18 @@ namespace vcs
         c.fog = std::lerp(v[34], c.fog, underwater);
         c.ground = v[37];
         c.post1[3] = c.post2[3] = v[54];
+        if (m_nDrunkLevel)
+        {
+            if (ms - m_nDrunkStart >= m_nDrunkCycle)
+                SetDrunkEffect(m_nDrunkLevel);
+            // Map the PS2 colour override to the second SA timecycle pass.
+            const float phase = 2.f * std::numbers::pi_v<float> * (ms - m_nDrunkStart) / m_nDrunkCycle;
+            const float centre = 255.f - m_nDrunkLevel * 12.f;
+            const float offset = std::cos(phase) * m_nDrunkLevel * 10.f;
+            c.post2[0] = std::clamp(centre + offset, 0.f, 255.f);
+            c.post2[1] = std::clamp(centre - offset, 0.f, 255.f);
+            c.post2[2] = 255.f;
+        }
         c.highlight = int(v[35]);
         c.illumination = (v[12] + v[13] + v[14]) / 765.f;
         m_bUpdated = true;
@@ -157,4 +183,4 @@ namespace vcs
             color[i] = m_Current[12 + i] * mult;
         reinterpret_cast<void*(__cdecl*)(void*, const float*)>(sa::addr::LightSetColor)(lamp, color);
     }
-} // namespace vcs
+} // namespace stories

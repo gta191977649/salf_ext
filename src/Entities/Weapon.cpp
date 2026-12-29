@@ -1,5 +1,7 @@
 #include "Entities/Weapon.h"
-namespace vcs
+#include "Platform/SA/Addresses.h"
+#include "Streaming/ModelInfo.h"
+namespace stories
 {
     namespace
     {
@@ -16,6 +18,146 @@ namespace vcs
             {372, 32}, {352, 28}, {347, 23}, {353, 29}, {356, 31}, {355, 30}, {358, 34}, {357, 33},
             {359, 35}, {361, 37}, {360, 31}, {362, 38}, {364, 40}, {360, 31}, {367, 43}, {323, 12}
         };
+    }
+
+    bool CWeapon::SetActiveClip(int actor, int rounds)
+    {
+        using namespace sa::addr;
+        auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+        if (!ped || ped[PedActiveWeaponSlot] >= 13)
+            return false;
+        // SLUS-21590 0x2D56F8 writes +0x0C of the selected weapon only
+        // for nonzero operands. Fire decrements this before total ammo.
+        if (rounds)
+            *reinterpret_cast<int*>(ped + PedWeapons + ped[PedActiveWeaponSlot] * WeaponSize + WeaponClip) = rounds;
+        return true;
+    }
+
+    void CWeapon::FireAtEntity(const CModelInfo& models, u8* ped, bool vehicle, int target, CVector at)
+    {
+        using namespace sa::addr;
+        const auto slot = ped[PedActiveWeaponSlot];
+        if (slot >= 13)
+            return;
+        auto gun = ped + PedWeapons + slot * WeaponSize;
+        const auto type = *reinterpret_cast<const int*>(gun);
+        if (type < 22 || type > 38 || *reinterpret_cast<const unsigned*>(gun + WeaponState) > 1)
+            return;
+        const auto next = *reinterpret_cast<const u32*>(gun + WeaponNextShot);
+        const auto clock = *reinterpret_cast<const u32*>(TimeInMilliseconds);
+        if (next && int(clock - next) < 0)
+            return;
+        const auto lookup = vehicle ? GetVehicle : GetPed;
+        auto victim = reinterpret_cast<void*(__cdecl*)(int)>(lookup)(target);
+        auto info = reinterpret_cast<const u8*(__cdecl*)(int, int)>(GetWeaponInfo)(type, 1);
+        if (!victim || !info)
+            return;
+        CVector muzzle = *reinterpret_cast<const CVector*>(info + WeaponFireOffset);
+        CVector hand{};
+        constexpr int rightHand = 24;
+        auto transform = reinterpret_cast<void(__thiscall*)(void*, CVector&, int, bool)>(GetTransformedBonePosition);
+        transform(ped, hand, rightHand, true);
+        transform(ped, muzzle, rightHand, true);
+        using Fire = bool(__thiscall*)(void*, void*, CVector*, CVector*, void*, CVector*, CVector*);
+        // The mounted pose supplies its own aim instead of running CTaskSimpleUseGun.
+        // SA 0x73FDF2 otherwise ignores the target and leaves the endpoint at zero.
+        auto& ik = ped[PedIKFlags];
+        const auto saved = ik;
+        ik |= GunReachedTarget;
+        // SLUS 0x2C42D8 and 0x2C4684 use the ped's remaining error
+        // directly. SA 0x73FC1F divides it by weapon accuracy. Cancel
+        // that extra factor for this shot only, preserving SA raycasts.
+        auto& accuracy = ped[PedWeaponAccuracy];
+        const auto savedAccuracy = accuracy;
+        const float factor = *reinterpret_cast<const float*>(info + WeaponAccuracy);
+        if (factor > 0.f && savedAccuracy <= 100)
+            accuracy = u8(std::round(std::max(0.f, 100.f - (100 - savedAccuracy) * factor)));
+        // Without a coordinate override SA resolves the ped's spine (0x73FE4E).
+        // GET_CHAR_COORDINATES returns the vehicle origin for a seated rider.
+        const bool fired = reinterpret_cast<Fire>(WeaponFire)(gun, ped, &hand, &muzzle, victim,
+                                                              vehicle ? &at : nullptr, nullptr);
+        accuracy = savedAccuracy;
+        ik = (ik & ~GunReachedTarget) | (saved & GunReachedTarget);
+        if (!fired)
+            return;
+        // SLUS 0x2C1994 and 0x2C1A18 use the active weapon's millisecond timers.
+        if (const auto entry = models.m_Weapons.find(type); entry != models.m_Weapons.end())
+        {
+            const bool reloading = *reinterpret_cast<const u32*>(gun + WeaponState) == WeaponReloading;
+            *reinterpret_cast<u32*>(gun + WeaponNextShot) =
+                clock + (reloading ? entry->second.reload : entry->second.interval);
+        }
+    }
+
+    int CWeapon::FireRocket(int handle, bool byPed, float force, CVector from, CVector to)
+    {
+        // SA 1.0 US CProjectileInfo::AddProjectile takes the origin by value.
+        // The vehicle version normally uses the launcher's forward vector.
+        // VCS 0x180568 builds the flight vector from two points instead.
+        struct tProjectileInfo
+        {
+            int weapon;
+            void *creator, *victim;
+            u32 expires;
+            bool active;
+            u8 padding[3];
+            CVector lastPosition;
+            void* fx;
+        };
+        static_assert(sizeof(tProjectileInfo) == 0x24 && offsetof(tProjectileInfo, active) == 0x10);
+        const auto lookup = byPed ? sa::addr::GetPed : sa::addr::GetVehicle;
+        auto launcher = reinterpret_cast<u8*(__cdecl*)(int)>(lookup)(handle);
+        if (!launcher)
+            return -1;
+        auto info = reinterpret_cast<tProjectileInfo*>(sa::addr::ProjectileInfo);
+        auto objects = reinterpret_cast<u8**>(sa::addr::ProjectileObjects);
+        std::array<bool, 32> occupied{};
+        for (size_t i = 0; i < occupied.size(); ++i)
+            occupied[i] = info[i].active;
+        if (std::all_of(occupied.begin(), occupied.end(), [](bool used) { return used; }))
+            return 0; // 0x180A34: the original 32-slot pool is full.
+
+        const auto delta = to - from;
+        const float length = delta.GetLength();
+        const CVector forward = length > 0.f ? delta * (1.f / length) : CVector{1.f, 0.f, 0.f};
+        const float horizontal = std::hypot(forward.x, forward.y);
+        const CVector right = horizontal > 0.f ? CVector{forward.y / horizontal, -forward.x / horizontal, 0.f}
+                                              : CVector{1.f, 0.f, 0.f};
+        const CVector up{right.y * forward.z, -right.x * forward.z, right.x * forward.y - right.y * forward.x};
+        using Matrix = u8*(__thiscall*)(u8*);
+        auto matrix = reinterpret_cast<Matrix>(sa::addr::GetPlaceableMatrix);
+        constexpr int saRocket = 19;
+        using Add = bool(__cdecl*)(void*, int, CVector, float, const CVector*, void*);
+        if (!reinterpret_cast<Add>(sa::addr::AddProjectile)(launcher, saRocket, from, .75f, &forward, nullptr))
+            return -1;
+
+        for (size_t i = 0; i < occupied.size(); ++i)
+        {
+            if (occupied[i] || !info[i].active || info[i].creator != launcher || info[i].weapon != saRocket || !objects[i])
+                continue;
+            // 0x1807D0 adds the Hunter's planar motion to its launch speed.
+            // SLUS 0x180850 scales force only for a pedestrian launcher.
+            float speed = byPed ? force * .35f + .15f : .35f;
+            constexpr int saHunter = 425;
+            if (!byPed && *reinterpret_cast<const uint16_t*>(launcher + sa::addr::EntityModelOffset) == saHunter)
+            {
+                const auto velocity = *reinterpret_cast<const CVector*>(launcher + sa::addr::MoveSpeedOffset);
+                auto component = [&](int offset)
+                {
+                    const auto axis = *reinterpret_cast<const CVector*>(matrix(launcher) + offset);
+                    return std::abs(axis.x * velocity.x + axis.y * velocity.y + axis.z * velocity.z);
+                };
+                speed += component(0x10) + component(0x20);
+            }
+            auto axes = matrix(objects[i]);
+            *reinterpret_cast<CVector*>(axes) = right;
+            *reinterpret_cast<CVector*>(axes + 0x10) = forward;
+            *reinterpret_cast<CVector*>(axes + 0x20) = up;
+            *reinterpret_cast<CVector*>(objects[i] + sa::addr::MoveSpeedOffset) = forward * speed;
+            info[i].expires = *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds) + 2000;
+            return static_cast<int>(i);
+        }
+        return -1;
     }
 
     int CWeapon::ToNative(int weapon)
@@ -42,7 +184,7 @@ namespace vcs
         return -1;
     }
 
-    int CWeapon::Resolve(CScriptEngine& sa, int w)
+    int CWeapon::Resolve(sa::CScriptEngine& sa, int w)
     {
         if (w == 0)
             return 0;
@@ -72,4 +214,4 @@ namespace vcs
         if (ped)
             reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::AddWeaponModel)(ped, weapons[w].model);
     }
-} // namespace vcs
+} // namespace stories

@@ -1,4 +1,4 @@
-# San Andreas Legacy Framework (SALF) Extended
+# SALF VCS
 
 ## Overview
 
@@ -18,7 +18,7 @@ ninja
 ninja headers
 ```
 
-Ninja writes `SALF.VCS.asi`, `VCSDisplay.asi`, `vcs.modloader.dll`, and `scm.exe` to `build\`.
+Ninja writes `SALF.STORIES.asi`, `VCSDisplay.asi`, `vcs.modloader.dll`, and `scm.exe` to `build\`.
 
 To prepare a playable test build, you also need GTA San Andreas 1.0 US, SALF 1.0.0, a US PS2 VCS disc image (SLUS-21590), and the [local conversion tools](docs/architecture.md#development-environment). The repository does not include the games or all converter dependencies.
 
@@ -30,4 +30,4 @@ To prepare a playable test build, you also need GTA San Andreas 1.0 US, SALF 1.0
 .\run.ps1 -Build -Test -NoLaunch
 ```
 
-Run [Start-VCS.cmd](Start-VCS.cmd) and select **Vice City Stories** in SALF. See the [test build guide](docs/test-build.md) for launch options and verification.
+Run [Start-Stories.cmd](Start-Stories.cmd) and select **Vice City Stories** in SALF. See the [test build guide](docs/test-build.md) for launch options and verification.

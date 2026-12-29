@@ -1,7 +1,7 @@
 #include "Core/General.h"
 #include <windows.h>
 #include <bcrypt.h>
-namespace vcs
+namespace stories
 {
     void Require(bool ok, const std::string& msg)
     {
@@ -32,4 +32,4 @@ namespace vcs
         }
         return text;
     }
-} // namespace vcs
+} // namespace stories

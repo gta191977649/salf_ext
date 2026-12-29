@@ -2,7 +2,7 @@
 #include "Core/General.h"
 #include "Core/Vector.h"
 #include <locale>
-namespace vcs
+namespace stories
 {
     class CTimeCycle
     {
@@ -34,4 +34,4 @@ namespace vcs
         void Process(int hour, float seconds);
         Row Sample(int hour, float fraction, float underwater = 0.f) const;
     };
-} // namespace vcs
+} // namespace stories

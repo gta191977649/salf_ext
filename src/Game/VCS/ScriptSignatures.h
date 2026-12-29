@@ -1,5 +1,5 @@
 #pragma once
-namespace vcs
+namespace stories::vcs
 {
     inline constexpr unsigned char operandCounts[] = {
         0,   1,   1,   1,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,

@@ -54,7 +54,16 @@ class AnimationBanks(unittest.TestCase):
 
     def test_gesture_ids_and_jaw_tag(self):
         rows = (DLC / "data/vcposes.tsv").read_text().splitlines()
-        names = {"v" + row.split()[1]: row.split()[3] for row in rows}
+        fields = [row.split() for row in rows]
+        self.assertEqual(len(fields), 902)
+        self.assertEqual({int(row[0]) for row in fields}, set(range(123)))
+        self.assertEqual({int(row[1]) for row in fields}, set(range(563)))
+        self.assertEqual(len({(r[0], r[1]) for r in fields}), len(fields))
+        names = {r[6]: r[3] for r in fields}
+        self.assertEqual(len(names), len(fields))
+        self.assertEqual(names["v2"], "walk_civi")
+        self.assertEqual(names["v2g30"], "walk_player")
+        self.assertEqual(names["v2g83"], "lan_c1_zom_walk")
         tracks = self.tracks(stream_ifp(b"vcposes.ifp"))
         self.assertEqual(set(names), set(tracks))
         self.assertEqual(tracks[next(key for key in names if names[key] == "jaw_test")], {8})

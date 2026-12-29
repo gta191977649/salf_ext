@@ -4,7 +4,7 @@
 
 void TestPedLighting()
 {
-    using vcs::CPedLighting;
+    using stories::CPedLighting;
     using Colour = CPedLighting::Colour;
     CPedLighting::tLights lights{};
     // SkyGfx-VCS PedAudit sample, with SA's directional light already scaled.

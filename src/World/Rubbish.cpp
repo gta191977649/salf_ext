@@ -2,7 +2,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
 
-namespace vcs
+namespace stories
 {
     using namespace sa::addr;
 
@@ -84,4 +84,4 @@ namespace vcs
                                                    160, 160, 160, .85f, false, 1.f, nullptr, false);
         }
     }
-} // namespace vcs
+} // namespace stories

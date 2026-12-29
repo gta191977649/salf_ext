@@ -1,4 +1,4 @@
-param([ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$WorldTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
+param([ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$WorldTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
 $ErrorActionPreference='Stop'
 if ($FromVCS -and (!$SwitchTest -or $SaveTest)) {throw 'Use FromVCS with SwitchTest and no SaveTest.'}
 if ($SwitchCycles -gt 1 -and !$FromVCS) {throw 'SwitchCycles requires FromVCS.'}
@@ -6,6 +6,7 @@ if ($SwitchTest) {
     if ($AutoVCS -or $MenuTest -or $Scene -or ($SaveTest -and $SaveTest -notin 'reload','resume') -or $MissionTest -or $StoryTest -or $TrailsTest) {throw 'Use a separate session for title switching.'}
     $Probe=$true
 }
+if($TrafficTest){$Probe=$true;$MenuTest=$true}
 if($TrailsTest){$BackgroundTest=$true;$Probe=$true}
 if($WidescreenTest){$BackgroundTest=$true;$Probe=$true}
 if($CampaignResume){
@@ -46,8 +47,8 @@ if($SaveTest){
 Set-Location -LiteralPath $PSScriptRoot
 if ($PSScriptRoot -ne 'D:\dev\salf_ext') {throw "This build is bound to D:\dev\salf_ext"}
 $game=Join-Path $PSScriptRoot 'build\sandbox'
-$exe=Join-Path $game 'SALF-VCS.exe'
-if (($Build -or $Prepare -or !$NoLaunch) -and (Get-Process -Name SALF-VCS -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)) {throw 'Close the running lab first.'}
+$exe=Join-Path $game 'SALF-STORIES.exe'
+if (($Build -or $Prepare -or !$NoLaunch) -and (Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)) {throw 'Close the running lab first.'}
 function Invoke-LabTool {
     param([string]$Program,[string[]]$Arguments)
     & $Program @Arguments
@@ -70,10 +71,12 @@ if ($NoLaunch) {return}
 # Serialize probe rotation and WindowedMode configuration until the PID exists.
 $launchLock = [IO.File]::Open((Join-Path $PSScriptRoot 'build\sandbox-launch.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
-    if (Get-Process -Name SALF-VCS -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw 'Sandbox already running.'}
-    Invoke-LabTool python @('-B','-m','tools.Build.sandbox','--check')
-    $plugin=Join-Path $game 'scripts\SALF.VCS.asi'
-    if (!(Test-Path -LiteralPath $plugin) -or ((Get-FileHash -LiteralPath $plugin).Hash -ne (Get-FileHash -LiteralPath build/SALF.VCS.asi).Hash)) {throw 'Use .\run.ps1 -Build first.'}
+    if (Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw 'Sandbox already running.'}
+    # The frontend must be reachable before a player has converted the DLC.
+    $checkMode = if ($Smoke -or $MissionTest -or $WeatherTest -or $WorldTest -or $Scene -or $ConsoleTest -or $SaveTest -or $AutoVCS -or $MissionTail -or $OfficeAt -ge 0) { '--check' } else { '--check-host' }
+    Invoke-LabTool python @('-B','-m','tools.Build.sandbox',$checkMode)
+    $plugin=Join-Path $game 'scripts\SALF.STORIES.asi'
+    if (!(Test-Path -LiteralPath $plugin) -or ((Get-FileHash -LiteralPath $plugin).Hash -ne (Get-FileHash -LiteralPath build/SALF.STORIES.asi).Hash)) {throw 'Use .\run.ps1 -Build first.'}
     if (Test-Path build/runtime.log){
         try { Invoke-LabTool python @('-B','-m','tools.Validation.progress_evidence') }
         catch { Write-Warning "Progress evidence capture failed. $($_.Exception.Message)" }
@@ -87,44 +90,45 @@ try {
     if($MissionTest -and ($ConsoleTest -or $Smoke -or $OfficeAt -ge 0 -or $MissionTail)){throw 'MissionTest needs a separate session.'}
     if($WeatherTest -or $WorldTest -or $MissionTest -or $Probe -or $Smoke -or $ConsoleTest -or $OfficeAt -ge 0 -or $MissionTail){
         & (Join-Path $PSScriptRoot 'tools\Build\Reset-ProbeFrames.ps1')
-        $launch.ArgumentList='-vcs-probe'
-        if($MissionTail){$launch.ArgumentList+=' -vcs-tail'}
-        if($OfficeAt -ge 0){$launch.ArgumentList+=" -vcs-office=$OfficeAt"}
+        $launch.ArgumentList='-stories-probe'
+        if($MissionTail){$launch.ArgumentList+=' -stories-tail'}
+        if($OfficeAt -ge 0){$launch.ArgumentList+=" -stories-office=$OfficeAt"}
     }
     if($Scene){
-        $launch.ArgumentList=($launch.ArgumentList+" -vcs-scene="+$Scene.ToUpperInvariant()).Trim()
-        if($SceneSweep){$launch.ArgumentList+=' -vcs-sweep'}
-        if($SkipScenes){$launch.ArgumentList+=' -vcs-skip-scenes'}
+        $launch.ArgumentList=($launch.ArgumentList+" -stories-scene="+$Scene.ToUpperInvariant()).Trim()
+        if($SceneSweep){$launch.ArgumentList+=' -stories-sweep'}
+        if($SkipScenes){$launch.ArgumentList+=' -stories-skip-scenes'}
     }
-    if($StoryTest){$launch.ArgumentList+=' -vcs-story-test'}
-    if($CampaignTest){$launch.ArgumentList+=' -vcs-campaign-test'}
-    if($CampaignResume){$launch.ArgumentList+=' -vcs-campaign-resume'}
-    if($MapTest){$launch.ArgumentList+=' -vcs-map-test'}
+    if($StoryTest){$launch.ArgumentList+=' -stories-story-test'}
+    if($CampaignTest){$launch.ArgumentList+=' -stories-campaign-test'}
+    if($CampaignResume){$launch.ArgumentList+=' -stories-campaign-resume'}
+    if($MapTest){$launch.ArgumentList+=' -stories-map-test'}
     if($Exploration -and $Strict){throw 'Choose either Strict or Exploration.'}
-    if($Strict){$launch.ArgumentList=($launch.ArgumentList+' -vcs-strict').Trim()}
-    if($Exploration){$launch.ArgumentList=($launch.ArgumentList+' -vcs-exploration').Trim()}
-    if($WorldTest){$launch.ArgumentList+=' -vcs-world-test'}
-    if($PedTest){$launch.ArgumentList+=' -vcs-ped-test'}
-    if($IdeTest){$launch.ArgumentList+=' -vcs-ide-test'}
-    if($MissionTest){$launch.ArgumentList+=' -vcs-mission-test'}
-    if($ConsoleTest){$launch.ArgumentList+=' -vcs-console-test'}
-    if($PagerTest){$launch.ArgumentList+=' -vcs-pager-test'}
-    if($Smoke){$launch.ArgumentList+=' -vcs-smoke'}
-    if($DebugConsole){$launch.ArgumentList=($launch.ArgumentList+' -vcs-debug').Trim()}
-    if($WidescreenTest){$launch.ArgumentList+=' -vcs-wide-test'}
-    if($WeatherTest){$launch.ArgumentList=($launch.ArgumentList+' -vcs-weather-test').Trim()}
-    if($TrailsTest){$launch.ArgumentList+=' -vcs-trails-test'}
-    if($MenuTest){$launch.ArgumentList=($launch.ArgumentList+" -vcs-menu-test").Trim()}
-    if($SwitchTest){$launch.ArgumentList+=' -vcs-trace-only -vcs-switch='+@{SA=0;III=1;VC=2}[$SwitchTest]}
-    if($FromVCS){$launch.ArgumentList+=" -vcs-from-vcs=$SwitchCycles"}
-    if($AutoVCS){$launch.ArgumentList=($launch.ArgumentList+" -vcs-auto").Trim()}
-    if($TraceOnly){$launch.ArgumentList+=' -vcs-trace-only'}
-    if($ShowLogos){$launch.ArgumentList=($launch.ArgumentList+" -vcs-show-logos").Trim()}
+    if($Strict){$launch.ArgumentList=($launch.ArgumentList+' -stories-strict').Trim()}
+    if($Exploration){$launch.ArgumentList=($launch.ArgumentList+' -stories-exploration').Trim()}
+    if($WorldTest){$launch.ArgumentList+=' -stories-world-test'}
+    if($PedTest){$launch.ArgumentList+=' -stories-ped-test'}
+    if($IdeTest){$launch.ArgumentList+=' -stories-ide-test'}
+    if($MissionTest){$launch.ArgumentList+=' -stories-mission-test'}
+    if($ConsoleTest){$launch.ArgumentList+=' -stories-console-test'}
+    if($PagerTest){$launch.ArgumentList+=' -stories-pager-test'}
+    if($TrafficTest){$launch.ArgumentList+=' -stories-traffic-test'}
+    if($Smoke){$launch.ArgumentList+=' -stories-smoke'}
+    if($DebugConsole){$launch.ArgumentList=($launch.ArgumentList+' -stories-debug').Trim()}
+    if($WidescreenTest){$launch.ArgumentList+=' -stories-wide-test'}
+    if($WeatherTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-weather-test').Trim()}
+    if($TrailsTest){$launch.ArgumentList+=' -stories-trails-test'}
+    if($MenuTest){$launch.ArgumentList=($launch.ArgumentList+" -stories-menu-test").Trim()}
+    if($SwitchTest){$launch.ArgumentList+=' -stories-trace-only -stories-switch='+@{SA=0;III=1;VC=2}[$SwitchTest]}
+    if($FromVCS){$launch.ArgumentList+=" -stories-from-vcs=$SwitchCycles"}
+    if($AutoVCS){$launch.ArgumentList=($launch.ArgumentList+" -stories-auto").Trim()}
+    if($TraceOnly){$launch.ArgumentList+=' -stories-trace-only'}
+    if($ShowLogos){$launch.ArgumentList=($launch.ArgumentList+" -stories-show-logos").Trim()}
     if($SaveTest){
         $scratch=Join-Path $PSScriptRoot 'build\save-regression'
         if(!(Test-Path -LiteralPath $scratch)){New-Item -ItemType Directory -Path $scratch|Out-Null}
         if((Get-Item -LiteralPath $scratch).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unsafe test path'}
-        $launch.ArgumentList+=" -vcs-save-$SaveTest"
+        $launch.ArgumentList+=" -stories-save-$SaveTest"
     }
     # Limit this machine's Vulkan recording-layer workaround to our lab DXVK.
     $wrapper=Join-Path $game 'd3d9.dll'
@@ -134,7 +138,7 @@ try {
             $env:VK_LOADER_LAYERS_DISABLE=(@($previousLayers,'VK_LAYER_bandicam_helper') | Where-Object {$_}) -join ','
         }
         if($BackgroundTest){
-            $flags = @(($launch.ArgumentList+' -vcs-background-test').Trim() -split ' +')
+            $flags = @(($launch.ArgumentList+' -stories-background-test').Trim() -split ' +')
             $testId = python -B -m tools.Validation.background @flags
             if($LASTEXITCODE){throw 'Private desktop launch failed.'}
             [pscustomobject]@{Id=[int]$testId;Path=$exe}

@@ -4,7 +4,7 @@
 #include <d3d9.h>
 #include <wrl/client.h>
 
-namespace vcs
+namespace stories
 {
     class CPipelineCommon
     {
@@ -48,4 +48,4 @@ namespace vcs
         Microsoft::WRL::ComPtr<IDirect3DPixelShader9> m_PixelShader;
         DWORD m_nFogEnabled = 0;
     };
-} // namespace vcs
+} // namespace stories

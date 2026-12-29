@@ -3,9 +3,9 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
-namespace vcs::install
+namespace stories::install
 {
-    inline constexpr char revision[] = "VCS-SLUS21590-core-13";
+    inline constexpr char revision[] = "VCS-SLUS21590-core-15";
     using Progress = std::function<void(const std::string&, Size, Size)>;
     struct Cancelled : std::runtime_error
     {
@@ -28,15 +28,16 @@ namespace vcs::install
     std::string TableText();
     std::string AudioName(const tStreamInfo& s);
     std::vector<std::string> Required();
-    std::string Receipt(const fs::path& root);
-    bool Ready(const fs::path& root);
+    inline constexpr char ReceiptPath[] = ".install/core.sha256";
+    bool VerifiedInstallUnchanged(const fs::path& root);
+    bool Ready(const fs::path& root, const std::function<bool()>& cancel = {});
 
     // Each profile has a private staging area. A previously validated output is
     // reusable only if its digest matches this converter's expected result.
     class CGameInstaller
     {
     public:
-        fs::path m_Root, m_Work, m_SourcePath;
+        fs::path m_Root, m_Work, m_SourcePath, m_Host;
         Progress m_Progress;
         std::function<bool()> m_Cancelled;
         std::unique_ptr<CISOReader> m_Disc;
@@ -48,9 +49,12 @@ namespace vcs::install
             bool replace;
         };
         std::vector<Part> m_Pending;
+        std::map<std::string, std::string> m_Expected;
         Size m_Done = 0, m_Total = 0;
-        unsigned m_nReused = 0, m_nWritten = 0;
+        Size m_Reserve = 3ULL * 1024 * 1024 * 1024;
+        unsigned m_nReused = 0, m_nWritten = 0, m_nVerifiedMembers = 0;
         bool m_bConsent = false;
+        bool m_bRebuild = false;
         CGameInstaller(fs::path base, Progress callback = {}, std::function<bool()> cancel = {});
         void Report(const std::string& name, Size extra = 0);
         CISOReader& Source();
@@ -62,4 +66,4 @@ namespace vcs::install
         void Publish();
         void Install();
     };
-} // namespace vcs::install
+} // namespace stories::install

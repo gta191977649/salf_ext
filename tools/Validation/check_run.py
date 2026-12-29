@@ -14,7 +14,9 @@ def inspect(path,require_input=False):
         if not found:raise ValueError('not recorded yet: '+pattern)
         idx+=found.end()
         return found
-    pack=log.startswith('PACK MPACK4 VCS4 ')
+    if log.startswith('BUILD '):
+        expect(r'\ABUILD asi=[0-9a-f]{64} scm=' + EXPECTED + r'\n')
+    pack=log.startswith('PACK MPACK4 VCS4 ', idx)
     if pack:
         expect(r'^PACK MPACK4 VCS4 main=248547 archive=PS2\.MAIN\.SCM')
         expect('^resident_sha256=be83da4b72ed19b651098cb4ee562f437c1d089468af33263d9ce3e015e76bc2')

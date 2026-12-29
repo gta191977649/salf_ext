@@ -1,5 +1,6 @@
 #include "Installer/SpeechBank.h"
-namespace vcs::install
+#include "Installer/SoundBank.h"
+namespace stories::install
 {
     std::string SpeechName(const std::string& key)
     {
@@ -24,13 +25,13 @@ namespace vcs::install
         return v;
     }
 
-    std::set<std::string> SpeechKeys(View scm, View lookup, u32 mission)
+    std::set<std::string> SpeechKeys(View scm, View lookup, int mission)
     {
         auto code = scm.subspan(8);
         auto table = Word(code, Word(code, 3) + 3), count = Word(code, table + 16);
-        Require(mission < count && lookup.size() % 4 == 0, "invalid speech directory");
-        auto first = Word(code, table + 20 + mission * 4);
-        auto last = mission + 1 < count ? Word(code, table + 24 + mission * 4) : code.size();
+        Require(mission >= -1 && mission < int(count) && lookup.size() % 4 == 0, "invalid speech directory");
+        auto first = mission < 0 ? 0u : Word(code, table + 20 + mission * 4);
+        auto last = u32(mission + 1) < count ? Word(code, table + 24 + mission * 4) : code.size();
         Require(first < last && last <= code.size(), "invalid speech segment");
         std::set<std::string> keys;
         // Intersect typed SCM labels with names known to the PS2 audio directory.
@@ -105,7 +106,7 @@ namespace vcs::install
                 "incorrect speech bank");
     }
 
-    static std::vector<short> DecodeVag(View vag, u32 rate)
+    std::vector<short> DecodeVag(View vag, u32 rate)
     {
         const auto len = vag.size();
         Require(len > 48 && len % 16 == 0, "invalid VAG size");
@@ -186,6 +187,21 @@ namespace vcs::install
         return result;
     }
 
+    Bytes CSpeechBank::MissionLookup()
+    {
+        // SLUS-21590 0x1C66A4 retries a failed lookup with the key at 0x4A94A0.
+        // Store the fallback from the same executable as the bank, not a script alias.
+        const auto exe = m_Disc.Read(m_Disc.Find("SLUS_215.90"));
+        Require(Hash256(exe) == exeHash && Word(exe, 0xC76A4) == 0x3C02004B &&
+                    Word(exe, 0xC76A8) == 0x245094A0, "invalid PS2 mission audio resolver");
+        const auto fallback = NameAt(exe, 0x3AA4A0, 8);
+        Require(SpeechKey(fallback), "invalid PS2 mission audio default");
+        Bytes lookup = AsBytes(fallback);
+        lookup.resize(8);
+        Append(lookup, m_Names);
+        return lookup;
+    }
+
     Bytes CSpeechBank::ReadCommand(const std::string& key)
     {
         auto id = SoundId(key);
@@ -199,4 +215,4 @@ namespace vcs::install
         auto vag = m_Disc.Read({m_Bank.at + offset, len});
         return PcmWave(DecodeVag(vag, rate), rate, 1);
     }
-} // namespace vcs::install
+} // namespace stories::install

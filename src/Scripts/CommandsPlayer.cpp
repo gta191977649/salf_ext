@@ -1,9 +1,9 @@
 #include "Platform/SA/Addresses.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
-namespace vcs
+namespace stories
 {
-    void CWorld::CreatePlayer(const std::vector<tScriptParam>& a)
+    void CWorld::CreatePlayer(const std::vector<scm::tScriptParam>& a)
     {
         Require(!m_Player.m_bSpawned && a.at(0).AsInt() == 0, "duplicate player");
         float x = a.at(1).AsFloat(), y = a.at(2).AsFloat(), z = a.at(3).AsFloat();
@@ -15,9 +15,9 @@ namespace vcs
         m_Scripts.m_Log << "HOST collision refreshed\n" << std::flush;
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, x, y, z);
         m_Scripts.m_Log << "HOST scene loaded\n" << std::flush;
-        m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PLAYER, 0, x, y, z, tScriptOutput{0});
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PLAYER, 0, x, y, z, sa::tScriptOutput{0});
         m_Player.m_nPlayer = m_ScriptEngine.GetResult();
-        m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_PLAYER_CHAR, m_Player.m_nPlayer, tScriptOutput{0});
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_PLAYER_CHAR, m_Player.m_nPlayer, sa::tScriptOutput{0});
         m_Player.m_nActor = m_ScriptEngine.GetResult();
         m_Scripts.m_Log << "HOST player=" << m_Player.m_nPlayer << " actor=" << m_Player.m_nActor << "\n"
                         << std::flush;
@@ -29,7 +29,7 @@ namespace vcs
         Require(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, 9), "Victor did not stream");
         m_Scripts.m_Log << "HOST Victor streamed\n" << std::flush;
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_MODEL, m_Player.m_nPlayer, 9);
-        m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_PLAYER_CHAR, m_Player.m_nPlayer, tScriptOutput{0});
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_PLAYER_CHAR, m_Player.m_nPlayer, sa::tScriptOutput{0});
         m_Player.m_nActor = m_ScriptEngine.GetResult();
         a.at(4).Set(m_Player.m_nActor);
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAMERA_BEHIND_PLAYER);
@@ -40,4 +40,4 @@ namespace vcs
                         << " actor=" << m_Player.m_nActor << "\n"
                         << std::flush;
     }
-} // namespace vcs
+} // namespace stories

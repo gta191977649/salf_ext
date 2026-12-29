@@ -3,7 +3,7 @@
 #include "Core/Game.h"
 #include "Renderer/EntityLights.h"
 
-namespace vcs::host
+namespace stories::host
 {
     namespace
     {
@@ -111,4 +111,4 @@ namespace vcs::host
         Branch(EntityShadowCall, uintptr_t(&OnStoreShadow), 0xE8);
         Branch(ProcessLightsCall, uintptr_t(&OnProcessLights), 0xE8);
     }
-} // namespace vcs::host
+} // namespace stories::host

@@ -1,5 +1,5 @@
 #include "Cutscenes/CutsceneData.h"
-namespace vcs
+namespace stories
 {
     std::string CCutsceneData::Member(const fs::path& anim, const std::string& name)
     {
@@ -158,4 +158,4 @@ namespace vcs
         ReadClips(Member(anim, key + ".IFP"));
         ReadCamera(Member(anim, key + ".DAT"));
     }
-} // namespace vcs
+} // namespace stories

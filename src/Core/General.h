@@ -18,7 +18,7 @@
 #include <set>
 #include <iomanip>
 #include <utility>
-namespace vcs
+namespace stories
 {
     using u32 = uint32_t;
     using i32 = int32_t;
@@ -28,4 +28,4 @@ namespace vcs
     void Require(bool ok, const std::string& msg);
     std::string Hash256(const Bytes& bytes);
 
-} // namespace vcs
+} // namespace stories

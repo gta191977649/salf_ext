@@ -1,11 +1,22 @@
 #include "Platform/SA/Addresses.h"
 #include "Core/Game.h"
 #include "Renderer/Coronas.h"
-namespace vcs
+namespace stories
 {
     void CGame::ClimateProbe(unsigned ms)
     {
-        constexpr unsigned end = 25;
+        // US SLUS-21590 Fort Baxter reference captures, SUNNY with Trails on.
+        struct tDisplayView
+        {
+            int minutes;
+            CVector eye, forward;
+        };
+        constexpr tDisplayView views[] = {
+            {503, {-1514.90894f, -320.11929f, 13.86484f}, {.646709f, .693478f, .317578f}},
+            {1155, {-1507.82202f, -319.15213f, 14.83100f}, {-.706228f, .700490f, .102741f}},
+            {1160, {-1512.05237f, -318.36429f, 14.80013f}, {-.655021f, .747620f, .109597f}},
+        };
+        constexpr unsigned displayStart = 25, end = displayStart + std::size(views);
         if (!m_pWorld->m_bHandedOff || m_nClimateStep >= end * 2 + 1)
             return;
         if (!m_nClimateStart)
@@ -24,6 +35,15 @@ namespace vcs
                 ++m_nClimateStep;
                 return;
             }
+            if (i >= displayStart)
+            {
+                const auto& view = views[i - displayStart];
+                b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TIME_OF_DAY, view.minutes / 60, view.minutes % 60);
+                b.m_Weather.Set(b.m_ScriptEngine, 0, true);
+                b.m_Camera.Aim(b.m_ScriptEngine, {view.eye, view.eye + view.forward * 100.f});
+                ++m_nClimateStep;
+                return;
+            }
             if (i >= 10)
             {
                 // Look across the water west of Fort Baxter. Keep the player and mission untouched.
@@ -31,7 +51,7 @@ namespace vcs
                                              14.f, 14.f, 17.f, 17.f,  19.f, 14.f, 25.5f};
                 constexpr int minutes[] = {360,  360,  360, 360, 360, 360, 335, 395,
                                            1080, 1120, 360, 503, 360, 503, 360};
-                static_assert(std::size(heights) == end - 10 && std::size(minutes) == end - 10);
+                static_assert(std::size(heights) == displayStart - 10 && std::size(minutes) == displayStart - 10);
                 const int time = minutes[i - 10];
                 CVector eye{-1880.f, -140.f, heights[i - 10]};
                 // Look through the palms at the south side of Fort Baxter.
@@ -62,6 +82,16 @@ namespace vcs
             b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TIME_OF_DAY, i == 8 ? 6 : i == 9 ? 23 : 12, 0);
             b.m_Weather.Set(b.m_ScriptEngine, i < 8 ? int(i) : 4, true);
         }
+        else if (i >= displayStart)
+        {
+            const auto eye = CCoronas::CameraPosition();
+            m_Output << "DISPLAY TEST shot=" << i << " eye=" << eye.x << "," << eye.y << "," << eye.z
+                     << " minutes=" << views[i - displayStart].minutes << " weather=" << b.m_Weather.m_State.next
+                     << " solarAlpha=" << int(m_SunIntensity.core) << "," << int(m_SunIntensity.halo)
+                     << " masked=" << *reinterpret_cast<const bool*>(sa::addr::SunBlockedByClouds) << "\n"
+                     << std::flush;
+            VcsSnapshot(630000 + i);
+        }
         else if (i >= 10)
         {
             const auto sun = m_SunIntensity;
@@ -87,4 +117,4 @@ namespace vcs
         }
         m_nClimateStep++;
     }
-} // namespace vcs
+} // namespace stories

@@ -3,7 +3,7 @@
 #include <streambuf>
 #include <string_view>
 
-namespace vcs
+namespace stories::debug
 {
     class CDebugLog
     {
@@ -32,4 +32,4 @@ namespace vcs
     private:
         static void Push(eFeedTone tone, std::string_view message);
     };
-} // namespace vcs
+} // namespace stories::debug

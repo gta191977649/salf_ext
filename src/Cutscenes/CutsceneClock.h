@@ -1,5 +1,5 @@
 #pragma once
-namespace vcs
+namespace stories
 {
     // The source rate describes the data, never the rate at which SA renders.
     class CCutsceneClock
@@ -12,4 +12,4 @@ namespace vcs
     private:
         double m_TimeMs = 0., m_PreviousInterval = 0.;
     };
-} // namespace vcs
+} // namespace stories

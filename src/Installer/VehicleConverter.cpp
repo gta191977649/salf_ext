@@ -1,7 +1,7 @@
 #include "Installer/VehicleConverter.h"
-#include "Installer/TimeCycleConverter.h"
+#include <locale>
 
-namespace vcs::install
+namespace stories::install
 {
     // SLUS-21590 CVehicleModelInfo stores padded XYZ vectors. Other chassis use different slots.
     static constexpr struct tDummy
@@ -22,9 +22,121 @@ namespace vcs::install
         memcpy(bytes.data() + p, &value, 4);
     }
 
-    static Bytes ExtractVehicles(CISOReader& disc)
+    // SLUS-21590 stores compiled data, not SA-format text files. Keep the VCS
+    // tables under data/vcs so the host cannot parse them as SA records.
+    static void UpgradeVehicleIde(CGameInstaller& installer, View game, u32 table)
     {
-        const auto game = ReadGameData(disc);
+        // Only migrate the unmodified pre-config roster. A custom IDE must
+        // remain intact, including any intentional SA compatibility choices.
+        const auto path = installer.m_Root / "data/vehicles.ide";
+        if (!fs::is_regular_file(path))
+            return;
+        auto bytes = SmallFile(path);
+        if (Hash256(bytes) != "33b2418fc3aa79ef0cf48aa62f8f6f1fd21165ef6e82022f90a1ed976a21cf8c")
+            return;
+        std::istringstream input(std::string(bytes.begin(), bytes.end()));
+        std::ostringstream updated;
+        unsigned count = 0;
+        for (std::string line; std::getline(input, line);)
+        {
+            const auto start = line.find(",vcs");
+            if (start != std::string::npos)
+            {
+                const int id = std::stoi(line.substr(start + 4));
+                Require(id >= 170 && id <= 280, "invalid VCS IDE model");
+                const auto p = Word(game, table + 4 * id);
+                Require(p && p <= game.size() - 0x276 && game[p + 16] == 6, "invalid VCS IDE source");
+                static constexpr const char* classes[] = {
+                    "normal", "poorfamily", "richfamily",  "executive",  "worker",      "big",        "taxi",
+                    "moped",  "motorbike",  "leisureboat", "workerboat", "leisureboat", "leisureboat"};
+                const auto group = game[p + 0x275];
+                std::istringstream row(line);
+                line.clear();
+                unsigned i = 0;
+                for (std::string value; std::getline(row, value, ','); ++i)
+                {
+                    if (i == 5)
+                        value = NameAt(game, p + 0x158, 8);
+                    if (i == 7)
+                        value = group < std::size(classes) ? classes[group] : "ignore";
+                    if (i == 8)
+                        value = std::to_string(game[p + 0x272]);
+                    if (i)
+                        line += ',';
+                    line += value;
+                }
+                Require(i >= 11, "truncated VCS IDE row");
+                ++count;
+            }
+            updated << line << '\n';
+        }
+        Require(count == 109, "incomplete VCS IDE upgrade");
+        installer.Put("data/vehicles.ide", AsBytes(updated.str()));
+    }
+
+    static void ExtractConfig(CGameInstaller& installer, View game)
+    {
+        std::ostringstream weapons, handling, vehicles;
+        for (auto* out : {&weapons, &handling, &vehicles})
+        {
+            out->imbue(std::locale::classic());
+            *out << std::setprecision(std::numeric_limits<float>::max_digits10);
+        }
+        auto number = [&](size_t p)
+        {
+            const auto value = std::bit_cast<float>(Word(game, p));
+            Require(std::isfinite(value), "invalid VCS configuration value");
+            return value;
+        };
+        // The US loader at 0x3324F4 uses 0x407110 / 0x407120. The first
+        // pointer is a different weapon balance table.
+        const auto pair = Word(game, 0xc0);
+        Require(pair && pair <= game.size() - 8, "bad weapon table pair");
+        const auto active = Word(game, pair + 4);
+        Require(active && active <= game.size() - 40 * 0x70, "bad weapon table");
+        for (unsigned id = 0; id < 40; ++id)
+        {
+            const auto p = active + id * 0x70;
+            weapons << id << ' ' << Word(game, p + 4) << ' ' << number(p + 8);
+            for (auto offset : {12, 16, 20, 24, 96, 104})
+                weapons << ' ' << i32(Word(game, p + offset));
+            weapons << '\n';
+        }
+        const auto count = Word(game, 56), table = Word(game, 60);
+        Require(count == 7941 && table && table <= game.size() - count * 4, "invalid vehicle model table");
+        unsigned found = 0;
+        for (u32 id = 0; id < count; ++id)
+        {
+            const auto p = Word(game, table + id * 4);
+            Require(p <= game.size() - 17, "invalid model info");
+            if (!p || game[p + 16] != 6)
+                continue;
+            Require(p <= game.size() - 0x276, "truncated vehicle model info");
+            const auto h = Word(game, p + 0x38);
+            Require(h && h <= game.size() - 0xd4, "invalid vehicle handling");
+            vehicles << id << ' ' << NameAt(game, p + 0x158, 8) << ' ' << Word(game, p + 84) << ' '
+                     << number(p + 88) << ' ' << number(p + 92) << ' ' << int16_t(Word(game, p + 0x270)) << ' '
+                     << int(game[p + 0x272]) << ' ' << int(int8_t(game[p + 0x275])) << '\n';
+            // Preserve the engine's 50 Hz physical units, including the
+            // precomputed velocity and collision factors. No second conversion.
+            handling << id;
+            for (auto offset :
+                 {0xbc, 0xc0, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x60, 0x64, 0x68, 0x6c, 0x70, 0xc4, 0xc8})
+                handling << ' ' << number(h + offset);
+            handling << ' ' << int(game[h + 0x5c]) << ' ' << int(game[h + 0x5d]) << ' ' << int(game[h + 0x5e]);
+            for (unsigned k = 0; k < 18; ++k)
+                handling << ' ' << number(h + 4 * k);
+            handling << '\n';
+            ++found;
+        }
+        Require(found == 111, "incorrect US vehicle config count");
+        installer.Put(WeaponConfig, AsBytes(weapons.str()));
+        installer.Put(HandlingConfig, AsBytes(handling.str()));
+        installer.Put(VehicleConfig, AsBytes(vehicles.str()));
+    }
+
+    static Bytes ExtractVehicles(View game)
+    {
         const u32 count = Word(game, 56), table = Word(game, 60);
         Require(count == 7941 && table <= game.size() - count * 4, "invalid vehicle table");
         auto result = AsBytes("VCD1");
@@ -179,17 +291,24 @@ namespace vcs::install
 
     void InstallVehicles(CGameInstaller& installer)
     {
+        const auto game = installer.Source().GameData();
+        ExtractConfig(installer, game);
+        installer.Put(VehicleSource, ExtractVehicles(game));
+    }
+
+    // Only the isolated legacy converter test uses the old development IMG layout.
+    // A missing native roster index must always be reconstructed from the disc.
+    void StageLegacyVehicles(CGameInstaller& installer)
+    {
         const auto& root = installer.m_Root;
-        const auto cache = root / VehicleSource;
-        auto source = fs::is_regular_file(cache) ? SmallFile(cache) : Bytes{};
-        if (source.empty() || Hash256(source) != VehicleHash)
+        const auto source = SmallFile(root / VehicleSource);
+        Require(Hash256(source) == VehicleHash, "invalid legacy vehicle source");
+        if (fs::is_regular_file(root / DiscFileName))
         {
-            source = ExtractVehicles(installer.Source());
-            installer.Put(VehicleSource, source);
+            const auto game = installer.Source().GameData();
+            UpgradeVehicleIde(installer, game, Word(game, 60));
         }
         const auto path = root / "models/gta3.img";
-        if (!fs::is_regular_file(path))
-            return; // The core can be installed before the development roster.
         installer.Report("Checking vehicle attachments");
         auto models = BindVehicles(root, source);
         std::ifstream file(path, std::ios::binary);
@@ -228,8 +347,7 @@ namespace vcs::install
         if (changes.empty())
             return;
 
-        // Only a legacy, incomplete base pack needs replacing. Use the normal consent,
-        // backup and rollback path for the embedded and external directories together.
+        // Keep the legacy fixture separate from the installed native archive and receipt.
         Require(installer.m_bConsent, "Backup required to repair models/gta3.img");
         Bytes image = read(0, Word(dir, 0) * 2048);
         image.reserve(length + 1024 * 1024);
@@ -248,4 +366,4 @@ namespace vcs::install
         installer.Put("models/gta3.img", image);
         installer.Put("models/gta3.dir", dir);
     }
-} // namespace vcs::install
+} // namespace stories::install

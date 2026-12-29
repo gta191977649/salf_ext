@@ -28,6 +28,21 @@ def pack_text():
     key=zlib.crc32(b'MPNAME')^0xffffffff
     return struct.pack('<HH4sIII4sI',4,8,b'TKEY',8,0,key,b'TDAT',len(value))+value
 
+def embedded_files():
+    return {'SCR.SCM': bootstrap(), 'TEXT.GXT': pack_text(), 'MPACK.DAT': f'{PACK_ID}#{TITLE}#'.encode('ascii')}
+
+
+def embed(path):
+    code = ['#include "Installer/MissionPack.h"', 'namespace stories::install', '{']
+    files = embedded_files()
+    for i, data in enumerate(files.values()):
+        code.append(f'    static constexpr u8 File{i}[] = {{' + ','.join(map(str, data)) + '};')
+    code.append('    const tMissionPackFile MissionPackFiles[3] = {')
+    for i, name in enumerate(files):
+        code.append('        {"' + name + '", File' + str(i) + '},')
+    path.write_text('\n'.join(code + ['    };', '}', '']), encoding='ascii')
+
+
 def stream_index(src,dest,omit):
     # Read only the directory. The engine still streams model data from its
     # original IMG by sector. Invalid extensions break contiguous reads at gaps.
@@ -119,8 +134,9 @@ def install(build,lab,source):
     info=json.loads((build/'city/index.json').read_text())
     for file in (*info['ipl'],'city.ide','city.json','rooms.tsv','enex.tsv','shells.tsv','index.json'):
         shutil.copyfile(build/'city'/file,data/'maps'/file)
-    for file in ('water.dat','object.dat'):
-        shutil.copyfile(build/'city'/file,data/file)
+    from tools.Assets.script_assets import merge_object_profiles
+    shutil.copyfile(build/'city/water.dat', data/'water.dat')
+    merge_object_profiles(build/'city', build/'script_assets', data/'object.dat')
     shutil.copyfile(build/'city/city.img',guest/'models/city.img')
     for name in ('city','baxter'):
         apply_surface_light(guest/'models'/(name+'.img'))

@@ -59,6 +59,27 @@ def inspect():
                   'tone=3 text=', 'clear=1', 'warning=23 WARNING 0142 ', 'expired',
                   'global=2 count=23', 'global=3 count=1', 'browsing=1 rows='):
         check('QUICK_TEST ' + event in log, 'missing quick input result ' + event)
+    check('CAR_TEST mapped=111\n' in log and 'CAR_TEST completed=car infernus\n' in log,
+          'vehicle roster or T completion failed')
+    check('CAR_TEST quick=Spawned infernus\n' in log and 'CONSOLE Spawned sanchez ' in log,
+          'missing vehicle confirmation')
+    check('UI_TEST enter car SANCHZE' in log and re.search(r'^CONSOLE \d+ matches: sabre, .*Tab to cycle', log, re.M),
+          'missing typo or ambiguous vehicle search')
+    check('CONSOLE Unknown VCS vehicle.' in log and log.count('CONSOLE Spawned ') == 2,
+          'invalid vehicle request was not rejected')
+    check('UI_TEST enter car speeder\n' in log and 'CONSOLE No clear spawn point nearby.' in log,
+          'boat should not spawn on dry ground')
+    cars = re.findall(r'^CAR_TEST vcs=(\d+) actual=(\d+) distance=(\S+) owned=(\d+) clear=1 dz=\S+', log, re.M)
+    check([(int(vcs), int(sa)) for vcs, sa, _, _ in cars] == [(270, 411), (205, 468)] and
+          all(3 < float(distance) < 15 and owned == '0' for _, _, distance, owned in cars),
+          'wrong vehicle model, placement or mission ownership')
+    check('CONSOLE Usage: kill enemy' in log, 'invalid kill argument accepted')
+    actors = re.findall(r'^ENEMY_TEST index=\d+ ped=(\d+)$', log, re.M)
+    targets = re.findall(r'^ASSIST kill enemy owner=\d+ ped=(\d+)$', log, re.M)
+    check(len(actors) == 4 and sorted(targets) == sorted(actors[:3]), 'incorrect mission enemy handles')
+    for editor, dead in [('F10', '1100'), ('T', '1110')]:
+        states = re.findall(rf'^ENEMY_TEST input={editor} index=\d+ dead=(\d)$', log, re.M)
+        check(''.join(states) == dead, f'{editor} enemy selection or death task failed')
     quick = log.partition('QUICK_TEST active=')[2]
     check('CONSOLE 028E HOST' in quick and 'CONSOLE Watch cleared' in quick, 'quick command not executed')
     hits = re.findall(r'^QUICK_TEST repeat=(\d+) text=(.*)$', quick, re.M)
@@ -79,6 +100,7 @@ def inspect():
     result=dict(cdstream='anonymous, non-inheritable',hostPid=int(host.split()[0]),
                 commands=re.findall(r'^UI_TEST enter (.*)$',log,re.M),consoleIdleLines=frames[2]['lines'],
                 quickRepeats=repeats,quickFade=float(fade[1]),quickExpired=True,
+                completed='car infernus',vehicleModels=[int(sa) for _, sa, _, _ in cars],
                 liveRows=frames[4]['rows'],missingRows=frames[8]['rows'],frozen=frames[7]['shown'],
                 actualDuringFreeze=frames[7]['actual'],exported=True,closed=True)
     (out/'result.json').write_text(json.dumps(result,indent=2))

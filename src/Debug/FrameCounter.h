@@ -2,7 +2,7 @@
 #include <cstdint>
 struct IDirect3DDevice9;
 
-namespace vcs
+namespace stories::debug
 {
     class CFrameCounter
     {
@@ -14,4 +14,4 @@ namespace vcs
         std::uint64_t m_nStart = 0, m_nPrevious = 0;
         unsigned m_nFrames = 0, m_nRate = 0;
     };
-} // namespace vcs
+} // namespace stories::debug

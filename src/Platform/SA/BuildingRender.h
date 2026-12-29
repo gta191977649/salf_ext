@@ -1,6 +1,6 @@
 #pragma once
-namespace vcs::host
+namespace stories::host
 {
     void InstallBuildingRender();
     void CloseBuildingRender();
-} // namespace vcs::host
+} // namespace stories::host

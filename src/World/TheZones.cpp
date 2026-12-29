@@ -1,9 +1,11 @@
 #include "World/TheZones.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
 
-namespace vcs
+namespace stories
 {
+    using enum stories::vcs::eScriptCommands;
     using namespace sa::addr;
 
     bool CTheZones::tZone::Contains(CVector p) const
@@ -11,17 +13,38 @@ namespace vcs
         return min.x <= p.x && p.x <= max.x && min.y <= p.y && p.y <= max.y && min.z <= p.z && p.z <= max.z;
     }
 
-    void CTheZones::Initialise(std::ostream& log)
+    tTrafficData::tRecord CTheZones::PopulationAt(CVector p, int hour) const
+    {
+        const auto& records = Info(p).population;
+        return tTrafficData::PopulationAt(m_Records[records[1]], m_Records[records[0]], hour);
+    }
+
+    void CTheZones::Initialise(std::ostream& log, const tTrafficData& data)
     {
         std::ifstream zones(fs::path(rootDir) / "data/info.zon");
         tZone z{};
-        while (zones >> z.name >> z.type >> z.min.x >> z.min.y >> z.min.z >> z.max.x >> z.max.y >> z.max.z >> z.level)
+        while (zones >> z.name >> z.type >> z.min.x >> z.min.y >> z.min.z >> z.max.x >> z.max.y >> z.max.z >>
+               z.level)
         {
             Require(z.name.size() <= 8 && z.Contains(z.min), "invalid zone");
-            m_Zones.push_back(z);
+            if (z.type != 2)
+                m_Zones.push_back(z);
+        }
+        m_Records = data.records;
+        for (const auto& info : data.zones)
+        {
+            tZone area{};
+            area.name.assign(info.name, std::find(info.name, info.name + 8, '\0'));
+            area.min = {info.min[0], info.min[1], info.min[2]};
+            area.max = {info.max[0], info.max[1], info.max[2]};
+            area.type = info.type;
+            area.level = info.level;
+            area.population = {info.night, info.day};
+            m_Zones.push_back(std::move(area));
         }
         std::ifstream levels(fs::path(rootDir) / "data/map.zon");
-        while (levels >> z.name >> z.type >> z.min.x >> z.min.y >> z.min.z >> z.max.x >> z.max.y >> z.max.z >> z.level)
+        while (levels >> z.name >> z.type >> z.min.x >> z.min.y >> z.min.z >> z.max.x >> z.max.y >> z.max.z >>
+               z.level)
         {
             Require(z.type == 3 && z.level >= 0 && z.level <= 5 && z.Contains(z.min), "invalid map zone");
             m_LevelZones.push_back(z);
@@ -31,7 +54,8 @@ namespace vcs
         tSite site{};
         while (sites >> site.pos.x >> site.pos.y >> site.pos.z >> site.radians)
             m_Sites.push_back(site);
-        Require(zones.eof() && m_Zones.size() == 185 && sites.eof() && m_Sites.size() == 30, "invalid world tables");
+        Require(zones.eof() && m_Zones.size() == 185 && sites.eof() && m_Sites.size() == 30,
+                "invalid world tables");
         log << "ZONES loaded=" << m_Zones.size() << " sites=" << m_Sites.size() << "\n";
         std::memcpy(m_SavedGangs.data(), reinterpret_cast<void*>(GangInfo), sizeof(m_SavedGangs));
         std::memcpy(m_SavedCops.data(), reinterpret_cast<void*>(GangAttackWithCops), sizeof(m_SavedCops));
@@ -97,7 +121,14 @@ namespace vcs
     int CTheZones::StreamSite(CWorld& world, int index)
     {
         const auto& site = m_Sites[index];
-        return world.m_Buildings.SetEmpireModel(world, index, site.type, site.scale, site.damaged, site.pos, site.radians);
+        return world.m_Buildings.SetEmpireModel(world, index, site.type, site.scale, site.damaged, site.pos,
+                                                site.radians);
+    }
+
+    void CTheZones::DisplayAreaLabel(bool enabled) const
+    {
+        reinterpret_cast<void(__cdecl*)(const char*, bool)>(sa::addr::SetZoneName)(
+            enabled ? m_pAreaLabel : nullptr, true);
     }
 
     void CTheZones::Update(CWorld& world, CVector pos)
@@ -118,7 +149,7 @@ namespace vcs
         }
     }
 
-    bool CTheZones::ProcessCommand(CWorld& world, CRunningScript& t, const tScriptCommand& d)
+    bool CTheZones::ProcessCommand(CWorld& world, scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         auto& a = d.args;
         const int h = a.empty() ? 0 : a[0].AsInt();
@@ -136,7 +167,7 @@ namespace vcs
             else if (h == 3 && I(1))
             {
                 auto& engine = world.m_ScriptEngine;
-                engine.ExecuteCommand(sa::COMMAND_GET_FLOAT_STAT, 1, tScriptOutput{0});
+                engine.ExecuteCommand(sa::COMMAND_GET_FLOAT_STAT, 1, sa::tScriptOutput{0});
                 engine.ExecuteCommand(sa::COMMAND_SET_FLOAT_STAT, 0, engine.GetFloatResult(0));
             }
             else if (h != 3)
@@ -199,7 +230,7 @@ namespace vcs
             if (unsigned(I(1)) > 1 || a.size() != 13)
                 return false;
             // The PS2 getter subtracts adjacent gang thresholds to recover
-            // the original individual weights. We store those weights directly.
+            // the original individual weights.
             const tZone* match = nullptr;
             for (const auto& zone : m_Zones)
                 if (zone.type == 2 && (!match || zone.name == a[0].val.str))
@@ -210,9 +241,11 @@ namespace vcs
                 }
             if (!match)
                 return false;
-            const auto& values = match->population[I(1)].peds;
-            for (unsigned i = 0; i < values.size(); ++i)
-                a[i + 2].Set(values[i]);
+            const auto& values = m_Records[match->population[I(1)]];
+            a[2].Set(int(values[24]));
+            for (unsigned i = 0; i < 9; ++i)
+                a[i + 3].Set(int(uint16_t(values[25 + i] - values[i ? 24 + i : 34])));
+            a[12].Set(int(values[34]));
             break;
         }
         case COMMAND_SET_ZONE_PED_INFO:
@@ -227,28 +260,36 @@ namespace vcs
             {
                 if (zone.type != 2 || zone.name != a[0].val.str)
                     continue;
-                auto& data = zone.population[I(1)];
-                auto copy = [&](auto& values)
-                {
-                    Require(a.size() == 2 + values.size(), "invalid zone population data");
-                    for (unsigned i = 0; i < values.size(); ++i)
-                        values[i] = I(i + 2);
-                };
+                auto& data = m_Records[zone.population[I(1)]];
                 if (d.op == COMMAND_SET_ZONE_PEDGROUP_INFO)
-                    data.group = I(2);
-                else if (d.op == COMMAND_SET_ZONE_PED_INFO)
-                    copy(data.peds);
-                else if (d.op == COMMAND_SET_ZONE_CAR_INFO)
-                    copy(data.cars);
+                {
+                    if (unsigned(I(2)) >= world.m_PathFind.Data().pedestrians.size())
+                        return false;
+                    data[35] = uint16_t(I(2));
+                }
+                else if (d.op == COMMAND_SET_ZONE_CIVILIAN_CAR_INFO)
+                {
+                    Require(a.size() == 15, "invalid civilian vehicle distribution");
+                    uint16_t sum = 0;
+                    for (int i = 0; i < 13; ++i)
+                        data[1 + i] = sum += uint16_t(I(2 + i));
+                }
                 else
-                    copy(data.civilian);
+                {
+                    Require(a.size() == 13, "invalid zone population data");
+                    const bool ped = d.op == COMMAND_SET_ZONE_PED_INFO;
+                    data[ped ? 24 : 0] = uint16_t(I(2));
+                    uint16_t sum = data[ped ? 34 : 23] = uint16_t(I(12));
+                    for (int i = 0; i < 9; ++i)
+                        data[(ped ? 25 : 14) + i] = sum += uint16_t(I(3 + i));
+                }
             }
             break;
         }
         case COMMAND_GET_NAME_OF_ZONE:
         case COMMAND_GET_NAME_OF_INFO_ZONE:
         {
-            SCRIPT_VAR result;
+            scm::SCRIPT_VAR result;
             result.str = ZoneAt({F(0), F(1), F(2)}, d.op == COMMAND_GET_NAME_OF_INFO_ZONE).name;
             a[3].Set(result);
             break;
@@ -263,9 +304,7 @@ namespace vcs
                 test(Info(p).name == a[1].val.str);
             else
                 test(std::any_of(m_Zones.begin(), m_Zones.end(), [&](const auto& z)
-                {
-                    return z.type == 0 && z.name == a[1].val.str && z.Contains(p);
-                }));
+                                 { return z.type == 0 && z.name == a[1].val.str && z.Contains(p); }));
             break;
         }
         case COMMAND_IS_PLAYER_IN_THIS_LEVEL:
@@ -282,7 +321,8 @@ namespace vcs
             *reinterpret_cast<bool*>(PlaneGeneration) = m_bAllowPlanes = h != 0;
             break;
         case COMMAND_UNKNOWN_GENERATE_CARS_SET_COMMAND_7421:
-            m_bGenerateCars = h != 0;
+            // 430998 tests the flag only on the water branch.
+            m_bGenerateBoats = h != 0;
             break;
         case COMMAND_ADD:
             // SLUS 0x184F80 -> 0x28B000 adds a signed purchase price to the
@@ -290,12 +330,16 @@ namespace vcs
             m_Stats.weaponSpending += float(h);
             break;
         case COMMAND_UNKNOWN_COMMAND_6745:
-            // HUD element 6 gates the area label at 0x320354. Leave other
-            // element ids unbound until their corresponding draw calls are known.
-            if (h != 6)
+            // SLUS 0x31F430. Slots 0..7 are independent of the radar,
+            // mission text and timers. Slot 12 also gates the ammo count.
+            if (h < 0 || (h > CHud::VehicleName && h != CHud::Ammo))
                 return false;
-            m_bDisplayArea = I(1) != 0;
-            reinterpret_cast<void(__cdecl*)(const char*, bool)>(SetZoneName)(m_bDisplayArea ? m_pAreaLabel : nullptr, true);
+            if (I(1))
+                world.m_Hud.m_HiddenBy[h].reset();
+            else
+                world.m_Hud.m_HiddenBy[h] = t.m_nOwnerId;
+            if (h == CHud::AreaName)
+                DisplayAreaLabel(I(1) != 0);
             break;
         case COMMAND_SET_AREA_NAME:
         {
@@ -321,8 +365,8 @@ namespace vcs
                     world.m_Scripts.m_Log << "AREA missing GXT " << key << "\n";
             }
             m_pAreaLabel = name;
-            if (m_bDisplayArea)
-                reinterpret_cast<void(__cdecl*)(const char*, bool)>(SetZoneName)(name, true);
+            if (!world.m_Hud.m_HiddenBy[CHud::AreaName])
+                DisplayAreaLabel(true);
             break;
         }
         case COMMAND_ADD_MONEY_SPENT_ON_EMPIRE_DEVELOPMENT:
@@ -348,22 +392,34 @@ namespace vcs
             auto& site = m_Sites[h];
             switch (d.op)
             {
-            case COMMAND_SET_EMPIRE_VISUAL_DAMAGE: site.damaged = I(1) != 0; break;
-            case COMMAND_SET_EMPIRE_OWNERSHIP: site.owner = I(1); break;
-            case COMMAND_SET_EMPIRE_TYPE: site.type = I(1); break;
-            case COMMAND_SET_EMPIRE_SCALE: site.scale = I(1); break;
-            case COMMAND_SET_EMPIRE_CONDITION: site.condition = I(1); break;
-            case COMMAND_SET_EMPIRE_STATE: site.state = I(1); break;
+            case COMMAND_SET_EMPIRE_VISUAL_DAMAGE:
+                site.damaged = I(1) != 0;
+                break;
+            case COMMAND_SET_EMPIRE_OWNERSHIP:
+                site.owner = I(1);
+                break;
+            case COMMAND_SET_EMPIRE_TYPE:
+                site.type = I(1);
+                break;
+            case COMMAND_SET_EMPIRE_SCALE:
+                site.scale = I(1);
+                break;
+            case COMMAND_SET_EMPIRE_CONDITION:
+                site.condition = I(1);
+                break;
+            case COMMAND_SET_EMPIRE_STATE:
+                site.state = I(1);
+                break;
             case COMMAND_UNKNOWN_EMPIRE_GET_COMMAND_7418:
                 a[1].Set(StreamSite(world, h));
                 break;
             case COMMAND_GET_EMPIRE_COORDS:
-                a[1].Set(SCRIPT_VAR::FromFloat(site.pos.x));
-                a[2].Set(SCRIPT_VAR::FromFloat(site.pos.y));
-                a[3].Set(SCRIPT_VAR::FromFloat(site.pos.z));
+                a[1].Set(scm::SCRIPT_VAR::FromFloat(site.pos.x));
+                a[2].Set(scm::SCRIPT_VAR::FromFloat(site.pos.y));
+                a[3].Set(scm::SCRIPT_VAR::FromFloat(site.pos.z));
                 break;
             case COMMAND_GET_EMPIRE_HEADING:
-                a[1].Set(SCRIPT_VAR::FromFloat(site.radians * 57.295776f));
+                a[1].Set(scm::SCRIPT_VAR::FromFloat(site.radians * 57.295776f));
                 break;
             case COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING:
             case COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING_2:
@@ -372,9 +428,10 @@ namespace vcs
                 const int slot = world.m_Radar.Resolve(sprite, t, d);
                 auto& engine = world.m_ScriptEngine;
                 // 049E uses 0x115150 (same as 00C7), 04CB uses 0x114F00 (00C6).
-                const auto opcode = d.op == COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING ?
-                    sa::COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD : sa::COMMAND_ADD_SPRITE_BLIP_FOR_COORD;
-                engine.ExecuteCommand(opcode, site.pos.x, site.pos.y, site.pos.z, slot, tScriptOutput{0});
+                const auto opcode = d.op == COMMAND_ADD_SPRITE_BLIP_FOR_EMPIRE_BUILDING
+                                        ? sa::COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD
+                                        : sa::COMMAND_ADD_SPRITE_BLIP_FOR_COORD;
+                engine.ExecuteCommand(opcode, site.pos.x, site.pos.y, site.pos.z, slot, sa::tScriptOutput{0});
                 int id = engine.GetResult();
                 if (id == -1)
                     return false;
@@ -386,14 +443,72 @@ namespace vcs
             }
             break;
         }
-        case COMMAND_ADD_NUMBER_OF_EXPORTED_CARS: m_Stats.exported += h; break;
-        case COMMAND_SET_TOTAL_NUMBER_OF_EXPORTED_CARS: m_Stats.totalExports = h; break;
-        case COMMAND_SET_TOTAL_RAMPAGES_TO: m_Stats.totalRampages = h; break;
-        case COMMAND_SET_TOTAL_UNIQUE_JUMPS_TO: m_Stats.totalJumps = h; break;
-        case COMMAND_SET_UNIQUE_JUMPS_FOUND: m_Stats.jumps = h; break;
-        case COMMAND_GET_NUMBER_OF_BALLONS_BURST: m_Stats.balloons = uint16_t(h); break;
-        case COMMAND_SET_TOTAL_BALLOONS_TO: m_Stats.totalBalloons = uint16_t(h); break;
-        case COMMAND_ENABLE_EMPIRE_STATS: m_Stats.showEmpire = h != 0; break;
+        case COMMAND_ADD_NUMBER_OF_EXPORTED_CARS:
+            m_Stats.exported += h;
+            break;
+        case COMMAND_SET_TOTAL_NUMBER_OF_EXPORTED_CARS:
+            m_Stats.totalExports = h;
+            break;
+        case COMMAND_SET_TOTAL_RAMPAGES_TO:
+            m_Stats.totalRampages = h;
+            break;
+        case COMMAND_SET_TOTAL_UNIQUE_JUMPS_TO:
+            m_Stats.totalJumps = h;
+            break;
+        case COMMAND_SET_UNIQUE_JUMPS_FOUND:
+            world.m_Player.m_Driving.uniqueJumps = u32(h);
+            break;
+        case COMMAND_SAVE_JUMP_DISTANCE:
+        case COMMAND_SAVE_JUMP_HEIGHT:
+        {
+            // SLUS 184AC8..184C48 keeps each best result separately.
+            auto& stats = world.m_Player.m_Driving;
+            auto& best = d.op == COMMAND_SAVE_JUMP_DISTANCE ? stats.distance : stats.height;
+            best = std::max(best, F(0));
+            break;
+        }
+        case COMMAND_SAVE_JUMP_FLIPS:
+        case COMMAND_SAVE_JUMP_ROTATION:
+        case COMMAND_SAVE_JUMP_TYPE:
+        {
+            auto& stats = world.m_Player.m_Driving;
+            auto& best = d.op == COMMAND_SAVE_JUMP_FLIPS ? stats.flips :
+                         d.op == COMMAND_SAVE_JUMP_ROTATION ? stats.rotation : stats.jumpType;
+            best = std::max(best, h);
+            break;
+        }
+        case COMMAND_INCREMENT_UNIQUE_JUMPS_FOUND:
+            ++world.m_Player.m_Driving.uniqueJumps;
+            break;
+        case COMMAND_REGISTER_PASSENGER_DROPPED_OFF_TAXI:
+            ++world.m_Player.m_Driving.taxiPassengers;
+            break;
+        case COMMAND_REGISTER_MONEY_MADE_TAXI:
+            world.m_Player.m_Driving.taxiEarnings += u32(h);
+            break;
+        case COMMAND_GET_NUMBER_OF_BALLONS_BURST:
+            m_Stats.balloons = uint16_t(h);
+            break;
+        case COMMAND_SET_TOTAL_BALLOONS_TO:
+            m_Stats.totalBalloons = uint16_t(h);
+            break;
+        // SLUS 185548..1855A4 increments separate counters. The SCM
+        // applies ownership, money and progress changes independently.
+        case COMMAND_REGISTER_EMPIRE_ATTACK_SUCCESSFUL:
+            ++world.m_Player.m_Empire.attacksWon;
+            break;
+        case COMMAND_REGISTER_EMPIRE_ATTACK_UNSUCCESSFUL:
+            ++world.m_Player.m_Empire.attacksLost;
+            break;
+        case COMMAND_REGISTER_SITE_WAS_DEFENDED_SUCCESSFULLY:
+            ++world.m_Player.m_Empire.defencesWon;
+            break;
+        case COMMAND_REGISTER_SITE_WAS_NOT_DEFENDED_SUCCESSFULLY:
+            ++world.m_Player.m_Empire.defencesLost;
+            break;
+        case COMMAND_ENABLE_EMPIRE_STATS:
+            m_Stats.showEmpire = h != 0;
+            break;
         case COMMAND_SET_NUMBER_OF_EMPIRE_BUSINESS_SITES_OWNED_BY_PLAYER:
             if (h < 1 || size_t(h) > m_Stats.businessSites.size() || I(1) < 0 || size_t(I(1)) > m_Sites.size())
                 return false;
@@ -402,8 +517,9 @@ namespace vcs
         case COMMAND_SET_AMOUNTS_EMPIRE_SITES_OWNED:
             m_Stats.owned = {u8(h), u8(I(1)), u8(I(2)), u8(I(3))};
             break;
-        default: return false;
+        default:
+            return false;
         }
         return true;
     }
-} // namespace vcs
+} // namespace stories

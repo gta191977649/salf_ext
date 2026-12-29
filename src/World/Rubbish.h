@@ -1,7 +1,7 @@
 #pragma once
 #include "Core/Vector.h"
 
-namespace vcs
+namespace stories
 {
     class CRubbish
     {
@@ -24,4 +24,4 @@ namespace vcs
         bool SetVisibility(bool show);
         void Process(CVector center, unsigned dt);
     };
-} // namespace vcs
+} // namespace stories

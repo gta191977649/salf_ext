@@ -3,7 +3,7 @@
 #include <span>
 #include "Renderer/TimeCycle.h"
 
-namespace vcs
+namespace stories
 {
     class CWaterLevel
     {
@@ -28,4 +28,4 @@ namespace vcs
         uint32_t m_nBaseColour = 0, m_nDetailColour = 0;
         unsigned m_nHostBase = 0, m_nHostDetail = 0;
     };
-} // namespace vcs
+} // namespace stories

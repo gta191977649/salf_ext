@@ -1,11 +1,13 @@
 #pragma once
 #include "Core/General.h"
-namespace vcs
+namespace stories
 {
     class CVector
     {
     public:
         float x = 0, y = 0, z = 0;
+        bool IsInsideCone(CVector axis, float minCosine) const;
+        float GetAngleBetweenPoints2D(CVector other) const;
         bool IsWithinAngledArea(CVector origin, CVector endA, CVector endB, float height) const;
         CVector operator-(CVector b) const
         {
@@ -33,4 +35,4 @@ namespace vcs
         CVector eye, aim;
     };
 
-} // namespace vcs
+} // namespace stories

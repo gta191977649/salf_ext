@@ -76,6 +76,7 @@ def missing(source, info, dest):
                 thread_opcodes=len({op for scope,op in calls}),thread_sites=sum(map(len,calls.values())))
 
 def check_execution(log, statuses):
+    check(not re.search(r'^ASSIST kill enemy ', log, re.M), 'console-assisted combat')
     modes = re.findall(r'^resident_sha256=\w+ mode=(\w+)', log, re.M)
     check(len(modes) == 1 and modes[0] in ('strict', 'exploration'), 'expected a single mission test session')
     check(not re.search(r'^(ASSERT|FROZEN|SUSPENDED|FAILED|HALT|BLOCKED|FAULT|UNKNOWN|MESSAGE M_FAIL)\b', log, re.M),

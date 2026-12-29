@@ -13,7 +13,7 @@ Run commands in PowerShell from `D:\dev\salf_ext`. The launcher checks this path
 | Dear ImGui | `gui` points to `D:\dev\roadwars_godot\platform\godot\third_party\imgui`. Keep the license path in [tasks.py](../tools/Build/tasks.py) in sync when changing it. |
 | Console | [imgui-console](../vendor/imgui-console) is based on upstream commit `7840945b5a20ea9f4e83f98d1ad3d9379aede3ed` and retains its MIT license. |
 | SA and SALF | `D:\Game\gtasa_clean` supplies the base installation. |
-| VCS disc | The development tools read `D:\ps2_game\Grand Theft Auto - Vice City Stories (USA).iso`. The [in-game installer](pc-assets.md) uses a separate input path. |
+| VCS disc | The development tools read `D:\ps2_game\Grand Theft Auto - Vice City Stories (USA).iso`. The [in-game installer](pc-assets.md) reads the same filename from `update\gtavcs\` under the active game root. |
 | Command definitions | Sanny Builder's `D:\gta_tools\sanny_builder\data\vcs_psp\VCSSCM.INI` and the `vcs_ps2` mode supply decoding data and command names. |
 | Conversion dependencies | `D:\dev\MTA-VCS\tools`, `D:\dev\mta_map_tools`, and local SA skeleton references. See [player assets](player.md) and [cutscene data](cutscenes.md). |
 
@@ -24,7 +24,7 @@ The root Ninja file compiles each translation unit separately. Clang dependency 
 | Command | Output or check |
 |---|---|
 | `ninja` or `ninja all` | Both ASI plugins, the Mod Loader plugin, and the SCM tool |
-| `ninja vcs` | `build/SALF.VCS.asi` and `build/VCSDisplay.asi` |
+| `ninja stories` | `build/SALF.STORIES.asi` and `build/VCSDisplay.asi` |
 | `ninja modloader` | `build/vcs.modloader.dll` |
 | `ninja scm` | `build/scm.exe` |
 | `ninja headers` | Compile each registered header independently for syntax checking |
@@ -56,36 +56,97 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | plugin/setup.hpp, slot_pages.inl | [Frontend.cpp](../src/Frontend/Frontend.cpp), [SavePages.cpp](../src/Frontend/SavePages.cpp), [LoadingScreen.cpp](../src/Frontend/LoadingScreen.cpp) | Menus, CMenuManager save pages, and installation progress. SALF draws the slots. |
 | save.hpp, plugin/save_game.inl | [PcSave.cpp](../src/SaveGame/PcSave.cpp), [GenericGameStorage.cpp](../src/SaveGame/GenericGameStorage.cpp), [GameStorage.cpp](../src/SaveGame/GameStorage.cpp) | Save encoding, file transactions, and player restoration. |
 | install/*.hpp | [Installer.cpp](../src/Installer/Installer.cpp), [IsoReader.cpp](../src/Installer/IsoReader.cpp), [Overrides.cpp](../src/Installer/Overrides.cpp) | CGameInstaller handles installation, verification, and recovery. CISOReader reads the disc. Overrides resolve separately. |
-| plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.h](../src/Debug/Console.h) | The F10 Console and SCM Opcodes tabs use imgui-console. |
+| plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.h](../src/Debug/Console.h) | F10 and T share one imgui-console command interface. Register each command once in `CDebugMenu::Commands` with shared help, validation and execution. Add argument completion in `CDebugConsole::Complete` and verify both editors. Schedule world changes in `CGame::Input` on the game thread. F10 also hosts the SCM Opcodes tab. |
 | plugin/*test.hpp, cli.cpp | [In-game tests](../tests/InGame), [offline tool](../tools/Build/Scm.cpp) | In-game drivers require test flags. Offline tests live in tests/Unit and tests/Integration. |
 
 The initial split reorganized 37 source files into 51 implementation files and 50 headers. Python tools live in `tools/Assets`, `tools/Build`, and `tools/Validation`. Legacy entry points remain available. Vendored code keeps its upstream layout.
 
 ## Script and engine boundaries
 
-1. [VCS commands](../src/Scripts/ScriptCommands.h) retain US script IDs. Signature decoding and operand reads are separate from dispatch. The VM preserves byte offsets and reads segments from the original mission table.
+1. [VCS commands](../src/Game/VCS/ScriptCommands.h) retain US script IDs. Signature decoding and operand reads are separate from dispatch. The VM preserves byte offsets and reads segments from the original mission table.
 2. [SA commands](../src/Platform/SA/ScriptOpcodes.h) have a separate namespace and enum. [CScriptEngine](../src/Platform/SA/ScriptEngine.h) accepts only that enum. Check the SA operands and output variables before adding a handler to the appropriate command file.
 3. [Addresses.h](../src/Platform/SA/Addresses.h) and [Offsets.h](../src/Platform/SALF/Offsets.h) centralize SA addresses and SALF save page offsets. Platform adapters validate individual call sites.
 4. Scripts register vehicles, pedestrians, objects, markers, spheres, and fires under an owner. Restarting a mission allocates a new owner. Nested workers inherit the mission owner. Cleanup releases only that owner's handles. Mission numbers identify traces and tests and do not control handler availability.
 
+## Traffic and population
+
+[TrafficConverter](../src/Installer/TrafficConverter.cpp) resolves the original US resource image
+during installation. [TrafficData](../src/World/TrafficData.cpp) loads the validated, pointer-free
+`data/paths/traffic.dat` without opening an ISO. The live world owns closures, zone edits, streaming
+requests and ambient entities. See [Traffic validation](traffic.md) for the table layout, test modes
+and outstanding differences from the PS2 simulation.
+
+## VCS vehicle and weapon configuration
+
+The US release stores compiled configuration in `PS2/GAME.DTZ`. The installer verifies
+the disc member and writes four whitespace-delimited tables in `data/vcs`. The game
+reads them from disk once per VCS world. They use PS2 IDs and units. The SA loader
+continues to use the separate `data/vehicles.ide` for host slots, DFF/TXD names, chassis,
+animation groups and the initial handling donor. The roster exporter sets game text keys,
+compatible traffic classes, frequencies and supported wheel scales from VCS. The two
+additional VCS leisure boat classes use SA's leisure boat class. The installer can
+migrate the exact previous base IDE with backup consent. Custom base IDEs are preserved.
+
+| File | Fields in order |
+| --- | --- |
+| `vehicles.ide` | Model ID, game text key, chassis, front/rear wheel scale, wheel ID, frequency, class |
+| `handling.cfg` | Model ID, mass, turn mass, acceleration, inertia, maximum/flat/reverse velocity, brake, brake bias, steering lock, traction loss/bias/multiplier, collision multiplier, drive and engine character codes, gear count, six max/up/down speed triples |
+| `vehaudio.dat` | Model ID, rev and idle sample IDs, PS2 engine bank, first PC sample, sample count, horn sample and frequency, siren sample and frequency |
+| `weapon.dat` | Weapon ID, fire type, range, firing interval and reload in milliseconds, clip size, damage, model ID, slot |
+
+The weapon lookup follows the second pointer used by SLUS-21590 at `0x407130`.
+Compatible hitscan profiles use VCS range, clip and damage during the VCS session.
+Shotgun pellets, melee, projectiles and incompatible shared SA actions retain host
+semantics. Scripted drive-by bursts use the active gun's interval and reload time.
+The SA task retains aiming, line-of-sight, firing, ammo and hit processing.
+
+[SoundBank.cpp](../src/Installer/SoundBank.cpp) converts the PS2 SDT and RAW
+pairs into `audio/sfx/VCS`. The first 292 samples retain their bank-zero IDs.
+The other 77 come from banks 4 through 25, 30 and 35. The decoder stores the
+original sample rate and converts ADPCM repeat flags to PCM loop points.
+SLUS-21590 at `0x1B920C` selects idle sounds from `0x4A9538` by near bank.
+The rev, horn and siren fields follow g3DTZ `CVehicleModelInfo` at `0x284`.
+
+[GameAudio.cpp](../src/Platform/SA/GameAudio.cpp) resolves the physical channel
+to its current SA voice before selecting PCM. It handles compatible ped gunshot
+layers and ground vehicle engine voices, horns and sirens during VCS gameplay.
+The SA mixer still controls attenuation, pitch changes and timing. Other layers,
+including dry fire, tails, specialized aircraft engines and boat engines, keep
+their SA sounds. `SFX PS2` records successful channel setup or failure in
+`host.log`. This event cannot establish speaker output or acoustic fidelity.
+Use `ninja verify-installed-iso` for the disc mapping and the in-game smoke
+test for the live profile checks and simulated weapon audio events.
+
+Each compatible ground vehicle uses a private handling copy per model. Aircraft, boats,
+specialized bike physics, SA suspension and model flags retain their host setup.
+A car entering cruise through `0052` joins the VCS road graph along its current heading.
+Junctions prefer the straightest available lane. The script can replace or stop that route.
+
+Run `ninja verify-iso-core` to compare the native tables against the original disc and
+exercise cancellation, repair and offline reuse. The in-game
+campaign test's `status` command prints physical mass, turn mass, gear count and acceleration.
+A probe logs actual clip decreases as `DRIVEBY shot` entries.
+
 ## First installation of PS2 vehicle assets
 
-The menu's [native installer](../src/Installer/VehicleConverter.cpp) reads the US `PS2/GAME.DTZ`
-model directory and retains the 111 vehicle IDs, chassis types and automobile attachment positions
-in `.install/source/vehicles.bin`. It checks the base roster before applying mods, matches
-`models.tsv` to `vehicles.ide` and checks both IMG directories. Missing car frames are appended
-without renumbering existing frames. Replacing an older archive requires the existing backup confirmation.
+The [native installer](../src/Installer/VehicleConverter.cpp) reads the US `PS2/GAME.DTZ`
+directory. It keeps all 111 vehicle IDs, chassis types and automobile attachment
+positions in `.install/source/vehicles.bin`. The [model archive converter](../src/Installer/ModelArchive.cpp)
+uses streamed disc assets and resident data to build `models/gta3.img` and
+`models/gta3.dir`. It records 111 converted vehicles, 161 pedestrians, 38 weapons
+and two exclusions in `.install/roster.tsv`. Missing index files are regenerated
+from the ISO. The legacy attachment repair path is restricted to isolated tests.
 
-The [development converter](../tools/Assets/roster.py) still produces the base mesh, texture,
-collision and animation pack. It uses the PS2 streams, shared wheels, local compatibility models and
-SA definitions. The native core alone cannot generate this entire pack from an empty directory.
-The 109 mapped vehicles include 24 compatibility bodies. Two flight models remain unbound.
+The [disc worker](../tools/Installer/install_disc.py) builds the map and scene
+archives in the installation workspace. [Model bindings](../tools/Installer/models.py)
+retain the SA vehicle and weapon lookup names while selecting the converted PS2
+DFF and TXD entries. The host IMG indices exclude replaced models. The worker
+uses the player mesh from the current conversion to resolve scene skeletons.
 
-Run `ninja verify-first-install` to test an isolated copy of the US disc, cancellation, resume,
-an empty model cache, the native seat check, repair of stripped frames and reuse without the ISO.
-The test requires the development converter and local model inputs. Temporary assets are removed
-afterwards. The report is `build/vehicle-audit/first-install.csv`. Use `ninja verify-vehicles`
-to check the installed sandbox separately. Neither command tests player input.
+See [Disc conversion and verification](iso-conversion.md) for the player path, sandbox
+commands and remaining dependencies. `ninja verify-first-install` checks the complete
+isolated runtime package. `ninja verify-legacy-roster` exercises the old development
+fixture separately.
 
 ## Animation coverage
 
@@ -98,7 +159,7 @@ Use `ninja verify-ifp` or `python -B -m tools.Validation.check_ifp --iso "path-t
 | `models/baxter.img` → `vcoffice.ifp` | [sandbox.py](../tools/Build/sandbox.py) selects tracks for JERA1 from the cast cache and DFF skeletons. CCutsceneMgr synchronizes SA playback to audio. | Three 32-bone sets cover `csplr`, `csjerry`, and `cs_swivchair`. Scene transforms and FAC1 facial weights load separately. |
 | `anim/cuts.img` | [CutsceneData.cpp](../src/Cutscenes/CutsceneData.cpp) checks camera samples, subtitles, and clip names. | JERA1 has seven objects, 8,413 camera samples, and 34 subtitle cues. Only a subset of objects uses skeletal animation. |
 
-Of 28 converted movement clips, `jog_maleb`, `skate_skate_idle`, `skate_skate_run`, and `skate_skate_sprint` have no matching SA slot and remain in the development cache. Some models and animations still require development tools. File checks alone cannot establish pose, speech, or gameplay fidelity.
+Of 28 converted movement clips, `jog_maleb`, `skate_skate_idle`, `skate_skate_run`, and `skate_skate_sprint` have no matching SA slot. File checks alone cannot establish pose, speech, or gameplay fidelity.
 
 ## Historical audit, 27 December 2026
 

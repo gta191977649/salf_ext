@@ -1,8 +1,18 @@
 #include "Renderer/UserDisplay.h"
 #include <algorithm>
 
-namespace vcs
+namespace stories
 {
+    int tOnscreenTimer::Process(int value, unsigned dt)
+    {
+        // SLUS-21590 0x3963A4 counts up with flag zero. A countdown
+        // releases the timer slot on underflow and leaves zero in SCM.
+        const int64_t next = int64_t(value) + (countdown ? -int64_t(dt) : int64_t(dt));
+        if (countdown && next < 0)
+            *this = {};
+        return int(std::clamp<int64_t>(next, 0, INT32_MAX));
+    }
+
     bool CPager::AddMessage(std::string_view text, uint16_t speed, uint16_t priority, std::optional<int> number)
     {
         // Expand before measuring the scroll length. The active GXT table can
@@ -89,4 +99,4 @@ namespace vcs
         const auto spaces = std::clamp(-msg.first, 0, LetterSlots);
         return std::string(spaces, ' ') + msg.text.substr(std::max(msg.first, 0), LetterSlots - spaces);
     }
-} // namespace vcs
+} // namespace stories

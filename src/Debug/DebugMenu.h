@@ -6,7 +6,7 @@
 #include "Debug/DebugFeed.h"
 #include "Debug/FrameCounter.h"
 #include <tuple>
-namespace vcs
+namespace stories::debug
 {
     class CDebugMenu
     {
@@ -20,16 +20,16 @@ namespace vcs
             uint64_t hits = 0, seen = 0;
             bool neg = false;
         };
-        using Key = std::tuple<u32, eOpcodeStatus, eScriptSeverity>;
+        using Key = std::tuple<u32, scm::eOpcodeStatus, scm::eScriptSeverity>;
         std::map<Key, Row> m_Rows;
         CDebugFeed m_Feed;
         CFrameCounter m_Fps;
         bool m_bShowFps = false;
         uint64_t m_nLastUiMs = 0;
-        using Site = std::tuple<u32, eOpcodeStatus, eScriptSeverity, u32, std::string>;
+        using Site = std::tuple<u32, scm::eOpcodeStatus, scm::eScriptSeverity, u32, std::string>;
         std::map<Site, uint64_t> m_Pending;
-        void QueueOpcode(const CRunningScript& t, const tScriptCommand& d, eOpcodeStatus status,
-                         eScriptSeverity severity);
+        void QueueOpcode(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status,
+                         scm::eScriptSeverity severity);
         bool m_bQuick = false, m_bIgnoreT = false, m_bFeed = false, m_bFitConsole = true;
         bool m_bSubmit = false, m_bCancel = false, m_bFocusQuick = false;
         int m_nWatchOp = -1, m_nWatchStatus = -1;
@@ -50,20 +50,27 @@ namespace vcs
         fs::path m_Out;
         ImGuiContext* m_pCtx = nullptr;
         void Initialise(fs::path data, fs::path build);
-        void Record(const CRunningScript& t, const tScriptCommand& d, eOpcodeStatus status, eScriptSeverity severity);
+        void Record(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status, scm::eScriptSeverity severity);
         void Dump(bool manual = false);
         std::unique_ptr<CDebugConsole> m_Ui;
         CWorld* m_pWorld = nullptr;
         std::ostream* m_pLogger = nullptr;
         bool m_bFrozen = false, m_bLockText = false, m_bSkipRequested = false;
         int m_nSelectRadio = -1;
+        std::string m_PendingCar;
+        void ProcessCarRequest();
+        std::string m_Inspection;
+        int m_nInspectionHandle = -1;
+        void ProcessInspection();
+        bool m_bKillEnemiesRequested = false;
+        void ProcessKillEnemies();
         int m_nOnlyOp = -1, m_nOnlyStatus = -1;
         bool m_bShowOpcodes = false, m_bSelectTab = false;
         ImGuiTextFilter m_Search;
         std::map<Key, Row> m_PausedRows;
         uint64_t m_nPausedSteps = 0;
         unsigned m_aPausedCounts[5]{};
-        Key m_Selected = {~0u, eOpcodeStatus::VM, eScriptSeverity::None};
+        Key m_Selected = {~0u, scm::eOpcodeStatus::VM, scm::eScriptSeverity::None};
         void Freeze(bool on);
         void SwitchTab(bool opcodes);
         unsigned m_nVisibleRows = 0;
@@ -83,7 +90,7 @@ namespace vcs
                 m_Ui->Line(csys::INFO, fmt);
         }
         void Stats();
-        void List(int status, int code = -1, eScriptSeverity severity = eScriptSeverity::None);
+        void List(int status, int code = -1, scm::eScriptSeverity severity = scm::eScriptSeverity::None);
         void Commands();
         CVector m_PlayerPos{};
         struct Input
@@ -102,4 +109,4 @@ namespace vcs
         bool ProcessKey(unsigned k);
         void Draw(IDirect3DDevice9* dev);
     };
-} // namespace vcs
+} // namespace stories::debug

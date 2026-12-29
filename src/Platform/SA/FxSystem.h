@@ -1,6 +1,6 @@
 #pragma once
 #include "Core/Vector.h"
-namespace vcs::sa
+namespace stories::sa
 {
     // SA 1.0 US FxSystem_c and FxSystemBP_c use intrusive lists. These
     // prefixes describe only the fields needed to expire world particles.
@@ -32,4 +32,4 @@ namespace vcs::sa
     static_assert(sizeof(tFxParticle) == 0x2c && offsetof(tFxParticle, position) == 0x10);
     static_assert(offsetof(tFxPrimitive, head) == 0x20 && sizeof(tFxBlueprint) == 0x24);
     static_assert(offsetof(tFxSystem, blueprint) == 8);
-} // namespace vcs::sa
+} // namespace stories::sa

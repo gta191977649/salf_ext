@@ -1,9 +1,9 @@
 #include "Platform/SA/Addresses.h"
 #include "Renderer/Camera.h"
 #include "World/World.h"
-namespace vcs
+namespace stories
 {
-    void CCamera::Aim(CScriptEngine& sa, tCameraShot s)
+    void CCamera::Aim(sa::CScriptEngine& sa, tCameraShot s)
     {
         m_Current = s;
         if (CWorld::HasExplicitHeight(s.eye) || CWorld::HasExplicitHeight(s.aim))
@@ -20,8 +20,26 @@ namespace vcs
         sa.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_POINT, s.aim.x, s.aim.y, s.aim.z, 2);
     }
 
-    void CCamera::Process(CScriptEngine& sa, uint64_t now)
+    void CCamera::CancelPan()
     {
+        m_bPendingPan = false;
+        m_nBlend = 0;
+        m_nDuration = 0;
+    }
+
+    void CCamera::Process(sa::CScriptEngine& sa, uint64_t now)
+    {
+        // A script can issue 02B4 on either side of 00BA before the next
+        // camera update. Consume the parameters once, after the VM yields.
+        if (m_bPendingPan)
+        {
+            m_bPendingPan = false;
+            m_nDuration = std::max(0, m_nBlend);
+            m_nBlend = 0;
+            m_nStart = now;
+            if (!m_nDuration)
+                Aim(sa, m_Dest);
+        }
         if (m_nDuration)
         {
             float f = std::min(1.f, float(now - m_nStart) / m_nDuration);
@@ -32,4 +50,4 @@ namespace vcs
                 {m_Origin.eye + (m_Dest.eye - m_Origin.eye) * f, m_Origin.aim + (m_Dest.aim - m_Origin.aim) * f});
         }
     }
-} // namespace vcs
+} // namespace stories

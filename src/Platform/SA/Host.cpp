@@ -1,5 +1,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SA/AnimInterpolator.h"
+#include "Platform/SA/GameAudio.h"
 #include "Platform/SA/TxdStore.h"
 #include "Platform/SA/WaterRender.h"
 #include "Platform/SA/PedRender.h"
@@ -12,10 +14,10 @@
 #include "Debug/DebugLog.h"
 #include "SaveGame/GenericGameStorage.h"
 #include <cstdarg>
-namespace vcs::host
+namespace stories::host
 {
-    constexpr char exe[] = TEST_ROOT "\\SALF-VCS.exe";
-    constexpr char asi[] = TEST_ROOT "\\scripts\\SALF.VCS.asi";
+    constexpr char exe[] = TEST_ROOT "\\SALF-STORIES.exe";
+    constexpr char asi[] = TEST_ROOT "\\scripts\\SALF.STORIES.asi";
     constexpr auto& profile = CFileMgr::Profile;
     constexpr char gallery[] = TEST_ROOT "\\userfiles\\Gallery";
     constexpr char tracks[] = TEST_ROOT "\\userfiles\\User Tracks";
@@ -51,7 +53,7 @@ namespace vcs::host
             return;
         // Never take a logging lock or allocate in the exception handler.
         if (strncmp(buf, "FAULT ", 6))
-            CDebugLog::Forward({buf, size_t(n)});
+            debug::CDebugLog::Forward({buf, size_t(n)});
         buf[n++] = '\r';
         buf[n++] = '\n';
         DWORD done;
@@ -123,6 +125,35 @@ namespace vcs::host
         return *raw == 0xe8 && site + 5 + rel == target;
     }
 
+    static int __cdecl SetClumpAnimation(sa::tAnimInterpolator* interpolator, sa::tAnimClip* clip)
+    {
+        if (!interpolator || !clip || !clip->scheme)
+            return 0;
+        if (!sa::InitialiseAnimBlend(*interpolator, *clip))
+        {
+            if (clip->scheme->type == sa::AnimBlendPlugin)
+            {
+                static bool warned = false;
+                if (!warned)
+                {
+                    warned = true;
+                    LogLine("ANIM_BLEND unexpected layout nodes=%d stride=%d, retaining RW initialiser",
+                            interpolator->nodes, clip->scheme->poseStride);
+                }
+            }
+            using SetAnim = int(__cdecl*)(sa::tAnimInterpolator*, sa::tAnimClip*);
+            return reinterpret_cast<SetAnim>(sa::addr::RtAnimSetCurrentAnim)(interpolator, clip);
+        }
+        static bool reported = false;
+        if (!reported)
+        {
+            reported = true;
+            LogLine("ANIM_BLEND clump initialised nodes=%d stride=%d", interpolator->nodes,
+                    interpolator->poseStride);
+        }
+        return 1;
+    }
+
     // Only the process's initial, single-threaded ASI loading phase installs these.
     static void WriteInstruction(uintptr_t site, const unsigned char (&code)[5])
     {
@@ -160,7 +191,7 @@ namespace vcs::host
     // dispatches from CWorld::Process to RemoveFallenPeds/RemoveFallenCars.
     // Do not alter SA's global float constant or the source executable.
     bool selected = false;
-    vcs::install::Overrides activeMods;
+    stories::install::Overrides activeMods;
     extern "C" const char* VcsClimatePath()
     {
         auto it = activeMods.find("timecyc.dat");
@@ -168,7 +199,7 @@ namespace vcs::host
     }
     extern "C" const char* VcsSource(const char* name)
     {
-        auto it = activeMods.find(vcs::install::Lower(name));
+        auto it = activeMods.find(stories::install::Lower(name));
         return it == activeMods.end() ? "original (no active override)" : it->second.c_str();
     }
     void __cdecl FallenPeds()
@@ -181,6 +212,21 @@ namespace vcs::host
         if (!selected)
             reinterpret_cast<void(__cdecl*)()>(0x565e80)();
     }
+    // US 1.0 CCarEnterExit::GetPositionToOpenCarDoor reads the seat distance
+    // as an array index when a task has no door yet. Its default door path
+    // discards the animation offset and uses a zero vector at the seat.
+    // Preserve the native thiscall result buffer and both stack arguments.
+    static CVector* __fastcall EntryDoorOffset(void* group, void*, CVector* out, unsigned index)
+    {
+        if (selected && index > 2) // ENTER_FRONT, ENTER_REAR, ENTER_BIKE_FRONT
+        {
+            *out = {};
+            return out;
+        }
+        using Compute = CVector*(__thiscall*)(void*, CVector*, unsigned);
+        return reinterpret_cast<Compute>(sa::addr::ComputeAnimDoorOffsets)(group, out, index);
+    }
+
     void NativeDepth()
     {
         if (!Matches(0x568ab5, "\xe9\xf6\xd1\xff\xff") || !Matches(0x568ac5, "\xe9\xb6\xd3\xff\xff"))
@@ -279,7 +325,7 @@ namespace vcs::host
     }
     extern "C" void VcsTestMessage(UINT message, WPARAM key)
     {
-        if (!probe::enabled || !labWindow || !strstr(GetCommandLineA(), " -vcs-console-test"))
+        if (!probe::enabled || !labWindow || !strstr(GetCommandLineA(), " -stories-console-test"))
             return;
         DWORD pid = 0;
         if (GetWindowThreadProcessId(labWindow, &pid) != GetCurrentThreadId() || pid != GetCurrentProcessId())
@@ -342,7 +388,7 @@ namespace vcs::host
         if (!samples)
         {
             firstThread = tid;
-            HWND w = FindWindowA("SALF VCS Single Player Lab", nullptr);
+            HWND w = FindWindowA("SALF STORIES Single Player Lab", nullptr);
             DWORD pid = 0;
             if (w && poll && GetWindowThreadProcessId(w, &pid) == tid && pid == GetCurrentProcessId() &&
                 SetWindowSubclass(w, Directional, 1, 0))
@@ -376,7 +422,7 @@ namespace vcs::host
         int result = reinterpret_cast<int(__cdecl*)(int, void*)>(0x619b60)(event, data);
         static unsigned frames;
         ++frames;
-        if (strstr(GetCommandLineA(), " -vcs-trails-test"))
+        if (strstr(GetCommandLineA(), " -stories-trails-test"))
         {
             probe::TestTrails(frames);
             return result;
@@ -384,26 +430,26 @@ namespace vcs::host
         if (frames == 5 && *reinterpret_cast<int*>(sa::addr::GameState) == 7)
         {
             setup::GetLoadingScreen().ReleaseSplashes();
-            if (strstr(GetCommandLineA(), " -vcs-switch=") && !strstr(GetCommandLineA(), " -vcs-from-vcs"))
+            if (strstr(GetCommandLineA(), " -stories-switch=") && !strstr(GetCommandLineA(), " -stories-from-vcs"))
                 return result; // The title-switch probe enters the load page from the running game.
-            if (vcs::CGenericGameStorage::Probe(" -vcs-save-pages") ||
-                vcs::CGenericGameStorage::Probe(" -vcs-save-resume") ||
-                vcs::CGenericGameStorage::Probe(" -vcs-save-delete"))
+            if (stories::CGenericGameStorage::Probe(" -stories-save-pages") ||
+                stories::CGenericGameStorage::Probe(" -stories-save-resume") ||
+                stories::CGenericGameStorage::Probe(" -stories-save-delete"))
             {
                 reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(
-                    setup::menu, vcs::CGenericGameStorage::Probe(" -vcs-save-delete") ? 10 : 9);
+                    setup::menu, stories::CGenericGameStorage::Probe(" -stories-save-delete") ? 10 : 9);
             }
-            else if (strstr(GetCommandLineA(), " -vcs-menu-test"))
+            else if (strstr(GetCommandLineA(), " -stories-menu-test"))
             {
                 setup::Inspect();
                 reinterpret_cast<setup::MenuCallback>(0x577278 +
                                                       *reinterpret_cast<unsigned*>(0x577274))(setup::menu);
                 setup::Inspect();
             }
-            else if (strstr(GetCommandLineA(), " -vcs-probe") || strstr(GetCommandLineA(), " -vcs-auto"))
+            else if (strstr(GetCommandLineA(), " -stories-probe") || strstr(GetCommandLineA(), " -stories-auto"))
                 setup::GetLoadingScreen().Begin();
         }
-        if (frames == 16 && strstr(GetCommandLineA(), " -vcs-menu-test"))
+        if (frames == 16 && strstr(GetCommandLineA(), " -stories-menu-test"))
         {
             setup::Inspect();
             if (setup::screen == 7 && setup::vcsRow >= 2)
@@ -424,6 +470,20 @@ namespace vcs::host
         auto c = e->ContextRecord;
         if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ++count <= 5)
         {
+            // SA CMatrix::Attach saves ESI before dereferencing the RW frame.
+            // Record the caller to identify the component whose frame was absent.
+            if (c->Eip == 0x59BD39)
+            {
+                const auto stack = reinterpret_cast<const DWORD*>(c->Esp);
+                const auto tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+                if (c->Esp >= uintptr_t(tib->StackLimit) && c->Esp <= uintptr_t(tib->StackBase) - 6 * sizeof(DWORD))
+                {
+                    // The CMatrix constructor pushes its saved ESI and both arguments.
+                    const unsigned depth = stack[1] == 0x59C06B ? 4 : 0;
+                    LogLine("FAULT matrix caller=%08lx owner=%08lx frame=%08lx",
+                            stack[depth + 1], stack[depth], stack[2]);
+                }
+            }
             if (c->Eip == 0x534134 && c->Esi)
                 LogLine("FAULT missing COL for model=%u", *reinterpret_cast<unsigned short*>(c->Esi + 0x22));
             LogLine("FAULT ip=%08lx memory=%08lx eax=%lx ebx=%lx ecx=%lx edx=%lx esi=%lx edi=%lx state=%d", c->Eip,
@@ -530,12 +590,23 @@ namespace vcs::host
         auto& appClass = *reinterpret_cast<const char**>(0x8d6224);
         if (!Matches(0x7468e0, "\xa1\x24\x62\x8d\x00") || strcmp(appClass, "Grand theft auto San Andreas"))
             Stop("unexpected application identity");
-        appClass = "SALF VCS Single Player Lab";
-        if (CFileMgr::HasArgument(" -vcs-background-test"))
+        appClass = "SALF STORIES Single Player Lab";
+        if (CFileMgr::HasArgument(" -stories-background-test"))
             MuteTestAudio();
         PrivateStreamQueue();
         SyncStreamQueue();
         NativeDepth();
+        // Shared skinned clump creation only. UV animations also use the generic RW function.
+        if (DirectsTo(sa::addr::ClumpSetAnimCall, sa::addr::RtAnimSetCurrentAnim) &&
+            Matches(sa::addr::ClumpSetAnimCall + 5, "\x83\xc4\x1c\xc7\x03\x00\x30\x00\x00\x5b") &&
+            Matches(sa::addr::RtAnimSetCurrentAnim, "\x53\x8b\x5c\x24\x0c"))
+            Branch(sa::addr::ClumpSetAnimCall, uintptr_t(&SetClumpAnimation), 0xe8);
+        else
+            LogLine("ANIM_BLEND existing or unrecognised clump initialiser retained");
+        if (DirectsTo(sa::addr::EntryDoorOffsetCall, sa::addr::ComputeAnimDoorOffsets))
+            Branch(sa::addr::EntryDoorOffsetCall, uintptr_t(&EntryDoorOffset), 0xe8);
+        else
+            LogLine("Existing vehicle door offset override retained");
         constexpr uintptr_t gatesSite = 0x53c0bc;
         if (!Matches(gatesSite, "\xe8"))
             Stop("unexpected entry/exit update call");
@@ -549,6 +620,7 @@ namespace vcs::host
                     site + 5 + *reinterpret_cast<unsigned*>(site + 1));
         MountPack();
         setup::Hook();
+        CGameAudio::Install();
         setup::CLoadingScreen::InstallSplashDraw();
         InstallPostEffects();
         InstallEntityLights();
@@ -585,7 +657,7 @@ namespace vcs::host
         if (!Matches(logoMovies, "\x89\x3d\xc0\xd4\xc8\x00") || !Matches(loadFrontend, "\xa1\xd8\x20\xc9\x00") ||
             !DirectsTo(0x748C23, 0x5902B0))
             Stop("unexpected frontend loading state");
-        const bool skipCards = !CFileMgr::HasArgument(" -vcs-show-logos") && Matches(logoCards, "\x53\x57") &&
+        const bool skipCards = !CFileMgr::HasArgument(" -stories-show-logos") && Matches(logoCards, "\x53\x57") &&
                                DirectsTo(0x748AAA, 0x5900B0) && DirectsTo(0x748AC8, 0x5900B0);
         Branch(skipCards ? logoCards : logoMovies, loadFrontend, 0xe9);
         LogLine("STARTUP logo_cards=%s movies=skip", skipCards ? "skip" : "original");
@@ -593,4 +665,4 @@ namespace vcs::host
                 GetModuleHandleA("SALF.asi") != nullptr);
     }
 
-} // namespace vcs::host
+} // namespace stories::host

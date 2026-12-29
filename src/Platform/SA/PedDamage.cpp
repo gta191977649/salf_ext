@@ -2,7 +2,7 @@
 #include "Platform/SA/Host.h"
 #include "Core/Game.h"
 
-namespace vcs::host
+namespace stories::host
 {
     namespace
     {
@@ -26,6 +26,15 @@ namespace vcs::host
             const auto& game = Current();
             if (selected && game && !game->m_bStopped && game->m_pWorld && target)
             {
+                // Campaign testing only. Never change the ped's damage flags
+                // or interfere with scripted health changes and vehicle damage.
+                const auto& player = game->m_pWorld->m_Player;
+                if (game->m_bTestMission && game->m_bTestGod && player.m_bSpawned &&
+                    reinterpret_cast<int(__cdecl*)(const void*)>(GetPedRef)(target) == player.m_nActor)
+                {
+                    ++game->m_nTestHitsBlocked;
+                    return false;
+                }
                 const auto source = *reinterpret_cast<const u8* const*>(event + SourceEntity);
                 if (source && (source[sa::addr::EntityTypeOffset] & 7) == 3)
                 {
@@ -59,4 +68,4 @@ namespace vcs::host
         }
         return true;
     }
-} // namespace vcs::host
+} // namespace stories::host

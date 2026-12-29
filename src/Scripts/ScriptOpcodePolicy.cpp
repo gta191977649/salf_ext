@@ -1,9 +1,11 @@
 #include "Scripts/ScriptOpcodePolicy.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "Scripts/Script.h"
 #include "ScriptOpcodeRules.h"
 
-namespace vcs
+namespace stories::scm
 {
+    using enum stories::vcs::eScriptCommands;
     eScriptSeverity CScriptOpcodePolicy::Classify(const tScriptCommand& command)
     {
         if (command.op >= OpcodeRules.size())
@@ -34,4 +36,4 @@ namespace vcs
                opcode == COMMAND_ADD_SPHERE || opcode == COMMAND_ADD_SPHERE_0172 ||
                opcode == COMMAND_ADD_SPRITE_BLIP_FOR_CONTACT_POINT || opcode == COMMAND_REGISTER_MISSION_PASSED;
     }
-} // namespace vcs
+} // namespace stories::scm

@@ -1,13 +1,13 @@
 """Prepare only the standalone lab; never edit the source installation."""
 import argparse, json, hashlib, os, re, shutil, struct, sys, subprocess
 from pathlib import Path
-from tools.Assets.disc import ROOT, sha, check
+from tools.Assets.disc import ISO, ROOT, sha, check
 SOURCE=Path('D:/Game/gtasa_clean')
 BUILD=ROOT/'build'
 LAB=BUILD/'sandbox'
 OFFICE_MODELS = {17:'csplr',18:'csjerry',19:'cs_swivchair',
             19081:'cs_cigar',19082:'cs_phone',19083:'cs_receiver',19084:'cs_plasticchair'}
-IMAGE='SALF-VCS.exe'
+IMAGE='SALF-STORIES.exe'
 EXPECTED='7aa540973455921444362ee9934cf33828c537bb81fc296e7693f41cdb6fde8f'
 SALF='41fb85518cf8ad4e24974015d9cab1308cb6ab6d1109e098b1e414e408012c9f'
 def paths():
@@ -54,7 +54,7 @@ def prepare():
     raw=(SOURCE/wm).read_bytes()
     key=b'Grand theft auto San Andreas\0'
     check(raw.count(key)==1,'unknown window plugin')
-    (LAB/wm).write_bytes(raw.replace(key,b'SALF VCS Single Player Lab'.ljust(len(key),b'\0')))
+    (LAB/wm).write_bytes(raw.replace(key,b'SALF STORIES Single Player Lab'.ljust(len(key),b'\0')))
     install_world()
     from tools.Build import mission_pack
     mission_pack.install(BUILD,LAB,SOURCE)
@@ -225,9 +225,20 @@ def verify():
     if changes:raise SystemExit('Differences from the original snapshot. No files were restored.')
 if __name__=='__main__':
     if '--verify' in sys.argv: verify()
-    elif '--check' in sys.argv:
+    elif any(option in sys.argv for option in ('--check', '--check-host', '--install-iso')):
         paths()
-        check(sha((LAB/IMAGE).read_bytes())==EXPECTED and sha((LAB/'scripts/SALF.asi').read_bytes())==SALF,'bad game')
-        from tools.Build import mission_pack
-        mission_pack.verify(LAB,SOURCE)
+        check(sha((LAB/IMAGE).read_bytes()) == EXPECTED and sha((LAB/'scripts/SALF.asi').read_bytes()) == SALF,
+              'Unexpected sandbox host')
+        for rel in ('data/gta.dat', 'data/default.dat', 'data/peds.ide', 'data/script/main.scm',
+                    'anim/ped.ifp', 'data/object.dat'):
+            check((LAB / rel).read_bytes() == (SOURCE / rel).read_bytes(), 'SA base file changed: ' + rel)
+        if '--install-iso' in sys.argv:
+            check(ISO.is_file(), f'Missing development disc {ISO}')
+            root = LAB / 'update/gtavcs'
+            root.mkdir(exist_ok=True, parents=True)
+            print(f'Development ISO {ISO}', flush=True)
+            subprocess.run([BUILD / 'check_assets.exe', '--upgrade-lab', ISO], cwd=ROOT, check=True)
+        elif '--check' in sys.argv:
+            from tools.Build import mission_pack
+            mission_pack.verify(LAB, SOURCE)
     else: prepare()

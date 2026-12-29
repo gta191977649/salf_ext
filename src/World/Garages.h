@@ -1,7 +1,7 @@
 #pragma once
 #include "Scripts/Script.h"
 
-namespace vcs
+namespace stories
 {
     class CGarages
     {
@@ -17,7 +17,7 @@ namespace vcs
 
     public:
         ~CGarages();
-        void RestoreDefinitions(CScriptVM& live, u32 index, std::ostream& log);
-        bool ProcessCommand(CRunningScript& t, const tScriptCommand& d, std::ostream& log);
+        void RestoreDefinitions(scm::CScriptVM& live, u32 index, std::ostream& log);
+        bool ProcessCommand(scm::CRunningScript& t, const scm::tScriptCommand& d, std::ostream& log);
     };
-} // namespace vcs
+} // namespace stories

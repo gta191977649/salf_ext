@@ -1,7 +1,8 @@
 #pragma once
 
-namespace vcs::host
+namespace stories::host
 {
+    void ResolvePedPose(void* ped, void* clump, bool firstAttachment);
     bool StartPedFadeIn(int handle);
     void InstallPedRender();
-} // namespace vcs::host
+} // namespace stories::host

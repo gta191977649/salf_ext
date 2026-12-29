@@ -65,7 +65,7 @@ def summary(text):
                 scenes=scenes)
 
 
-def verify_story(text, source, required=2, *, leg=None, preview=False, mission_map=None):
+def verify_story(text, source, required=2, *, leg=None, preview=False, mission_map=None, leg_map=None):
     """Require consecutive PS2 registrations and native cleanup in a single strict session."""
     failures = []
     sessions = re.findall(r'^(?:resident|scm)_sha256=(\w+) mode=(\w+)', text, re.M)
@@ -81,6 +81,8 @@ def verify_story(text, source, required=2, *, leg=None, preview=False, mission_m
             return ['Invalid segment offsets']
     except struct.error:
         return ['Truncated SCM']
+    if re.search(r'^ASSIST kill enemy ', text, re.M):
+        failures.append('Console-assisted combat cannot certify a strict mission run')
     if sessions != [(hashlib.sha256(source[:offsets[0]]).hexdigest(), 'strict')]:
         failures.append('Expected exactly one strict session with the original resident script')
     if re.search(r'^DEATH_ARREST |^MISSION failed |^MESSAGE M_FAIL ', text, re.M):
@@ -104,6 +106,8 @@ def verify_story(text, source, required=2, *, leg=None, preview=False, mission_m
     elif leg is not None:
         # Resumed and direct segment tests are separate evidence. Neither
         # qualifies as a fresh story run, even with the correct hashes.
+        if leg_map is not None:
+            story = leg_map
         if required or leg not in story or registrations != [leg]:
             return failures + ['Expected one selected mission registration']
         previews = re.findall(r'^PREVIEW (.*)$', text, re.M)
@@ -212,7 +216,12 @@ def main():
     if args.require_resumed or args.require_preview:
         leg = args.require_resumed or args.require_preview
         report['evidence'] = 'preview' if args.require_preview else 'resumed'
-        report['story_failures'] = verify_story(text, (PACK/'data/main.scm').read_bytes(), 0, leg=leg,
+        # Use the same original SCM completion inventory as the progress workbook.
+        if not __package__:
+            sys.path.insert(0, str(ROOT))
+        from tools.Validation.progress_evidence import scan_project
+        source = (PACK/'data/main.scm').read_bytes()
+        report['story_failures'] = verify_story(text, source, 0, leg=leg, leg_map=scan_project(source)[0],
                                                 preview=bool(args.require_preview))
     elif args.require_first_two or args.require_first_three or args.require_jerry_phil:
         report['story_failures'] = verify_story(text, (PACK/'data/main.scm').read_bytes(),

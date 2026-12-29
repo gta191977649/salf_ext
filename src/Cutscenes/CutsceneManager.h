@@ -1,9 +1,11 @@
 #pragma once
 #include "Audio/Audio.h"
+#include "Audio/ScriptSound.h"
 #include "Animation/FacialAnimation.h"
+#include "Animation/AnimMgr.h"
 #include "Cutscenes/CutsceneClock.h"
 #include <chrono>
-namespace vcs
+namespace stories
 {
     class CWorld;
     class CCutsceneMgr
@@ -12,12 +14,8 @@ namespace vcs
         std::map<std::string, CFacialAnimation> m_Faces;
         std::string m_AnimationBlock;
         unsigned m_nAudioOffset = 0, m_nPreviewOffset = 0;
-        struct Motion
-        {
-            int group, flags;
-            std::string name;
-        };
-        std::map<int, Motion> m_Poses;
+        CAnimManager m_Animations;
+        std::string m_JawClip;
         std::set<int> m_AnimationGroups;
         std::map<std::string, std::string> m_Messages, m_GameText;
         CWorld& m_World;
@@ -58,7 +56,11 @@ namespace vcs
         std::vector<Cue> m_Cues;
         unsigned m_nIndex = 0, m_nNextCue = 0, m_nValidClips = 0;
         bool m_bLoaded = false, m_bPlaying = false, m_bPaused = false, m_bSkipped = false;
-        CAudioVoice m_Voice, m_PassedTune, m_ScriptTone;
+        CAudioVoice m_Voice, m_PassedTune, m_EndGameTune;
+        CAudioVoice m_aScriptTones[8];
+        unsigned m_nNextTone = 0;
+        std::map<int, CScriptSound> m_Sounds;
+        unsigned m_nNextSound = 0;
         int m_nSceneArea = 0;
         std::string m_Scene;
         std::string m_PermanentHelp;
@@ -70,7 +72,10 @@ namespace vcs
         void SampleAudio();
         std::map<int, std::string> m_Names;
         std::map<std::string, std::string> m_Lines;
-        void Print(const std::string& s, unsigned ms);
+        std::set<u32> m_SpeechIds;
+        std::string m_DefaultSound;
+        std::string ResolveMissionSound(std::string key) const;
+        void Print(const std::string& s, unsigned ms, unsigned short flags = 1);
         void LoadCutsceneData(const std::string& scene);
         void StartCutscene(unsigned startMs = 0);
         void Synchronise(bool pause);
@@ -79,6 +84,6 @@ namespace vcs
         void UpdateCutscene();
         void UpdateOffscreenActors();
         void DeleteCutsceneData();
-        bool ProcessCutsceneCommands(CRunningScript& t, const tScriptCommand& d);
+        bool ProcessCutsceneCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
     };
-} // namespace vcs
+} // namespace stories

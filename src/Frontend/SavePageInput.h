@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     // The SA menu record is shared with SALF's relocated screen table.
     struct tSaveMenuEntry
@@ -29,4 +29,4 @@ namespace vcs::host::setup
         bool m_bHeld = false;
         int m_nPressed = -1;
     };
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

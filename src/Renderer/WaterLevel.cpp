@@ -1,7 +1,7 @@
 #include "Renderer/WaterLevel.h"
 #include <algorithm>
 
-namespace vcs
+namespace stories
 {
     float CWaterLevel::CameraWaterHeight(float surfaceZ, float eyeZ, float probeZ)
     {
@@ -59,4 +59,4 @@ namespace vcs
         }
         return count;
     }
-} // namespace vcs
+} // namespace stories

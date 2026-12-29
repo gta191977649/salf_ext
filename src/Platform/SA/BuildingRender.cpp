@@ -4,7 +4,7 @@
 #include "Core/Game.h"
 #include "Renderer/CustomBuildingRenderer.h"
 
-namespace vcs::host
+namespace stories::host
 {
     namespace
     {
@@ -76,4 +76,4 @@ namespace vcs::host
         renderer.Close();
         reported = false;
     }
-} // namespace vcs::host
+} // namespace stories::host

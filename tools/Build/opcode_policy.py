@@ -10,7 +10,7 @@ LEVELS = ('INFO', 'WARNING', 'ERROR', 'FATAL')
 
 
 def read_policy():
-    raw = (SCRIPTS / 'ScriptSignatures.h').read_text().split('operandCounts[] = {')[1].split('}')[0]
+    raw = (SCRIPTS.parent / 'Game/VCS/ScriptSignatures.h').read_text().split('operandCounts[] = {')[1].split('}')[0]
     arity = list(map(int, re.findall(r'\d+', raw)))
     rules = {}
     with POLICY.open(encoding='utf-8-sig', newline='') as source:
@@ -33,11 +33,11 @@ def read_policy():
 def generate(path):
     rules = read_policy()
     lines = ['// Generated from ScriptOpcodePolicy.csv. Do not edit.', '#pragma once',
-             'namespace vcs', '{', '    constexpr auto OpcodeRules = []', '    {',
+             'namespace stories::scm', '{', '    constexpr auto OpcodeRules = []', '    {',
              '        std::array<tOpcodeRule, 2048> rules{};']
     for op, r in sorted(rules.items()):
         lines.append(f"        rules[0x{op:04X}] = {{eScriptSeverity::{r['severity'].title()}, {r['arity']}}};")
-    lines += ['        return rules;', '    }();', '} // namespace vcs', '']
+    lines += ['        return rules;', '    }();', '} // namespace stories::scm', '']
     path.parent.mkdir(exist_ok=True, parents=True)
     path.write_text('\n'.join(lines), encoding='utf-8')
 

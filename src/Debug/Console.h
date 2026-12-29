@@ -6,10 +6,13 @@
 #include <imgui_console/imgui_console.h>
 #include <charconv>
 #include <deque>
+#include <map>
+#include <string_view>
+#include <vector>
 
-namespace vcs
+namespace stories::debug
 {
-    // Upstream window, settings, filter, scrollback, line editor and completion.
+    // Upstream window and registry with a shared T and F10 command editor.
     // Keep the command set local to the running VCS interpreter.
     class CDebugConsole final : public ImGuiConsole
     {
@@ -32,9 +35,17 @@ namespace vcs
             std::string draft;
         };
         tHistoryCursor m_FullHistory, m_QuickHistory;
+        std::map<std::string, int> m_Vehicles;
+        static std::string VehicleKey(std::string_view name);
+        std::vector<std::string> FindVehicles(std::string_view query) const;
+        void Complete(ImGuiInputTextCallbackData& data);
         void EditLine(bool quick);
         static int EditCallback(ImGuiInputTextCallbackData* data);
         bool m_bEditingQuick = false;
+        std::vector<std::string> m_Matches;
+        size_t m_nMatch = 0;
+        std::string m_CompletedLine;
+        int m_nCompletedCursor = 0;
         std::string m_QuickBuffer;
         void QuickInput()
         {
@@ -92,4 +103,4 @@ namespace vcs
                 lines.erase(lines.begin(), lines.end() - 1024);
         }
     };
-} // namespace vcs
+} // namespace stories::debug

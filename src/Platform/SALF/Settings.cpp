@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 
-namespace vcs::salf
+namespace stories::salf
 {
     namespace
     {
@@ -23,20 +23,20 @@ namespace vcs::salf
         int(__cdecl* getTrails)();
         void(__thiscall* cleanup)(void*);
         constexpr char configPath[] = VCS_LAB_ROOT "\\scripts\\SALF.ini";
-        bool yPbPr = true;
+        bool yCbCrCorrection = false;
 
         int(__cdecl* displaySetting)(bool);
 
-        void PreserveYPbPr()
+        void PreserveYCbCrCorrection()
         {
             if (!displaySetting || displaySetting(false) >= 0)
                 return;
             if (auto* file = std::fopen(configPath, "a"))
             {
                 std::fprintf(file,
-                             "\n; Vice City Stories\n; PS2 component colour filter. Set to 0 to disable.\n"
-                             "VCS.YPbPr                          = %d\n",
-                             int(yPbPr));
+                             "\n; Vice City Stories\n; PS2 Color Correction (0 = off, 1 = on).\n"
+                             "VCS.YCbCrCorrection                = %d\n",
+                             int(yCbCrCorrection));
                 std::fclose(file);
             }
         }
@@ -44,7 +44,7 @@ namespace vcs::salf
         void __fastcall AfterSave(void* config, void*)
         {
             cleanup(config);
-            PreserveYPbPr();
+            PreserveYCbCrCorrection();
         }
     } // namespace
 
@@ -63,21 +63,21 @@ namespace vcs::salf
             displaySetting =
                 reinterpret_cast<decltype(displaySetting)>(GetProcAddress(display, "VcsDisplaySetting"));
         const int setting = displaySetting ? displaySetting(true) : -1;
-        yPbPr = setting != 0;
-        host::LogLine("DISPLAY VCS.YPbPr=%d source=%d", yPbPr, setting);
+        yCbCrCorrection = setting == 1;
+        host::LogLine("DISPLAY VCS.YCbCrCorrection=%d source=%d", yCbCrCorrection, setting);
         // SALF serializes only its own keys on startup and when the settings page closes.
         if (host::DirectsTo(base + offset::SaveConfigCleanupCall, base + offset::ConfigCleanup))
         {
             cleanup = reinterpret_cast<decltype(cleanup)>(base + offset::ConfigCleanup);
             host::Branch(base + offset::SaveConfigCleanupCall, uintptr_t(&AfterSave), 0xe8);
-            PreserveYPbPr();
+            PreserveYCbCrCorrection();
         }
         return true;
     }
 
-    bool YPbPrEnabled()
+    bool YCbCrCorrectionEnabled()
     {
-        return yPbPr;
+        return yCbCrCorrection;
     }
 
     bool TrailsEnabled()
@@ -96,17 +96,17 @@ namespace vcs::salf
         return api && api->currentGame() == 0;
     }
 
-    bool CanSaveYPbPr()
+    bool CanSaveYCbCrCorrection()
     {
         return displaySetting && cleanup;
     }
 
-    bool SetYPbPr(bool enabled)
+    bool SetYCbCrCorrection(bool enabled)
     {
         // The native settings input handler marks the page dirty and saves on exit.
-        if (!CanSaveYPbPr())
+        if (!CanSaveYCbCrCorrection())
             return false;
-        yPbPr = enabled;
+        yCbCrCorrection = enabled;
         return true;
     }
-} // namespace vcs::salf
+} // namespace stories::salf

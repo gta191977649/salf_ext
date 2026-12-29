@@ -1,7 +1,7 @@
 #include "Frontend/SavePageInput.h"
 #include <cmath>
 
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     int CSavePageInput::Next(int title, int direction)
     {
@@ -66,4 +66,4 @@ namespace vcs::host::setup
         m_bHeld = held;
         m_nPressed = -1;
     }
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

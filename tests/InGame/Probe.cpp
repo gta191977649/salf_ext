@@ -8,7 +8,7 @@
 #include "Platform/SALF/Settings.h"
 #include "World/World.h"
 #include <psapi.h>
-namespace vcs::host
+namespace stories::host
 {
     // Optional regression harness. Only read our own RenderWare back buffer.
     // The overlay shares the presentation callback. Capture and simulated input are opt-in.
@@ -27,7 +27,8 @@ namespace vcs::host
             DWORD handles = 0;
             const auto process = GetCurrentProcess();
             if (!GetProcessHandleCount(process, &handles) ||
-                !K32GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory)))
+                !K32GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
+                                         sizeof(memory)))
                 Stop("Switch test memory counters");
 
             // Count busy allocations separately from memory retained by the allocator.
@@ -51,8 +52,8 @@ namespace vcs::host
         void TestTitleSwitch(bool pause)
         {
             using namespace setup;
-            static const char* option = strstr(GetCommandLineA(), " -vcs-switch=");
-            static const char* fromVcs = strstr(GetCommandLineA(), " -vcs-from-vcs=");
+            static const char* option = strstr(GetCommandLineA(), " -stories-switch=");
+            static const char* fromVcs = strstr(GetCommandLineA(), " -stories-from-vcs=");
             static unsigned step = 0, ticks = 0;
             static int completed = 0;
             static DWORD started = 0;
@@ -94,13 +95,14 @@ namespace vcs::host
                 started = 0;
                 CTxdStore::ReportUsage();
                 ReportNativeMemory(++completed);
-                if (completed >= atoi(fromVcs + sizeof(" -vcs-from-vcs=") - 1))
+                if (completed >= atoi(fromVcs + sizeof(" -stories-from-vcs=") - 1))
                 {
                     step = 6;
                     return;
                 }
             }
-            LogLine("SWITCH TEST phase=%u pause=%d screen=%u active=%d pack=%u", step, pause, screen, menu[0x5c], packId);
+            LogLine("SWITCH TEST phase=%u pause=%d screen=%u active=%d pack=%u", step, pause, screen, menu[0x5c],
+                    packId);
             if (step == 0 && (!pause || fromVcs))
             {
                 openTitles();
@@ -109,7 +111,7 @@ namespace vcs::host
             else if (step == 1 && screen == 7)
             {
                 Inspect();
-                const int title = atoi(option + sizeof(" -vcs-switch=") - 1);
+                const int title = atoi(option + sizeof(" -stories-switch=") - 1);
                 int choice = 1;
                 if (title)
                 {
@@ -147,7 +149,7 @@ namespace vcs::host
             }
             else if (step == 3 && pause && menu[0x5c])
             {
-                if (CGenericGameStorage::Probe(" -vcs-save-"))
+                if (CGenericGameStorage::Probe(" -stories-save-"))
                 {
                     reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 9);
                     step = 6;
@@ -173,7 +175,7 @@ namespace vcs::host
             using namespace setup;
             using namespace salf::offset;
             static bool trails, filter, changed, saved;
-            if (!salfBase || !salf::CanSaveYPbPr() || frame > 86)
+            if (!salfBase || !salf::CanSaveYCbCrCorrection() || frame > 86)
                 return;
             auto changeScreen = reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen);
             auto open = reinterpret_cast<bool(__cdecl*)(void*)>(salfBase + OpenSettings);
@@ -186,7 +188,7 @@ namespace vcs::host
             if (frame == 5)
             {
                 trails = salf::TrailsEnabled();
-                filter = salf::YPbPrEnabled();
+                filter = salf::YCbCrCorrectionEnabled();
                 changeScreen(menu, 27);
             }
             if (frame == 10)
@@ -221,7 +223,7 @@ namespace vcs::host
             if (frame == 40)
             {
                 requested = 660002;
-                changed = trails != salf::TrailsEnabled() && filter != salf::YPbPrEnabled();
+                changed = trails != salf::TrailsEnabled() && filter != salf::YCbCrCorrectionEnabled();
                 LogLine("TEST graphics selection=%d changed=%d", selected, changed);
             }
             if (frame == 44 || frame == 47 || frame == 77 || frame == 80)
@@ -231,7 +233,7 @@ namespace vcs::host
             if (frame == 63 && category == 1)
             {
                 selected = 4;
-                if (filter != salf::YPbPrEnabled())
+                if (filter != salf::YCbCrCorrectionEnabled())
                     input(menu, false, false, false, false, -1);
             }
             if (frame == 68 && category == 1)
@@ -244,13 +246,13 @@ namespace vcs::host
                 requested = 660003;
             if (frame == 86)
             {
-                const bool restored = filter == salf::YPbPrEnabled() && trails == salf::TrailsEnabled() && read &&
-                                      read(false) == int(filter);
+                const bool restored = filter == salf::YCbCrCorrectionEnabled() &&
+                                      trails == salf::TrailsEnabled() && read && read(false) == int(filter);
                 LogLine("TEST graphics changed=%d saved=%d restored=%d pass=%d", changed, saved, restored,
                         changed && saved && restored);
                 if (!restored)
                 {
-                    salf::SetYPbPr(filter);
+                    salf::SetYCbCrCorrection(filter);
                     salf::SetTrails(trails);
                 }
             }
@@ -313,7 +315,7 @@ namespace vcs::host
                 memcpy(&h, matrices + 64 * head + 48, sizeof h);
                 memcpy(&r, matrices + 64 * hand + 48, sizeof r);
                 engine.ExecuteCommand(sa::COMMAND_GET_CHAR_ANIM_CURRENT_TIME, actor.handle, actor.clip,
-                                      tScriptOutput{0});
+                                      sa::tScriptOutput{0});
                 LogLine("POSE %d %.5f %.5f %.6f %.6f %.6f %.6f %.6f %.6f", actor.mid,
                         std::min(scene.m_Sample, .99998 * actor.endTick), engine.GetFloatResult(0) * actor.endTick,
                         h.x, h.y, h.z, r.x, r.y, r.z);
@@ -392,7 +394,25 @@ namespace vcs::host
         void* __cdecl OnShow(void* camera)
         {
             auto device = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
+            // Read the same composed frame on either side of the real display pass.
+            const bool pair =
+                enabled && requested >= 630025 && requested <= 630027 && salf::CanSaveYCbCrCorrection();
+            const bool saved = salf::YCbCrCorrectionEnabled();
+            if (pair)
+            {
+                IDirect3DSurface9* surface = nullptr;
+                if (device && SUCCEEDED(device->GetRenderTarget(0, &surface)))
+                {
+                    Capture(surface, device);
+                    surface->Release();
+                }
+                LogLine("TEST display pair=%u trails=%d original=%d", requested, salf::TrailsEnabled(), saved);
+                requested += 100;
+                salf::SetYCbCrCorrection(true);
+            }
             VcsDraw(device);
+            if (pair)
+                salf::SetYCbCrCorrection(saved);
             if (enabled && requested)
             {
                 IDirect3DSurface9* surface = nullptr;
@@ -409,17 +429,17 @@ namespace vcs::host
         {
             original = reinterpret_cast<Show>(OriginalCall(sa::addr::ShowCameraCall, sa::addr::ShowCamera));
             Branch(sa::addr::ShowCameraCall, uintptr_t(&OnShow), 0xe8);
-            if (!strstr(GetCommandLineA(), " -vcs-probe"))
+            if (!strstr(GetCommandLineA(), " -stories-probe"))
                 return;
             if (!RegularDirectory(TEST_ROOT "\\probe"))
                 Stop("create a new probe folder");
-            if (auto opt = strstr(GetCommandLineA(), " -vcs-office="))
+            if (auto opt = strstr(GetCommandLineA(), " -stories-office="))
             {
                 const auto seek = unsigned(atoi(opt + 13)) * 1000;
                 while (next < sizeof(sampleMs) / sizeof(unsigned) && sampleMs[next] < seek)
                     ++next;
             }
-            if (strstr(GetCommandLineA(), " -vcs-tail") || strstr(GetCommandLineA(), " -vcs-trace-only"))
+            if (strstr(GetCommandLineA(), " -stories-tail") || strstr(GetCommandLineA(), " -stories-trace-only"))
                 next = sizeof(sampleMs) / sizeof(unsigned);
             enabled = true;
             LogLine("PROBE game frames + simulated directional input enabled");
@@ -444,7 +464,7 @@ namespace vcs::host
     {
         if (!probe::enabled)
             return;
-        if (control && strstr(GetCommandLineA(), " -vcs-from-vcs"))
+        if (control && strstr(GetCommandLineA(), " -stories-from-vcs"))
         {
             if (!setup::menu[0x5c] && !VcsPauseDisabled())
                 setup::menu[0x33] = 1;
@@ -463,7 +483,7 @@ namespace vcs::host
         }
         static bool recorded = false;
         if (probe::testEnd && ms >= probe::testEnd + 1000 && !recorded &&
-            !strstr(GetCommandLineA(), " -vcs-trace-only"))
+            !strstr(GetCommandLineA(), " -stories-trace-only"))
         {
             recorded = true;
             probe::requested = 200000;
@@ -471,4 +491,4 @@ namespace vcs::host
         }
     }
 
-} // namespace vcs::host
+} // namespace stories::host

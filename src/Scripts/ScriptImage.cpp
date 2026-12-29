@@ -1,6 +1,6 @@
 #include "Scripts/ScriptImage.h"
-#include "Scripts/ScriptSignatures.h"
-namespace vcs
+#include "Game/VCS/ScriptSignatures.h"
+namespace stories::scm
 {
     void CScriptImage::LoadMission(u32 index) const
     {
@@ -40,8 +40,8 @@ namespace vcs
         Require(m_Checksum == (split ? "be83da4b72ed19b651098cb4ee562f437c1d089468af33263d9ce3e015e76bc2"
                                      : "3cd356b27e6abedbcc59422840d96d31685f9de6911f9b968e544d5ce1ffdb32"),
                 "main.scm integrity mismatch");
-        static_assert(sizeof operandCounts == sizeof m_aArity);
-        memcpy(m_aArity.data(), operandCounts, sizeof m_aArity);
+        static_assert(sizeof vcs::operandCounts == sizeof m_aArity);
+        memcpy(m_aArity.data(), vcs::operandCounts, sizeof m_aArity);
         m_nMainSize = Read<u32>(0);
         m_Bytes.erase(m_Bytes.begin(), m_Bytes.begin() + 8);
         m_nModelTable = Read<u32>(3);
@@ -65,4 +65,4 @@ namespace vcs
             m_Segments.resize(n);
         }
     }
-} // namespace vcs
+} // namespace stories::scm

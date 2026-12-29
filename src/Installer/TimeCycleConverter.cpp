@@ -1,22 +1,9 @@
 #include "Installer/TimeCycleConverter.h"
-namespace vcs::install
+namespace stories::install
 {
-    Bytes ReadGameData(CISOReader& disc)
-    {
-        auto compressed = disc.Read(disc.Find("PS2/GAME.DTZ"));
-        Require(Hash256(compressed) == "570a7504048e8a0187b04b20fec63fc57c404c74b84e7d3ee19df8daab1a365b",
-                "invalid GAME.DTZ");
-        Bytes game(6591952);
-        unsigned long n = game.size(), in = compressed.size() - 6;
-        Require(puff(game.data(), &n, compressed.data() + 2, &in) == 0 && in == compressed.size() - 6 &&
-                    n == game.size() && NameAt(game, 0, 4) == "GATG" && Word(game, 8) == n,
-                "invalid VCS game data");
-        return game;
-    }
-
     tClimateData ExtractClimate(CISOReader& disc)
     {
-        auto game = ReadGameData(disc);
+        auto game = disc.GameData();
         // The first 640 bytes are mutable sun and shadow caches, not colour tables.
         const Size p = Size(Word(game, 0xb4)) + 640, w = Word(game, 0xac);
         Require(p + 64 * 192 <= game.size() && w + 512 <= game.size(), "weather extent");
@@ -80,4 +67,4 @@ namespace vcs::install
         result.dat = out.str();
         return result;
     }
-} // namespace vcs::install
+} // namespace stories::install

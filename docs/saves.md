@@ -1,6 +1,6 @@
 # Manual saves in VCS
 
-Launch `Start-VCS.cmd` and select Vice City Stories. After completing *Soldier*, walk to the disk icon in the barracks. Select a slot with Up or Down, press Enter, and choose Yes. Cancelling returns to the list. Press Esc there to resume play. A successful save advances the clock by six hours.
+Launch `Start-Stories.cmd` and select Vice City Stories. After completing *Soldier*, walk to the disk icon in the barracks. Select a slot with Up or Down, press Enter, and choose Yes. Cancelling returns to the list. Press Esc there to resume play. A successful save advances the clock by six hours.
 
 Load Game and Delete Game show four indicators in SALF order (SA, III, VC, VCS). Click the fourth dot to open Vice City Stories, or use Left from SA, Right from VC, or Tab. During VCS play the list opens on VCS. Move the cursor over a slot and click to enter confirmation. Press and release over the same choice to confirm. Right-click or press Esc to cancel. The VCS save list retains the native layout and its eight manual slots. The fourth indicator is a display choice only. SALF storage still receives IDs 0 through 2.
 
@@ -8,6 +8,7 @@ Load Game and Delete Game show four indicators in SALF order (SA, III, VC, VCS).
 
 - Back up existing files from `build\sandbox\userfiles\GTAVCSsf1.b` through `GTAVCSsf8.b`. SA, III, and VC use their own filenames.
 - This extension's format targets the US PS2 script. It does not import PS2 memory cards or SA saves. The native Autosave row remains visible, but only manual saving is supported.
+- This build reads earlier saves with or without the `SAT1` statistics block. Jump records, unique jumps and taxi totals use `SAT2` when any of them is nonzero. `SAT3` also records empire attack and defence results. Older builds cannot read saves that use a newer statistics block. Keep a separate slot if you plan to switch back. The original script digest and saved variable layout are unchanged.
 - The writer creates a temporary file in the same directory, flushes it, reads it back, and verifies it before replacement. It refuses to overwrite or delete invalid saves, hard links, and reparse points. Back up a corrupt file before moving it out of the slot directory.
 - The sandbox requires SALF 1.0.0 with `SavePages = 1`. The native menu draws slots, dates, cursor, confirmations, and results. The extension supplies VCS slot state, mission names, and dates while drawing, then restores the original buffers.
 

@@ -7,6 +7,44 @@ from tools.Validation.check_mission import check_execution
 from tools.Validation.story import verify_story
 
 
+from tools.Validation.check_scripted_shots import inspect as inspect_shots
+
+
+class TestScriptedShots(unittest.TestCase):
+    trace = """TEST observe shots=1
+SHOT at 123 eye=1,2,3 blend=0
+GESTURE 5 v15 idle_taxi blend=1 active=1
+TEST shot ms=130 camera=1,2,3 requested=1,2,3 aim=2,3,4 mode=15 player=0,0,0 ped5=2,3,4
+TEST shot end TEST m=1 ip=0xab op=01cf
+TEST shot ms=640 camera=8,8,8 requested=1,2,3 aim=2,3,4 mode=18 player=1,2,3 car=11
+"""
+
+    def test_ignore_old_eye_after_restore(self):
+        result = inspect_shots(self.trace)
+        self.assertEqual(result['samples'], 1)
+        self.assertEqual(result['vehicle_samples'], 1)
+        self.assertEqual(result['ped_handles'], 1)
+        self.assertEqual(result['gestures'], 1)
+
+    def test_fixed_vehicle_uses_new_source(self):
+        trace = self.trace + """TEST fixed entity ms=700 eye=4,5,6 target=11
+TEST shot ms=780 camera=4,5,6 requested=1,2,3 aim=2,3,4 mode=15 player=1,2,3 car=11
+"""
+        self.assertEqual(inspect_shots(trace)['entity_samples'], 1)
+        for key, replacement in [('camera=4,5,6', 'camera=1,2,3'), ('mode=15', 'mode=18'),
+                                 ('target=11', 'target=0')]:
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                inspect_shots(trace.replace(key, replacement))
+
+    def test_reject_broken_shot(self):
+        for old, new in [('active=1', 'active=0'), ('ms=130', 'ms=10'),
+                         ('camera=1,2,3', 'camera=2,2,3'), ('ped5=2,3,4', 'ped5=nan,3,4'),
+                         ('ped5=2,3,4', 'ped5=2,3,4 v15=1,nan'),
+                         ('TEST shot end', 'SKIP pad'), ('TEST shot end', 'ASSERT FAULT')]:
+            with self.subTest(replacement=new), self.assertRaises(ValueError):
+                inspect_shots(self.trace.replace(old, new))
+
+
 class TestStoryEvidence(unittest.TestCase):
     def setUp(self):
         # Tiny synthetic SCM container for testing the verifier's offset checks.
@@ -42,6 +80,7 @@ class TestStoryEvidence(unittest.TestCase):
         self.assertEqual(result['consecutive'], 0)
         self.assertEqual(result['passed'], list(ids))
         for bad in ('PREVIEW segment=7 checkpoint=disabled\n' + self.trace,
+                    self.trace + 'ASSIST kill enemy owner=1 ped=7\n',
                     self.trace.replace('mode=strict', 'mode=gameplay'),
                     self.trace.replace('MISSION cleanup 44', ''),
                     self.trace + 'ASSERT crash\n', self.trace * 2):
@@ -97,6 +136,8 @@ class TestStoryEvidence(unittest.TestCase):
     def test_mission_modes(self):
         clean = {'VM', 'HOST'}
         self.assertEqual(check_execution(self.trace, clean), 'strict')
+        with self.assertRaises(ValueError):
+            check_execution(self.trace + 'ASSIST kill enemy owner=1 ped=7\n', clean)
         self.assertEqual(check_execution(self.trace.replace('strict', 'exploration'), clean | {'MISSING'}),
                          'exploration')
         for status in ('MISSING', 'FAULT', 'UNKNOWN'):

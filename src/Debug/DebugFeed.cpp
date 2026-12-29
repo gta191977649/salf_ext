@@ -1,8 +1,9 @@
 #include "Debug/DebugFeed.h"
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
-namespace vcs
+namespace stories::debug
 {
     void CDebugFeed::Expire(std::uint64_t now)
     {
@@ -42,7 +43,7 @@ namespace vcs
     {
         if (!Browsing())
             return float(m_Lines.size());
-        const float t = std::min(1.f, float(now - m_nPageTime) / ScrollMs);
+        const float t = std::min(1.f, float(now - m_nPageTime) / m_fDurationMs);
         // Cubic Bezier with linear time and vertical controls 0, 0, 1, 1.
         const float eased = t * t * (3.f - 2.f * t);
         return m_StartEnd + (float(m_nEnd) - m_StartEnd) * eased;
@@ -73,6 +74,9 @@ namespace vcs
         }
         else if (m_nEnd == m_Snapshot.size())
         {
+            // A second Page Down must not skip the last part of the animation.
+            if (position < float(m_nEnd))
+                return true;
             Live();
             return true;
         }
@@ -80,6 +84,10 @@ namespace vcs
             m_nEnd = std::min(m_nEnd + m_Rows, m_Snapshot.size());
         if (!first)
             m_StartEnd = position;
+        // Rapid presses can put the destination several pages ahead. Never
+        // squeeze the remaining distance into a single page's animation.
+        const float pages = std::abs(float(m_nEnd) - m_StartEnd) / float(m_Rows);
+        m_fDurationMs = ScrollMs * std::max(0.5f, pages);
         m_bFadePage = first && m_Lines.empty();
         auto end = m_Snapshot.begin() + m_nEnd;
         m_Page.assign(end - std::min(m_Rows, m_nEnd), end);
@@ -129,4 +137,4 @@ namespace vcs
             m_History.pop_front();
         m_History.push_back(m_Lines.back());
     }
-} // namespace vcs
+} // namespace stories::debug

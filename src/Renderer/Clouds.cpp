@@ -2,7 +2,7 @@
 #include "Renderer/Coronas.h"
 #include "Platform/SA/Addresses.h"
 
-namespace vcs
+namespace stories
 {
     namespace
     {
@@ -150,4 +150,4 @@ namespace vcs
             Flush();
         }
     }
-} // namespace vcs
+} // namespace stories

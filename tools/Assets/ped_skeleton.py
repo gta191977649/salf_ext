@@ -76,8 +76,13 @@ def retarget_bank(bank, target):
             # Rotations in some head-only gestures are authored as offsets
             # around identity. Preserve the small motion relative to key 0.
             if abs(np.dot(unit(quats[0]), rest)) < .9:
-                check(channels.keys() <= {4, HEAD, JAW} and
-                      np.all(np.abs(quats @ unit(quats[0])) > 4096*.98), 'unrecognised jaw reference')
+                # Some full-body special styles have a different bind pose.
+                # A constant jaw carries no expression. Only change basis
+                # for moving offsets when the clip is a head-only gesture.
+                fixed = np.all(np.all(quats == quats[0], axis=1) | np.all(quats == -quats[0], axis=1))
+                check(fixed or (channels.keys() <= {4, HEAD, JAW} and
+                                np.all(np.abs(quats @ unit(quats[0])) > 4096*.98)),
+                      'unrecognised jaw reference')
                 rest = np.array(unit(quats[0]))
             basis = multiply(rest * [-1, -1, -1, 1], target)
             for row, q in zip(keys, quats):

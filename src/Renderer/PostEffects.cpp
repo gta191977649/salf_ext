@@ -1,7 +1,8 @@
 #include "Renderer/PostEffects.h"
+#include <array>
 #include "Shader/PostEffectsShaders.h"
 
-namespace vcs
+namespace stories
 {
     namespace
     {
@@ -79,10 +80,9 @@ namespace vcs
         if (device == m_pDevice && m_nWidth == desc.Width && m_nHeight == desc.Height && m_ColourCopy.m_Texture)
             return true;
         Close();
-        constexpr const DWORD* code[] = {shaders::Threshold,   shaders::FilterLight, shaders::AddLight,
-                                         shaders::CopyColour,  shaders::ApplyColour, shaders::Copy,
-                                         shaders::GradeDisplay};
-        static_assert(std::size(code) == unsigned(ePass::Count));
+        constexpr const DWORD* code[] = {shaders::Threshold,  shaders::FilterLight, shaders::AddLight,
+                                         shaders::CopyColour, shaders::ApplyColour, shaders::Copy};
+        static_assert(std::size(code) == unsigned(ePass::GradeDisplay));
         for (unsigned i = 0; i < std::size(code); ++i)
             if (FAILED(device->CreatePixelShader(code[i], &m_aShaders[i])))
                 return false;
@@ -100,9 +100,8 @@ namespace vcs
         return true;
     }
 
-    bool CPostEffects::SetStates()
+    bool CPostEffects::SetStates(IDirect3DDevice9* d)
     {
-        auto* d = m_pDevice;
         if (FAILED(d->SetDepthStencilSurface(nullptr)) || FAILED(d->SetVertexShader(nullptr)) ||
             FAILED(d->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1)))
             return false;
@@ -191,22 +190,98 @@ namespace vcs
                SUCCEEDED(m_pDevice->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) && Draw(target, ePass::Copy, out);
     }
 
+    bool CPostEffects::DrawSecurityCamera(IDirect3DDevice9* device, unsigned timeMs)
+    {
+        // SLUS 0x1676C8 draws untextured quads at 640 x 448 before the HUD.
+        // Batch the fields, rolling band and noise without touching the game RNG.
+        if (!device)
+            return false;
+        CRenderState saved(device);
+        D3DSURFACE_DESC surface{};
+        if (!saved.Capture() || FAILED(saved.m_Target->GetDesc(&surface)) || !SetStates(device))
+            return false;
+        const D3DVIEWPORT9 viewport{0, 0, surface.Width, surface.Height, 0, 1};
+        if (FAILED(device->SetViewport(&viewport)) || FAILED(device->SetPixelShader(nullptr)) ||
+            FAILED(device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE)) || FAILED(device->SetTexture(0, nullptr)) ||
+            FAILED(device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1)) ||
+            FAILED(device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE)) ||
+            FAILED(device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1)) ||
+            FAILED(device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE)) ||
+            FAILED(device->SetTextureStageState(0, D3DTSS_RESULTARG, D3DTA_CURRENT)) ||
+            FAILED(device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE)) ||
+            FAILED(device->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) ||
+            FAILED(device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA)) ||
+            FAILED(device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA)) ||
+            FAILED(device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD)) ||
+            FAILED(device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE)))
+            return false;
+
+        struct tVertex
+        {
+            float x, y, z, rhw;
+            DWORD colour;
+        };
+        constexpr int height = 448, width = 640, specks = 200;
+        std::array<tVertex, (height / 4 * 2 + 1 + specks) * 6> vertices;
+        unsigned count = 0;
+        const float sx = float(surface.Width) / width, sy = float(surface.Height) / height;
+        auto rect = [&](int x, int y, int w, int h, DWORD colour)
+        {
+            const float l = sx * x - .5f, r = sx * (x + w) - .5f;
+            const float t = sy * y - .5f, b = sy * (y + h) - .5f;
+            vertices[count++] = {l, t, 0, 1, colour};
+            vertices[count++] = {r, t, 0, 1, colour};
+            vertices[count++] = {l, b, 0, 1, colour};
+            vertices[count++] = {l, b, 0, 1, colour};
+            vertices[count++] = {r, t, 0, 1, colour};
+            vertices[count++] = {r, b, 0, 1, colour};
+        };
+        const unsigned field = unsigned((uint64_t(timeMs) * 30) / 1000);
+        for (int y = 0; y < height; y += 4)
+        {
+            rect(0, y + int((field ^ (y / 4)) & 1), width, 2, 0x1EC8C8C8);
+            rect(0, y + 2, width, 1, 0x1E000000);
+        }
+        rect(0, int((timeMs & 2047) * (488.f / 2048.f)) - 40, width, 40, 0x3C006400);
+        unsigned seed = field;
+        auto random = [&]() { return ((seed = seed * 1664525u + 1013904223u) >> 16); };
+        for (int i = 0; i < specks; ++i)
+        {
+            const int x = int(random() % width);
+            const int y = int(random() % height);
+            rect(x, y, 10, 2, 0x0AFFFFFF);
+        }
+        return SUCCEEDED(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, count / 3, vertices.data(), sizeof(tVertex)));
+    }
+
     bool CPostEffects::GradeDisplay(IDirect3DDevice9* device)
     {
-        // Reuse the scene copy after the HUD. Neither history texture receives the display grade.
-        if (!device || device != m_pDevice || !m_nFrames)
+        // Run after the HUD even when the world pipeline was skipped. Never grade Trails history.
+        if (!device)
             return false;
         CRenderState saved(device);
         D3DSURFACE_DESC desc{};
-        if (!saved.Capture() || FAILED(saved.m_Target->GetDesc(&desc)) || desc.Width != m_nWidth ||
-            desc.Height != m_nHeight ||
-            FAILED(device->StretchRect(saved.m_Target.Get(), nullptr, m_Scene.m_Surface.Get(), nullptr,
+        if (!saved.Capture() || FAILED(saved.m_Target->GetDesc(&desc)))
+            return false;
+        if (device != m_pDevice || m_nWidth != desc.Width || m_nHeight != desc.Height)
+        {
+            Close();
+            if (!m_Scene.Create(device, desc.Width, desc.Height))
+                return false;
+            m_pDevice = device;
+            m_nWidth = desc.Width;
+            m_nHeight = desc.Height;
+        }
+        auto& shader = m_aShaders[unsigned(ePass::GradeDisplay)];
+        if (!shader && FAILED(device->CreatePixelShader(shaders::GradeDisplay, &shader)))
+            return false;
+        if (FAILED(device->StretchRect(saved.m_Target.Get(), nullptr, m_Scene.m_Surface.Get(), nullptr,
                                        D3DTEXF_NONE)))
             return false;
         const HRESULT begin = device->BeginScene();
         if (FAILED(begin) && begin != D3DERR_INVALIDCALL)
             return false;
-        const bool drawn = SetStates() && SUCCEEDED(device->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) &&
+        const bool drawn = SetStates(device) && SUCCEEDED(device->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) &&
                            SUCCEEDED(device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT)) &&
                            SUCCEEDED(device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT)) &&
                            Draw(saved.m_Target.Get(), ePass::GradeDisplay, m_Scene);
@@ -224,7 +299,8 @@ namespace vcs
         D3DSURFACE_DESC desc{};
         if (!saved.Capture() || FAILED(saved.m_Target->GetDesc(&desc)))
             return false;
-        if (device != m_pDevice || m_nWidth != desc.Width || m_nHeight != desc.Height || m_ColourCopy.m_Texture)
+        if (device != m_pDevice || m_nWidth != desc.Width || m_nHeight != desc.Height || m_ColourCopy.m_Texture ||
+            !m_aShaders[unsigned(ePass::Copy)])
         {
             Close();
             m_nWidth = desc.Width;
@@ -236,7 +312,7 @@ namespace vcs
         }
         if (m_bHistory && area == m_nLastArea && cutscene == m_bCutscene && timeMs - m_nLastTime < 180)
         {
-            if (!SetStates() || FAILED(device->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) ||
+            if (!SetStates(device) || FAILED(device->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) ||
                 FAILED(device->SetRenderState(D3DRS_BLENDFACTOR, 0x20202020)) ||
                 FAILED(device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_BLENDFACTOR)) ||
                 FAILED(device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVBLENDFACTOR)) ||
@@ -268,7 +344,7 @@ namespace vcs
             Close();
             return false;
         }
-        if (!SetStates() ||
+        if (!SetStates(device) ||
             FAILED(device->StretchRect(saved.m_Target.Get(), nullptr, m_Scene.m_Surface.Get(), nullptr,
                                        D3DTEXF_NONE)) ||
             (trails && !Radiosity(int(colours[35]), int(colours[36]))) ||
@@ -282,4 +358,4 @@ namespace vcs
         m_bCutscene = cutscene;
         return true;
     }
-} // namespace vcs
+} // namespace stories

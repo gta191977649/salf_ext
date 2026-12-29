@@ -3,7 +3,7 @@
 #include "Platform/SALF/Offsets.h"
 #include "Platform/SALF/Settings.h"
 
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     namespace
     {
@@ -30,7 +30,7 @@ namespace vcs::host::setup
         {
             const int count = reinterpret_cast<decltype(&BuildRows)>(salfBase + BuildSettings)(rows, ids);
             if (!IsGraphicsPage() || count < 3 || count >= 16 || ids[count - 1] != -1 ||
-                ids[count - 2] != trails || !salf::CanSaveYPbPr())
+                ids[count - 2] != trails || !salf::CanSaveYCbCrCorrection())
                 return count;
 
             // Keep Back at its native anchor and inherit the switch layout and localized values.
@@ -39,9 +39,9 @@ namespace vcs::host::setup
             auto& filter = rows[count - 1];
             filter = rows[count - 2];
             filter.y += filter.y - rows[count - 3].y;
-            filter.label = "YCbCr (PS2 Color Filter)";
+            filter.label = "PS2 Color Correction";
             filter.value = reinterpret_cast<const char*(__cdecl*)(int, int)>(salfBase + SettingValue)(
-                trails, salf::YPbPrEnabled());
+                trails, salf::YCbCrCorrectionEnabled());
             ids[count - 1] = colourFilter;
             return count + 1;
         }
@@ -52,7 +52,7 @@ namespace vcs::host::setup
             if (IsGraphicsPage() && selected >= 0 && selected < count)
             {
                 if (ids[selected] == colourFilter)
-                    return "Apply the PS2 color filter in Vice City Stories.";
+                    return "Simulate PS2 analog video colors on a CRT.";
                 if (ids[selected] == trails)
                     return "Enable motion trails for all games.";
             }
@@ -62,7 +62,7 @@ namespace vcs::host::setup
         bool __cdecl Cycle(int id, int delta)
         {
             if (id == colourFilter && IsGraphicsPage())
-                return delta % 2 != 0 && salf::SetYPbPr(!salf::YPbPrEnabled());
+                return delta % 2 != 0 && salf::SetYCbCrCorrection(!salf::YCbCrCorrectionEnabled());
             return reinterpret_cast<decltype(&Cycle)>(salfBase + CycleSetting)(id, delta);
         }
     } // namespace
@@ -85,4 +85,4 @@ namespace vcs::host::setup
         Branch(salfBase + SettingsHelpCall, uintptr_t(&Help), 0xe8);
         Branch(salfBase + CycleSettingCall, uintptr_t(&Cycle), 0xe8);
     }
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

@@ -12,11 +12,12 @@ def inspect(folder):
     end=0
     for fragment in ['RADIO start EMOTION','SKIP pad44','RADIO stop EMOTION','OFFICE started',
                      'SKIP office','OFFICE cleared','AUDIO playing JERA1AA','SKIP pad44',
-                     'CONTROL 1 mission7','MOVE x=0 y=-128 lock=0','CONSOLE VM ','SMOKE bike=',
+                     r'^CONTROL 1 (?:mission7|CH_JERR m=7)(?= |$)','MOVE x=0 y=-128 lock=0','CONSOLE VM ','SMOKE bike=',
                      'RADIO start FLASH','RADIO start VROCK','SMOKE end']:
-        at=log.find(fragment,end)
-        check(at>=0,'missing event '+fragment)
-        end=at+len(fragment)
+        pattern = fragment if fragment.startswith('^') else re.escape(fragment)
+        event = re.compile(pattern, re.M).search(log, end)
+        check(event is not None, 'missing event ' + fragment)
+        end = event.end()
     check('AUDIO playing JERA1AB' not in log,'exterior skip ignored')
     stations={int(i):name for i,name,peak in re.findall(r'RADIO start \w+ channel=(\d+) source=vehicle label="([^"]+)" .*peak=(\d+)',log) if int(peak)>0}
     check(len(stations)==9,'incomplete station playback')
@@ -25,11 +26,13 @@ def inspect(folder):
     # Negative IDs are references into the SCM object table.
     byid={int(i):(int(j),int(bank)) for i,j,bank in re.findall(r'^STREAM (-?\d+) => (\d+) ok img=(\d+)',log,re.M)}
     expected=int(re.search(r'^MODELS bound=(\d+)',log,re.M)[1])
-    check(len(byid)==expected,'model stream incomplete')
+    check(not re.search(r'^STREAM .* failed', log, re.M), 'model request failed')
+    check(len(byid)==expected, f'model stream incomplete ({len(byid)}/{expected})')
     check(not any(bank<2 for _,bank in byid.values()),'unexpected host model fallback')
     pairs={(r['opcode'],r['status']) for r in table}
     check(not any(s in ('UNKNOWN','FAULT') for op,s in pairs),'unexpected opcode failure')
-    for key in [('0001','VM'),('0377','HOST'),('0377','MISSING'),('028E','HOST'),('01F9','HOST')]:
+    check(('0377','MISSING') not in pairs, 'unhandled pad state during smoke test')
+    for key in [('0001','VM'),('0377','HOST'),('028E','HOST'),('01F9','HOST')]:
         check(key in pairs,'unexpected opcode classification '+str(key))
     for i in (200000,210001,210002,210003,210004,210005,210006):
         path=where/f'{i}.bmp'

@@ -1,6 +1,6 @@
 #pragma once
 #include "Core/Vector.h"
-namespace vcs
+namespace stories
 {
     class CWorld;
     class CEntryExitManager
@@ -34,4 +34,4 @@ namespace vcs
         void Travel();
         const Gate* CrossGate(CVector p, bool automatic = false, const Gate* before = nullptr);
     };
-} // namespace vcs
+} // namespace stories

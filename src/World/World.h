@@ -6,9 +6,11 @@
 #include "Scripts/Script.h"
 #include "Platform/SA/ScriptEngine.h"
 #include "Renderer/Weather.h"
+#include "Renderer/UserDisplay.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Radar.h"
 #include "Renderer/Hud.h"
+#include "Renderer/DollarParticle.h"
 #include "Entities/Ped.h"
 #include "Entities/Vehicle.h"
 #include "Entities/Object.h"
@@ -20,17 +22,20 @@
 #include "World/Rubbish.h"
 #include "World/TheZones.h"
 #include "World/PathFind.h"
+#include "World/Population.h"
 #include "World/Building.h"
+#include "World/FerrisWheel.h"
+#include "World/Winch.h"
 #include <optional>
 #include "Cutscenes/CutsceneManager.h"
-namespace vcs
+namespace stories
 {
     class CWorld
     {
     public:
-        CScriptEngine m_ScriptEngine;
+        sa::CScriptEngine m_ScriptEngine;
         CWeather m_Weather;
-        CTheScripts& m_Scripts;
+        scm::CTheScripts& m_Scripts;
         CPlayerPed m_Player;
         CModelInfo m_ModelInfo;
         CPed m_Peds;
@@ -38,9 +43,19 @@ namespace vcs
         CObject m_Objects;
         CGarages m_Garages;
         CRubbish m_Rubbish;
+        CDollarParticle m_DollarParticle;
+        void* m_pDollarRaster = nullptr;
+        std::array<void*, 8> m_apCoronaTextures{};
+        void* m_pExplosionShadow{}; // Borrowed from the VCS particle dictionary.
+        uint64_t m_nDollarOwner = 0;
+        uint64_t m_nDisableSplashOwner = 0;
+        uint64_t m_nBrakeOwner = 0, m_nHiddenHudOwner = 0;
         CTheZones m_Zones;
         CPathFind m_PathFind;
+        CPopulation m_Population;
         CBuilding m_Buildings;
+        CFerrisWheel m_FerrisWheel;
+        CWinch m_Winch;
         CCamera m_Camera;
         CRadar m_Radar;
         CHud m_Hud;
@@ -48,11 +63,30 @@ namespace vcs
         CCutsceneMgr m_CutsceneMgr;
         CAERadioTrackManager m_Radio;
         bool m_bHandedOff = false, m_bControlReady = false;
-        explicit CWorld(CTheScripts& owner);
+        explicit CWorld(scm::CTheScripts& owner);
+        ~CWorld();
+        void RestoreTimeScale();
+        void RestoreSecurityCamera();
+        void RestoreSteeringDelay();
+        void RestoreRemoteDetonation();
+        int m_nRemoteCar = -1;
+        uint64_t m_nRemoteOwner = 0;
+        bool m_bPreviousDisableDetonation = false;
+        bool m_bSecurityCamera = false;
+        int m_nPreviousCCTV = -1;
+        uint64_t m_nCCTVOwner = 0;
+        int m_nPreviousSteeringDelay = -1;
+        uint64_t m_nSteeringDelayOwner = 0;
+        bool ReadRotation(const u8* entity, const scm::tScriptCommand& d);
+        float m_fPreviousTimeScale = -1.f;
+        uint64_t m_nTimeScaleOwner = 0;
+        // SA shares one script model flag across all of our VM threads.
+        std::map<int, std::set<uint64_t>> m_MissionModels;
+        void ReleaseMissionModel(int model, uint64_t owner);
         bool IsObjectValid(int id);
         bool IsPedValid(int id);
         bool IsVehicleValid(int id);
-        void Process(unsigned dt);
+        void Process(unsigned dt, bool restored=true);
         void CheckDeathArrest();
         // Read the PS2 building swap and ENEX registries for this DLC only.
         struct Room
@@ -92,7 +126,7 @@ namespace vcs
         };
         void PlaceDeep(NativeEntity type, int handle, CVector at, bool useBase = true);
         void PlacePed(int h, CVector at, bool detach = false);
-        void PlaceVehicle(int h, CVector at);
+        void PlaceVehicle(int h, CVector at, bool useBase = true);
         struct tTaxiStop
         {
             CVector position;
@@ -108,24 +142,31 @@ namespace vcs
         };
         tClockEvent m_ClockEvent{};
         int m_nMissionFlag = -1;
+        tOnscreenTimer m_OnscreenTimer;
         struct tCounterStyle
         {
             std::array<u8, 4> colour{255, 255, 255, 255}, background{0, 0, 0, 180};
             std::string text;
-            int type = 0, slot = 0, maximum = -1;
+            int type = 0, slot = 0, maximum = -1, maximumIndex = -1;
+            uint64_t owner = 0;
         } m_CounterStyle;
         std::map<int, tCounterStyle> m_Counters;
         struct tScriptText
         {
             float x{}, y{}, sx = .5f, sy = 1.f, wrap = 480.f;
             std::array<u8, 4> colour{255, 255, 255, 255};
-            bool centred = false;
+            bool centred = false, background = false;
             std::string text;
         } m_TextStyle;
         std::vector<tScriptText> m_DisplayText;
         int m_nWorldMode = 0;
+        // Script global initialized at SLUS 0x254204, not SA's game speed.
+        float m_fScriptScale0556 = 1.f;
+        uint64_t m_nScriptScaleOwner = 0;
         float m_fWorldTimer = -1.f;
         bool m_bCameraFlag = false;
+        bool m_bStopRifleBulletsAtBuildings = false;
+        uint64_t m_nBulletRuleOwner = 0;
         std::optional<CVector> m_RadarAnchor;
         CVector m_RadarOrigin{};
         bool m_bSavePending = false;
@@ -151,18 +192,20 @@ namespace vcs
         CScriptHandles m_Fires;
         bool m_bPadWasDown = false, m_bPadRead = false, m_bPadPressed = false;
         void BeginPadFrame();
+        bool AddExplosion(const CVector& position, int type);
         CVector GetPosition(int h, bool vehicle = false);
+        int GetRemoteVehicle();
         float Ground(const CVector& p, const char* origin);
         void SkipCutscene();
-        void CreatePlayer(const std::vector<tScriptParam>& a);
-        bool ProcessScriptCommand(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessWorldCommands(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessLocateCommands(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessExtendedCommands(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessMissionCommands(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessPedCommands(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessVehicleCommands(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessObjectCommands(CRunningScript& t, const tScriptCommand& d);
-        bool ProcessCameraCommands(CRunningScript& t, const tScriptCommand& d);
+        void CreatePlayer(const std::vector<scm::tScriptParam>& a);
+        bool ProcessScriptCommand(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessWorldCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessLocateCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessExtendedCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessMissionCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessPedCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessVehicleCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessObjectCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        bool ProcessCameraCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
     };
-} // namespace vcs
+} // namespace stories

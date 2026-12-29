@@ -1,7 +1,7 @@
 #pragma once
 #include "Renderer/PipelineCommon.h"
 
-namespace vcs
+namespace stories
 {
     class CCarFXRenderer : public CPipelineCommon
     {
@@ -17,4 +17,4 @@ namespace vcs
         bool m_bCaptured = false;
         bool Open(IDirect3DDevice9* device);
     };
-} // namespace vcs
+} // namespace stories

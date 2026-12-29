@@ -1,7 +1,7 @@
 #pragma once
 #include "SaveGame/PcSave.h"
 #include "Core/FileMgr.h"
-namespace vcs
+namespace stories
 {
     // Shared transaction state of the native menu and the current DLC session.
     // A cancelled dialog must never publish the preview buffer.
@@ -15,4 +15,4 @@ namespace vcs
         static const fs::path& Directory();
         static void Validate(const Bytes& bytes);
     };
-} // namespace vcs
+} // namespace stories

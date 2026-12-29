@@ -1,5 +1,7 @@
 // Unit-test two real VCS call sites, without an SA process or any gameplay claims.
 #include "Scripts/Script.h"
+#include "Game/VCS/ScriptCommands.h"
+#include "Entities/Object.h"
 #include "Debug/DebugFeed.h"
 #include "Debug/DebugLog.h"
 #include <sstream>
@@ -8,6 +10,7 @@
 #include "Renderer/TimeCycle.h"
 #include "Renderer/EntityLights.h"
 #include "Renderer/UserDisplay.h"
+#include "Renderer/Credits.h"
 #include "Cutscenes/CutsceneData.h"
 #include "Cutscenes/CutsceneClock.h"
 #include "Audio/Audio.h"
@@ -16,13 +19,176 @@
 #include "Scripts/ScriptResources.h"
 #include "Scripts/ScriptMarkers.h"
 #include "Animation/AnimBlendAssociation.h"
-using namespace vcs;
+#include "Animation/AnimMgr.h"
+#include "Platform/SA/AnimInterpolator.h"
+using namespace stories;
+
+static void TestAnimBlendInitialisation()
+{
+    using Pose = std::array<float, 7>;
+    struct tHierarchy
+    {
+        sa::tAnimInterpolator interpolator;
+        Pose poses[65];
+    };
+    static_assert(offsetof(tHierarchy, poses) == 0x4C);
+    struct tSample
+    {
+        uintptr_t keys;
+        int nodes, calls;
+    };
+    const Pose identity{0, 0, 0, 1, 0, 0, 0};
+    const auto sample = +[](void* out, void* first, void* second, float time, void* custom)
+    {
+        auto& s = *static_cast<tSample*>(custom);
+        const auto address = s.keys + 36 * s.calls++;
+        Require(time == 0 && uintptr_t(first) == address && uintptr_t(second) == address + 36 * s.nodes,
+                "wrong initial animation key pair");
+        *static_cast<Pose*>(out) = {0, 0, 0, 1, 0, 0, 0};
+    };
+    sa::tAnimScheme scheme{sa::AnimBlendPlugin, 28, 36, {1, 2, sample, 3}};
+    for (int nodes : {1, 32, 64})
+    {
+        tHierarchy h{};
+        auto& anim = h.interpolator;
+        anim.nodes = nodes;
+        anim.maxStride = 36;
+        for (uintptr_t keys : {0x10000018u, 0x44000018u, 0x60000018u, 0xF0000018u})
+        {
+            tSample s{keys, nodes, 0};
+            sa::tAnimClip clip{&scheme, 2 * nodes, 0, 0, reinterpret_cast<void*>(keys), &s};
+            anim.time = 9.f;
+            for (auto& pose : h.poses)
+                pose.fill(99.f);
+            Require(sa::InitialiseAnimBlend(anim, clip) && s.calls == nodes && anim.clip == &clip &&
+                        anim.time == 0 && uintptr_t(anim.next) == keys + 72 * nodes && anim.poseStride == 28 &&
+                        anim.keyStride == 36 && anim.callbacks.interpolate == sample && anim.callbacks.add == 3,
+                    "anim blend initialisation");
+            for (int i = 0; i < nodes; ++i)
+                Require(h.poses[i] == identity, "key pointers overwrote initial bone rotation");
+            Require(h.poses[nodes][0] == 99.f, "wrote past clump poses");
+        }
+    }
+    tHierarchy h{};
+    auto& anim = h.interpolator;
+    anim.nodes = 32;
+    anim.maxStride = 36;
+    sa::tAnimClip clip{&scheme, 64, 0, 0, reinterpret_cast<void*>(0x60000018u), nullptr};
+    scheme.type = 0;
+    Require(!sa::InitialiseAnimBlend(anim, clip) && !anim.clip, "unrelated RW scheme accepted");
+    scheme.type = sa::AnimBlendPlugin;
+    anim.maxStride = 24;
+    Require(!sa::InitialiseAnimBlend(anim, clip) && !anim.clip, "undersized pose storage");
+    anim.maxStride = 36;
+    clip.keys = reinterpret_cast<void*>(0xFFFFFFF0u);
+    Require(!sa::InitialiseAnimBlend(anim, clip) && !anim.clip, "animation address overflow");
+    std::cout << "PASS RpAnimBlend initial poses, 1/32/64 nodes, high addresses and layout guards\n";
+}
+
 int main()
 try
 {
+    TestAnimBlendInitialisation();
+    {
+        CCredits roll;
+        std::array<unsigned, 256> widths{};
+        widths.fill(8);
+        const std::map<std::string, std::string> titles{
+            {"CR01_01", "  ~n~  First  ~n~Second "}, {"CR02_01", "Next"}};
+        Require(roll.Start(titles, 1, widths, 14) && roll.Lines().size() == 3 &&
+                    roll.Lines()[0].top == 14 && roll.Lines()[2].top == 42 && roll.Scroll() == 48,
+                "credits GXT section or blank line");
+        Require(roll.Lines()[0].text == "First" && roll.Lines()[1].text == "Second",
+                "credits padding changes the visible centre");
+        auto fast = roll;
+        for (unsigned i = 0; i < 120; ++i)
+            roll.Process(i % 3 == 0 ? 9 : 8, false);
+        fast.Process(50, true);
+        Require(roll.Scroll() == 78 && fast.Scroll() == roll.Scroll(), "credits clock");
+        roll.Process(22000, false);
+        Require(roll.IsActive(), "credits finished early");
+        roll.Process(1000, false);
+        Require(!roll.IsActive(), "credits did not finish");
+        fast.Stop();
+        Require(!fast.IsActive() && !roll.Start(titles, 3, widths, 14), "credits cancellation or missing table");
+    }
     {
         CPathFind roads;
         roads.Initialise(std::cout);
+        const auto& traffic = roads.Data();
+        unsigned water = 0, vehicleLinks = 0, pedestrianLinks = 0, lights = 0, crossings = 0;
+        for (unsigned i = 0; i < traffic.nodes.size(); ++i)
+        {
+            water += roads.Water(i);
+            for (auto& e : roads.Edges(i))
+            {
+                Require(e.from == i && roads.Edge(e.index).to == (traffic.connections[e.index] & 0x3fff),
+                        "bad road link");
+                if (i < CPathFind::FirstPed)
+                {
+                    ++vehicleLinks;
+                    lights += e.signal != 0;
+                }
+                else
+                {
+                    ++pedestrianLinks;
+                    crossings += e.crossing;
+                }
+            }
+        }
+        Require(water == 378 && vehicleLinks == 6354 && pedestrianLinks == 11298 && lights && crossings,
+                "traffic counts");
+        const auto channel = roads.FindWaterNode({-256.875f, 1016.f, 6.f});
+        const auto bank = channel - roads.Position(1163);
+        Require(std::abs(bank.GetLength() - 10.f) < .001f && bank.y >= 0.f && bank.z == 0.f,
+                "water node lateral offset");
+        Require((roads.FindWaterNode(roads.Position(1164)) - roads.Position(1164)).GetLength() == 0.f,
+                "water node with no width");
+        Require(roads.FindWaterNode({9000.f, 9000.f, 0.f}).GetLength() == 0.f, "missing water node");
+        for (bool ped : {false, true})
+        {
+            unsigned node = ped ? CPathFind::FirstPed : 0;
+            while (roads.Closed(node) || roads.Edges(node).size() < 3)
+                ++node;
+            const auto p = roads.Position(node);
+            const auto g = roads.Generation();
+            roads.SwitchRoads(p, p, ped, true);
+            Require(roads.Closed(node) && roads.Generation() == g + 1, "close junction");
+            roads.SwitchRoads(p, p, ped, true);
+            Require(roads.Generation() == g + 1, "idempotent closure");
+            roads.SwitchRoads(p, p, ped, false);
+            Require(!roads.Closed(node) && roads.Generation() == g + 2, "reopen junction");
+        }
+        u32 rng = 1;
+        Require(roads.Random(rng) == 16807 && roads.Random(rng) == 282475249, "VCS random stream");
+        Require(roads.Light(1, 9999) == 0 && roads.Light(1, 10000) == 1 && roads.Light(1, 12000) == 2 &&
+                    roads.Light(2, 12000) == 0 && roads.Light(2, 22000) == 1 && roads.Light(2, 24000) == 2 &&
+                    roads.Light(3, 23999) == 2 && roads.Light(3, 24000) == 0 && roads.Light(3, 30768) == 1 &&
+                    roads.Light(1, 32768) == 0,
+                "traffic signal boundaries");
+        auto day = traffic.records[0], night = day;
+        day[0] = 18;
+        day[35] = 5;
+        night[0] = 6;
+        night[24] = 20;
+        Require(tTrafficData::PopulationAt(day, night, 7)[24] == 20 &&
+                    tTrafficData::PopulationAt(day, night, 5)[35] == 5 &&
+                    tTrafficData::PopulationAt(day, night, 8) == day &&
+                    tTrafficData::PopulationAt(day, night, 19) == night &&
+                    tTrafficData::PopulationAt(day, night, 22) == night,
+                "PS2 zone time changes");
+        for (int i = 0; i < 256; ++i)
+        {
+            for (bool boat : {false, true})
+            {
+                int model = roads.ChooseCar(day, boat, rng);
+                Require(model >= 170 && model <= 280 && (traffic.vehicleInfo[model - 170].rating >= 9) == boat,
+                        "invalid land or water group");
+                Require(roads.ChooseDriver(0, model, rng) > 0, "invalid driver");
+            }
+        }
+        std::cout << "PASS traffic water=" << water << " lights=" << lights << " crossings=" << crossings
+                  << " closures, groups, drivers and clock boundaries\n";
         // The opening truck starts between two nodes. Check the same road
         // in reverse to exercise clipping at the destination as well.
         CVector from{-1435.41f, -314.63f, 14.8f}, to{-1607.32f, -314.54f, 15.22f};
@@ -32,6 +198,45 @@ try
             Require(path.size() == 6 && roads.IsStraightRoute(from, to, path), "road endpoint backtracking");
             std::swap(from, to);
         }
+        for (float direction : {-1.f, 1.f})
+        {
+            auto cruise = roads.FindCruiseRoute(from, {direction, 0, 0}, false);
+            Require(cruise.size() > 2 && (cruise.front().x - from.x) * direction > 0, "wrong cruise lane");
+        }
+        auto cruise = roads.FindCruiseRoute({-956.f, -279.f, 11.f}, {-1.f, 0, 0}, false);
+        Require(cruise.size() > 3 && cruise[1].x < -956.f, "cruise lost road at junction");
+        Require(roads.FindCruiseRoute({9000, 9000, 0}, {1, 0, 0}, false).empty(), "cruise outside graph");
+        // Check both approaches along a divided link. The script still sees
+        // the graph centreline while the vehicle passes the median on its right.
+        std::vector<CVector> steering;
+        CVector north{-823.125f, -646.875f, 10.f}, south{-812.25f, -771.25f, 9.f};
+        for (int direction = 0; direction < 2; ++direction)
+        {
+            const auto nodes = roads.FindRoute(north, south, true, &steering);
+            Require(nodes.size() == 3 && nodes.size() == steering.size() &&
+                    nodes[1].x == -816.25f && nodes[1].y == -717.375f, "script road nodes changed");
+            for (size_t i = 0; i < nodes.size(); ++i)
+            {
+                const auto delta = steering[i] - nodes[i];
+                Require((direction ? delta.x : -delta.x) > 5.f && std::abs(delta.GetLength() - 5.25f) < .01f,
+                        "driving on a divided road median");
+            }
+            std::swap(north, south);
+        }
+        const auto boulevard = roads.FindRoute({-99.375f, -914.75f, 9.f}, {-74.875f, -1033.25f, 9.f}, true, &steering);
+        Require(boulevard.size() == 3 && steering.size() == boulevard.size(), "boulevard path");
+        for (size_t i = 0; i < steering.size(); ++i)
+            Require(steering[i].x < boulevard[i].x - 3.f && steering[i].x > boulevard[i].x - 4.f,
+                    "single lane median clearance");
+        Require(roads.FindRoute({9000, 9000, 0}, south, false, &steering).empty() && steering.empty(),
+                "stale steering route");
+        // Off-road start with a 55.5 m gap to the first legal lane.
+        // A direct line would cross the water south of the lot.
+        const CVector lot{-1091.05f, 1225.17f, 8.4f}, street{-907.98f, -1076.06f, 13.69f};
+        const auto detour = roads.FindRoute(lot, street);
+        Require(detour.size() > 2 && detour.front().y > lot.y && !roads.IsStraightRoute(lot, street, detour),
+                "off-road start lost the road graph");
+        Require(roads.FindRoute({9000, 9000, 0}, street).empty(), "route outside graph");
         const CVector start{}, end{100.f, 0.f, 0.f};
         Require(!roads.IsStraightRoute(start, end, {{20.f, 10.f, 0.f}}), "route cut a corner");
         Require(!roads.IsStraightRoute(start, end, {{20.f, 0.f, 8.f}}), "route crossed levels");
@@ -39,32 +244,34 @@ try
         std::cout << "PASS road endpoint projection, lane alignment, detours and levels\n";
     }
     {
-        CDebugFeed feed;
-        feed.Add("missing\r\n", eFeedTone::Warning, 100);
-        feed.Add("other", eFeedTone::Text, 200);
-        feed.Add("missing", eFeedTone::Warning, 500, 22);
+        debug::CDebugFeed feed;
+        feed.Add("missing\r\n", debug::eFeedTone::Warning, 100);
+        feed.Add("other", debug::eFeedTone::Text, 200);
+        feed.Add("missing", debug::eFeedTone::Warning, 500, 22);
         Require(feed.Lines().size() == 2 && feed.Lines()[0].count == 23, "interleaved repeat");
-        Require(CDebugFeed::Alpha(8000) == 1.f && CDebugFeed::Alpha(9000) == .5f &&
-                    CDebugFeed::Alpha(10000) == 0.f,
+        Require(debug::CDebugFeed::Alpha(8000) == 1.f && debug::CDebugFeed::Alpha(9000) == .5f &&
+                    debug::CDebugFeed::Alpha(10000) == 0.f,
                 "feed opacity");
         feed.Expire(10200);
         Require(feed.Lines().size() == 1 && feed.Lines()[0].count == 23, "repeat refresh");
-        feed.Add("missing", eFeedTone::Warning, 10500);
+        feed.Add("missing", debug::eFeedTone::Warning, 10500);
         Require(feed.Lines()[0].count == 1, "expired repeat");
         for (unsigned i = 0; i < 30; ++i)
-            feed.Add(std::to_string(i), eFeedTone::Text, 11000);
+            feed.Add(std::to_string(i), debug::eFeedTone::Text, 11000);
         Require(feed.Lines().size() == 10 && feed.Lines().front().text == "20", "feed capacity");
         Require(feed.Page(true, 11100) && feed.Lines().back().text == "19", "previous page");
         const float start = feed.ScrollEnd(11100);
-        Require(feed.ScrollEnd(11165) == start - 1.5625f && feed.ScrollEnd(11230) == start - 5.f &&
-                    feed.ScrollEnd(11360) == start - 10.f, "Bezier easing");
-        feed.Add("new", eFeedTone::Text, 11200);
+        Require(feed.ScrollEnd(11260) == start - 1.5625f && feed.ScrollEnd(11420) == start - 5.f &&
+                    feed.ScrollEnd(11740) == start - 10.f, "slower Bezier easing");
+        feed.Add("new", debug::eFeedTone::Text, 11200);
         Require(feed.Lines().back().text == "19", "incoming messages moved scrollback");
         const float reverse = feed.ScrollEnd(11300);
         feed.Page(false, 11300);
         Require(feed.ScrollEnd(11300) == reverse && feed.ScrollEnd(11350) > reverse, "smooth reverse");
         Require(feed.Lines().back().text == "29", "next page");
         feed.Page(false, 11400);
+        Require(feed.Browsing() && feed.ScrollEnd(11400) < start, "Page Down skipped the return animation");
+        feed.Page(false, 12000);
         Require(!feed.Browsing() && feed.Lines().back().text == "new", "live tail");
         feed.Expire(22000);
         Require(feed.Lines().empty() && feed.Page(true, 22000) && feed.Lines().back().text == "new",
@@ -73,43 +280,67 @@ try
         feed.Expire(32000);
         Require(!feed.Browsing() && feed.Lines().empty(), "history timeout");
         for (int i = 0; i < 200; ++i)
-            feed.Add(std::to_string(i), eFeedTone::Text, 33000);
+            feed.Add(std::to_string(i), debug::eFeedTone::Text, 33000);
         for (int i = 0; i < 40; ++i)
             feed.Page(true, 34000);
         Require(feed.Lines().front().text == "72", "history capacity or oldest page");
+        Require(feed.ScrollEnd(34640) > 118.f && feed.ScrollEnd(42000) == 10.f, "stacked pages accelerated");
         std::cout << "Verified feed cap, interleaved repeats, scrollback, expiry and fade\n";
     }
     {
-        CDebugFeed feed;
-        CDebugLog::Enable(true);
+        debug::CDebugFeed feed;
+        debug::CDebugLog::Enable(true);
         std::ostringstream file;
-        CDebugLog::CBuffer buffer(file.rdbuf());
+        debug::CDebugLog::CBuffer buffer(file.rdbuf());
         std::ostream log(&buffer);
         log << "RESOURCE " << "ERROR bad icon\nRADIO error bad sample\nCONSOLE ERROR query\n";
-        CDebugLog::Forward("WARNING SFX unavailable");
-        CDebugLog::Forward("WARNING MISSING handled by Record");
+        debug::CDebugLog::Forward("WARNING SFX unavailable");
+        debug::CDebugLog::Forward("WARNING MISSING handled by Record");
         std::thread worker([]()
         {
             for (int i = 0; i < 23; ++i)
-                CDebugLog::Created("vehicle");
+                debug::CDebugLog::Created("vehicle");
         });
         worker.join();
-        CDebugLog::Drain(feed, 100);
+        debug::CDebugLog::Drain(feed, 100);
         Require(file.str() == "RESOURCE ERROR bad icon\nRADIO error bad sample\nCONSOLE ERROR query\n",
                 "runtime log changed");
-        Require(feed.Lines().size() == 4 && feed.Lines()[0].tone == eFeedTone::Error &&
-                    feed.Lines()[1].tone == eFeedTone::Error && feed.Lines()[2].tone == eFeedTone::Warning &&
-                    feed.Lines().back().tone == eFeedTone::Success && feed.Lines().back().count == 23,
+        Require(feed.Lines().size() == 4 && feed.Lines()[0].tone == debug::eFeedTone::Error &&
+                    feed.Lines()[1].tone == debug::eFeedTone::Error && feed.Lines()[2].tone == debug::eFeedTone::Warning &&
+                    feed.Lines().back().tone == debug::eFeedTone::Success && feed.Lines().back().count == 23,
                 "global feed routing");
-        CDebugLog::Error("stale");
-        CDebugLog::Enable(false);
-        CDebugLog::Enable(true);
-        CDebugLog::Drain(feed, 200);
+        debug::CDebugLog::Error("stale");
+        debug::CDebugLog::Enable(false);
+        debug::CDebugLog::Enable(true);
+        debug::CDebugLog::Drain(feed, 200);
         Require(feed.Lines().size() == 4, "old session log");
-        CDebugLog::Enable(false);
+        debug::CDebugLog::Enable(false);
     }
     {
         using Blend = CAnimBlendAssociation;
+        CAnimManager manager;
+        std::ostringstream catalog;
+        for (int n = 0; n < 10; ++n)
+            catalog << (n < 5 ? "0 " : "30 ") << 2 + n % 5 << " 354 walk "
+                    << (n < 5 ? "man" : "player") << " ped clip" << n << ' ' << n << '\n';
+        for (int n = 0; n < 5; ++n)
+            catalog << "83 " << 2 + n << " 354 walk scene scene alt" << n << ' ' << 10 + n << '\n';
+        std::istringstream table(catalog.str());
+        manager.Load(table);
+        const CAnimationStyleDescriptor host[] = {{"rocket", "rocket", 7, 1, nullptr, nullptr},
+                                                   {"PLAYER", "ped", 7, 6, nullptr, nullptr},
+                                                   {"man", "ped", 7, 6, nullptr, nullptr}};
+        manager.BindStyles(host);
+        Require(manager.ToHostMoveGroup(30) == 1 && manager.ToScriptMoveGroup(1) == 30 &&
+                    manager.ToHostMoveGroup(0) == 2 && manager.ToHostMoveGroup(83) < 0,
+                "animation mapping depended on numeric host ordering");
+        Require(manager.Find(30, 2)->clip == "clip5" && manager.Find(0, 2)->clip == "clip0" &&
+                    !manager.Find(10, 2) && manager.Variants(2)->size() == 3,
+                "action IDs collided across movement groups");
+        Require(manager.MoveClip(83, 0)->clip == "alt0" && manager.MoveClip(83, 1)->clip == "alt2" &&
+                    manager.MoveClip(83, 2)->clip == "alt3" && manager.MoveClip(83, 3)->clip == "alt4" &&
+                    !manager.MoveClip(83, 4) && !manager.MoveClip(88, 0),
+                "streamed movement slots must skip the backwards walk");
         static_assert(Blend::ToScriptFlags(6) == (Blend::LOOPED | Blend::REMOVE_ON_BLEND | Blend::PARTIAL));
         static_assert(Blend::ToScriptFlags(12) ==
                       (Blend::REMOVE_ON_BLEND | Blend::REMOVE_ON_FINISH | Blend::PARTIAL));
@@ -123,6 +354,20 @@ try
         Require(handles.Release(7) == std::vector<int>{5}, "owner cleanup leaked across missions");
         Require(handles.Contains(6) && handles.Contains(12) && !handles.Contains(5), "handle reuse");
         Require(handles.Release(9).size() == 2 && handles.Entries().empty(), "release survivor");
+    }
+    for (int fps : {24, 30, 60, 120, 144})
+    {
+        tOnscreenTimer up{7, false, 1, "time"}, down{8, true, 1, "time"};
+        int elapsed = 0, remaining = 60000;
+        for (int frame = 1; frame <= fps * 60; ++frame)
+        {
+            const int dt = frame * 1000 / fps - (frame - 1) * 1000 / fps;
+            elapsed = up.Process(elapsed, dt);
+            remaining = down.Process(remaining, dt);
+            Require(elapsed == frame * 1000 / fps && remaining == 60000 - elapsed, "timer direction or drift");
+        }
+        Require(down.Process(remaining, 1) == 0 && down.index == -1 && up.index == 7, "timer expiry");
+        Require(up.Process(INT32_MAX - 2, 10) == INT32_MAX, "timer overflow");
     }
     {
         CCutsceneClock clock;
@@ -245,11 +490,11 @@ try
     }
     for (bool unknown : {false, true})
     {
-        CScriptImage demo;
+        scm::CScriptImage demo;
         demo.m_Bytes = {0, 0, u8(unknown ? 0xff : 3), u8(unknown ? 0x87 : 0), 0, 0};
         demo.m_aArity[2047] = -2;
         std::ostringstream log;
-        auto strict = std::make_unique<CTheScripts>(demo, log, eScriptMode::Strict);
+        auto strict = std::make_unique<scm::CTheScripts>(demo, log, scm::eScriptMode::Strict);
         try
         {
             strict->Process(0);
@@ -260,21 +505,21 @@ try
         auto& last = strict->m_Recent[1];
         Require(strict->m_bEnded && !strict->m_Failure.empty() && strict->m_nTrace == 2 && last.pc == 2 &&
                     strict->m_VM.m_Active.front()->m_nCurrentIP == 2 && last.opcode == (unknown ? 0x87ff : 3) &&
-                    last.status == (unknown ? eOpcodeStatus::Unknown : eOpcodeStatus::Missing),
+                    last.status == (unknown ? scm::eOpcodeStatus::Unknown : scm::eOpcodeStatus::Missing),
                 "strict failure lost the opcode or fault site");
     }
     // A resident process can stop at a missing predicate without guessing the
     // result, touching its stack, or blocking the parent at its next WAIT.
     for (bool unknown : {false, true})
     {
-        CScriptImage im;
+        scm::CScriptImage im;
         im.m_Bytes = {
             0x79, 0, 7, 13, 1, 0, 1, 1, 0, 1, 1, 0, 1, u8(unknown ? 0xff : 3), u8(unknown ? 0x87 : 0x80)};
         im.m_nMainSize = im.m_Bytes.size();
         im.m_aArity[0x79] = im.m_aArity[1] = 1;
         im.m_aArity[2047] = -2;
         std::ostringstream log;
-        auto r = std::make_unique<CTheScripts>(im, log, eScriptMode::Gameplay);
+        auto r = std::make_unique<scm::CTheScripts>(im, log, scm::eScriptMode::Gameplay);
         r->m_CanSuspendWorker = [] { return true; };
         r->Process(1);
         Require(r->m_VM.m_Active.size() == 2, "worker startup");
@@ -287,7 +532,7 @@ try
                     child.m_aLocalVars[0].AsInt() == 1026 && child.m_Stack.size() == 1 &&
                     r->m_VM.m_Active.front()->m_nCurrentIP == 10,
                 "worker fault escaped or changed its state");
-        Require(r->m_Recent[2].status == (unknown ? eOpcodeStatus::Unknown : eOpcodeStatus::Missing),
+        Require(r->m_Recent[2].status == (unknown ? scm::eOpcodeStatus::Unknown : scm::eOpcodeStatus::Missing),
                 "missing background diagnostic");
         r->Process(1);
         Require(!r->m_bEnded && r->m_Failure.empty() && r->m_VM.m_Active.front()->m_nCurrentIP == 13 &&
@@ -297,11 +542,11 @@ try
     }
     for (int scenario = 0; scenario < 6; ++scenario)
     {
-        CScriptImage im;
+        scm::CScriptImage im;
         im.m_Bytes = {3, 0};
         std::ostringstream log;
         auto r =
-            std::make_unique<CTheScripts>(im, log, scenario == 5 ? eScriptMode::Strict : eScriptMode::Gameplay);
+            std::make_unique<scm::CTheScripts>(im, log, scenario == 5 ? scm::eScriptMode::Strict : scm::eScriptMode::Gameplay);
         auto& t = *r->m_VM.m_Active.front();
         t.m_bResidentWorker = scenario != 0;
         t.m_bMissionScoped = scenario == 1;
@@ -321,17 +566,17 @@ try
                 "fatal command escaped the assertion path");
     }
     {
-        CScriptImage im;
+        scm::CScriptImage im;
         im.m_Bytes = {0xd9, 0, 1, 1, 1, 1, 1, 0, 1};
         im.m_aArity[COMMAND_ADD_ONE_OFF_SOUND] = 4;
         im.m_aArity[COMMAND_WAIT] = 1;
         std::ostringstream log;
-        auto r = std::make_unique<CTheScripts>(im, log, eScriptMode::Gameplay);
+        auto r = std::make_unique<scm::CTheScripts>(im, log, scm::eScriptMode::Gameplay);
         auto& t = *r->m_VM.m_Active.front();
         t.m_bCondition = true;
         t.m_nLogic = 3;
         r->Process(0);
-        Require(r->m_Recent[0].status == eOpcodeStatus::Missing && t.m_bCondition && t.m_nLogic == 3 &&
+        Require(r->m_Recent[0].status == scm::eOpcodeStatus::Missing && t.m_bCondition && t.m_nLogic == 3 &&
                     t.m_nCurrentIP == 9 && !r->m_bEnded && r->m_Failure.empty(),
                 "optional sound changed script state");
     }
@@ -339,12 +584,12 @@ try
     // The real scheduler must advance across a missing notification in a mission,
     // not alter the current logical expression or spam the same site each tick.
     {
-        CScriptImage demo;
+        scm::CScriptImage demo;
         demo.m_Bytes = {0x9e, 3, 0x05, 2, 1, 1, 1, 1, 1, 0, 1};
         demo.m_aArity[0x205] = 4;
         demo.m_aArity[COMMAND_WAIT] = 1;
         std::ostringstream log;
-        auto scripts = std::make_unique<CTheScripts>(demo, log, eScriptMode::Gameplay);
+        auto scripts = std::make_unique<scm::CTheScripts>(demo, log, scm::eScriptMode::Gameplay);
         auto& owner = *scripts->m_VM.m_Active.front();
         owner.m_bMissionScoped = true;
         owner.m_nMissionId = 44;
@@ -357,10 +602,10 @@ try
             scripts->Process(1);
             Require(owner.m_nCurrentIP == 11 && owner.m_nLogic == 2 && owner.m_bCondition &&
                         owner.m_aLocalVars[24].AsInt() == 1030 && !scripts->m_bEnded &&
-                        scripts->m_Recent[i * 3].severity == eScriptSeverity::Info &&
-                        scripts->m_Recent[i * 3 + 1].severity == eScriptSeverity::Warning &&
-                        scripts->m_Recent[i * 3 + 1].status == eOpcodeStatus::Missing &&
-                        scripts->m_Recent[i * 3 + 2].severity == eScriptSeverity::None,
+                        scripts->m_Recent[i * 3].severity == scm::eScriptSeverity::Info &&
+                        scripts->m_Recent[i * 3 + 1].severity == scm::eScriptSeverity::Warning &&
+                        scripts->m_Recent[i * 3 + 1].status == scm::eOpcodeStatus::Missing &&
+                        scripts->m_Recent[i * 3 + 2].severity == scm::eScriptSeverity::None,
                     "SCM severity leaked");
         }
         auto lines = log.str();
@@ -377,12 +622,12 @@ try
         catch (const std::runtime_error&)
         {
         }
-        Require(scripts->m_bEnded && scripts->m_Severity == eScriptSeverity::Fatal && owner.m_nCurrentIP == 2,
+        Require(scripts->m_bEnded && scripts->m_Severity == scm::eScriptSeverity::Fatal && owner.m_nCurrentIP == 2,
                 "strict override ignored");
     }
     for (int scenario = 0; scenario < 5; ++scenario)
     {
-        CScriptImage demo;
+        scm::CScriptImage demo;
         demo.m_Bytes = {0x07, 1, 1, 1, 0x51, 0, 1, 1};
         demo.m_aArity[0x107] = demo.m_aArity[0x51] = 2;
         if (scenario == 2)
@@ -398,7 +643,7 @@ try
         }
         std::ostringstream log;
         auto scripts =
-            std::make_unique<CTheScripts>(demo, log, scenario == 4 ? eScriptMode::Strict : eScriptMode::Gameplay);
+            std::make_unique<scm::CTheScripts>(demo, log, scenario == 4 ? scm::eScriptMode::Strict : scm::eScriptMode::Gameplay);
         scripts->m_Dispatch = [](auto&, const auto& cmd) { return cmd.op == COMMAND_SET_PLAYER_CONTROL; };
         scripts->m_CanSuspendWorker = [] { return true; };
         auto& thread = *scripts->m_VM.m_Active.front();
@@ -413,7 +658,7 @@ try
         }
         Require(thread.m_nCurrentIP == 4 && thread.m_bSuspended == (scenario == 0) &&
                     scripts->m_bEnded == (scenario != 0) &&
-                    scripts->m_Severity == (scenario == 0 ? eScriptSeverity::Error : eScriptSeverity::Fatal),
+                    scripts->m_Severity == (scenario == 0 ? scm::eScriptSeverity::Error : scm::eScriptSeverity::Fatal),
                 "unsafe worker isolation");
     }
     std::cout << "Verified INFO, WARNING, ERROR, FATAL, protected workers and strict override\n";
@@ -421,14 +666,14 @@ try
     // An unknown signature must stop before consuming its arguments.
     for (bool handled : {false, true})
     {
-        CScriptImage demo;
+        scm::CScriptImage demo;
         demo.m_Bytes = {0, 0, 3, 0, 0xff, 0x87};
         demo.m_aArity[2047] = -2;
         std::ostringstream log;
-        auto r = std::make_unique<CTheScripts>(demo, log, eScriptMode::Exploration);
-        std::vector<eOpcodeStatus> seen;
-        r->m_Dispatch = [&](CRunningScript&, const tScriptCommand&) { return handled; };
-        r->m_Observe = [&](auto&, auto&, eOpcodeStatus s) { seen.push_back(s); };
+        auto r = std::make_unique<scm::CTheScripts>(demo, log, scm::eScriptMode::Exploration);
+        std::vector<scm::eOpcodeStatus> seen;
+        r->m_Dispatch = [&](scm::CRunningScript&, const scm::tScriptCommand&) { return handled; };
+        r->m_Observe = [&](auto&, auto&, scm::eOpcodeStatus s) { seen.push_back(s); };
         try
         {
             r->Process(0);
@@ -437,9 +682,9 @@ try
         {
         }
         Require(r->m_bEnded && r->m_VM.m_Active[0]->m_nCurrentIP == 4 &&
-                    seen == std::vector<eOpcodeStatus>{eOpcodeStatus::VM,
-                                                       handled ? eOpcodeStatus::Host : eOpcodeStatus::Missing,
-                                                       eOpcodeStatus::Unknown},
+                    seen == std::vector<scm::eOpcodeStatus>{scm::eOpcodeStatus::VM,
+                                                       handled ? scm::eOpcodeStatus::Host : scm::eOpcodeStatus::Missing,
+                                                       scm::eOpcodeStatus::Unknown},
                 "bad diagnostic status");
     }
     {
@@ -451,11 +696,13 @@ try
                 "ADPCM order");
         Require(CAERadioTrackManager::ToDisc(68929323) == uint64_t(68929323) * 256 / 308,
                 "radio position overflow");
+        Require(CAERadioTrackManager::ToScript(CAERadioTrackManager::ToDisc(308 * 32768)) == 308 * 32768,
+                "scripted stream position round trip");
     }
     {
-        auto image = std::make_unique<CScriptImage>();
+        auto image = std::make_unique<scm::CScriptImage>();
         image->m_nMainSize = 32;
-        auto engine = std::make_unique<CScriptVM>(*image);
+        auto engine = std::make_unique<scm::CScriptVM>(*image);
         Require(engine->GetScriptFrameStep() == 0.f, "zero time must not move an object");
         for (int fps : {24, 30, 60, 90, 120, 144, 240})
         {
@@ -470,11 +717,51 @@ try
             }
             Require(elapsed >= 1576 && elapsed <= 1577 + 1000 / fps, "frame-dependent gate travel");
         }
+        for (const unsigned fps : {30u, 60u, 120u, 144u, 240u})
+        {
+            engine->m_nClock = 0;
+            unsigned previous = 0, frames = 0, timer = 0;
+            for (unsigned frame = 1; frame <= 10 * fps; ++frame)
+            {
+                const auto now = frame * 1000 / fps;
+                const auto tick = engine->AdvanceClock(now - previous);
+                previous = now;
+                timer += tick;
+                frames += tick != 0;
+                Require(engine->m_nClock == now, "camera clock quantized by script cadence");
+            }
+            Require(frames == 300 && timer == 10000, "frame-dependent script loop or timer drift");
+            Require(!engine->AdvanceClock(0), "zero-time render frame resumed a script");
+        }
+        engine->m_nClock = 0;
         engine->m_fTimeStep = 0.f;
         auto& mission = engine->StartNewScript(0, 1);
-        tScriptCommand start{};
+        scm::tScriptCommand units{};
+        units.op = COMMAND_ARE_MEASUREMENTS_IN_METRES;
+        engine->ProcessOneCommand(mission, units);
+        Require(mission.m_bCondition, "US retail unit query mismatch");
+        units.neg = true;
+        engine->ProcessOneCommand(mission, units);
+        Require(!mission.m_bCondition, "8291 double negation");
+        scm::SCRIPT_VAR feet;
+        scm::tScriptCommand convert{};
+        convert.op = COMMAND_CONVERT_METRES_TO_FEET;
+        convert.args = {{scm::SCRIPT_VAR::FromFloat(1.5f)}, {feet, &feet}};
+        engine->ProcessOneCommand(mission, convert);
+        Require(feet.AsFloat() == 5.f, "0292 retail scale");
+        convert.op = COMMAND_CONVERT_METRES_TO_FEET_INT;
+        convert.args = {{scm::SCRIPT_VAR(-2)}, {feet, &feet}};
+        engine->ProcessOneCommand(mission, convert);
+        Require(feet.AsInt() == -6, "0297 signed truncation");
+        scm::SCRIPT_VAR flags(0x51);
+        scm::tScriptCommand clear{};
+        clear.op = COMMAND_BITWISE_AND;
+        clear.args = {{scm::SCRIPT_VAR(0x10)}, {flags, &flags}, {flags, &flags}};
+        engine->ProcessOneCommand(mission, clear);
+        Require(flags.AsInt() == 0x41, "048E failed to clear the mask or changed unrelated flags");
+        scm::tScriptCommand start{};
         start.op = COMMAND_START_NEW_SCRIPT;
-        start.args.push_back({SCRIPT_VAR(12)});
+        start.args.push_back({scm::SCRIPT_VAR(12)});
         engine->ProcessOneCommand(mission, start);
         auto& worker = *engine->m_Active.back();
         engine->ProcessOneCommand(worker, start);
@@ -483,8 +770,38 @@ try
         Require(engine->StartNewScript(0, 1).m_nOwnerId != mission.m_nOwnerId,
                 "replayed mission reused resources");
     }
-    CScriptImage im;
+    scm::CScriptImage im;
     im.Load("build/disc");
+    {
+        // Execute the retail PHI_A02 temperature update in isolation. No
+        // external heat input. Compare the accumulator and the SCM integer
+        // read by the HUD, not just the number of calls to AdvanceClock.
+        constexpr u32 begin = 0xCACCD, end = 0xCAD12;
+        for (const unsigned fps : {30, 60, 90, 120, 144, 240})
+        {
+            auto vm = std::make_unique<scm::CScriptVM>(im);
+            auto& task = vm->StartNewScript(begin, 47);
+            unsigned previous = 0;
+            for (unsigned frame = 1; frame <= 30 * fps; ++frame)
+            {
+                const unsigned now = frame * 1000 / fps;
+                const unsigned delta = vm->AdvanceClock(now - previous);
+                previous = now;
+                if (!delta)
+                    continue;
+                task.m_nCurrentIP = begin;
+                for (int budget = 12; task.m_nCurrentIP != end; --budget)
+                    Require(budget > 0 && task.m_nCurrentIP >= begin && task.m_nCurrentIP < end &&
+                                vm->ProcessNextCommand(task) == scm::CScriptVM::Continue,
+                            "unexpected temperature update control flow");
+                const float value = vm->m_aScriptSpace[5547].AsFloat();
+                Require(std::abs(value - float(now) * 0.00045f) < 0.017f &&
+                            vm->m_aScriptSpace[5538].AsInt() == int(value),
+                        "temperature bar speed or display changed with render rate");
+            }
+            Require(vm->m_aScriptSpace[5538].AsInt() == 13, "unexpected temperature after 30 seconds");
+        }
+    }
     {
         // Cross-check compiled rules against the review ledger and decode every
         // actual low-severity call on disc without dispatching it to SA.
@@ -502,26 +819,26 @@ try
             std::getline(row, arity, ',');
             std::getline(row, scope, ',');
             std::getline(row, level, ',');
-            tScriptCommand command;
+            scm::tScriptCommand command;
             command.op = std::stoul(id, nullptr, 16);
             command.args.resize(std::stoul(arity));
             Require(expected.emplace(command.op, level).second &&
-                        level == CScriptOpcodePolicy::Name(CScriptOpcodePolicy::Classify(command)) &&
+                        level == scm::CScriptOpcodePolicy::Name(scm::CScriptOpcodePolicy::Classify(command)) &&
                         command.args.size() == size_t(im.m_aArity.at(command.op)),
                     "opcode rule mismatch");
             if (level == "WARNING" || level == "INFO")
             {
                 command.out = 1;
-                Require(CScriptOpcodePolicy::Classify(command) == eScriptSeverity::Fatal, "skipped output");
+                Require(scm::CScriptOpcodePolicy::Classify(command) == scm::eScriptSeverity::Fatal, "skipped output");
                 command.out = 0;
                 command.neg = true;
-                Require(CScriptOpcodePolicy::Classify(command) == eScriptSeverity::Fatal, "skipped predicate");
+                Require(scm::CScriptOpcodePolicy::Classify(command) == scm::eScriptSeverity::Fatal, "skipped predicate");
             }
         }
         std::ostringstream report;
-        auto scripts = std::make_unique<CTheScripts>(im, report, eScriptMode::Gameplay);
+        auto scripts = std::make_unique<scm::CTheScripts>(im, report, scm::eScriptMode::Gameplay);
         auto& vm = scripts->m_VM;
-        CRunningScript t;
+        scm::CRunningScript t;
         t.m_nCurrentIP = im.m_nEntry;
         size_t sites = 0;
         std::set<u32> seen;
@@ -532,15 +849,15 @@ try
             if (rule != expected.end())
             {
                 seen.insert(cmd.op);
-                Require(CScriptOpcodePolicy::Name(CScriptOpcodePolicy::Classify(cmd)) == rule->second,
+                Require(scm::CScriptOpcodePolicy::Name(scm::CScriptOpcodePolicy::Classify(cmd)) == rule->second,
                         "unexpected operand form for " + rule->second);
                 if (rule->second == "INFO" || rule->second == "WARNING")
                 {
                     t.m_nLogic = 3;
                     t.m_bCondition = true;
-                    Require(vm.ProcessOneCommand(t, cmd) == CScriptVM::Continue && t.m_nCurrentIP == cmd.next &&
-                                t.m_nLogic == 3 && t.m_bCondition && scripts->m_Status == eOpcodeStatus::Missing &&
-                                CScriptOpcodePolicy::Name(scripts->m_Severity) == rule->second,
+                    Require(vm.ProcessOneCommand(t, cmd) == scm::CScriptVM::Continue && t.m_nCurrentIP == cmd.next &&
+                                t.m_nLogic == 3 && t.m_bCondition && scripts->m_Status == scm::eOpcodeStatus::Missing &&
+                                scm::CScriptOpcodePolicy::Name(scripts->m_Severity) == rule->second,
                             "fallback altered the original control flow");
                     ++sites;
                 }
@@ -551,9 +868,9 @@ try
         std::cout << "Verified " << seen.size() << " compiled rules and " << sites << " optional sites\n";
     }
     {
-        CScriptVM vm(im);
+        scm::CScriptVM vm(im);
         auto& root = vm.StartNewScript(0x79c0);
-        Require(vm.ProcessNextCommand(root) == CScriptVM::Continue && vm.m_Active.size() == 2,
+        Require(vm.ProcessNextCommand(root) == scm::CScriptVM::Continue && vm.m_Active.size() == 2,
                 "resident worker launch");
         auto& worker = *vm.m_Active.back();
         Require(worker.m_bResidentWorker && !worker.m_bMissionScoped, "incorrect worker scope");
@@ -565,7 +882,7 @@ try
                 "VCS inverted car upright signature");
     }
     {
-        CScriptVM vm(im);
+        scm::CScriptVM vm(im);
         auto& pay = vm.StartNewScript(0x176b1);
         pay.m_aLocalVars[3] = 12500;
         auto page = vm.ReadCommand(pay);
@@ -615,14 +932,14 @@ try
     // its wait, but a pager sliding into view must still interrupt the hint.
     for (bool interrupt : {false, true})
     {
-        CScriptVM vm(im);
+        scm::CScriptVM vm(im);
         auto& hint = vm.StartNewScript(0x1ac88);
         const auto call = vm.ReadCommand(hint);
         Require(call.op == COMMAND_ARGS_037B && call.args.at(1).val.str == "H_HUD04", "timed hint call");
         const int duration = call.args.at(2).AsInt();
         CPager pager;
         bool shown = false, cleared = false;
-        vm.m_Engine = [&](CRunningScript& t, const tScriptCommand& d)
+        vm.m_Engine = [&](scm::CRunningScript& t, const scm::tScriptCommand& d)
         {
             switch (d.op)
             {
@@ -651,7 +968,7 @@ try
         };
         for (int count = 0; count < 50000 && !cleared; ++count)
         {
-            if (vm.ProcessNextCommand(hint) != CScriptVM::Yield)
+            if (vm.ProcessNextCommand(hint) != scm::CScriptVM::Yield)
                 continue;
             vm.m_nClock += 10;
             if (interrupt && vm.m_nClock == 1000)
@@ -662,20 +979,20 @@ try
         std::cout << "Verified timed help " << vm.m_nClock << " ms, pager=" << interrupt << "\n";
     }
     {
-        CScriptVM vm(im);
+        scm::CScriptVM vm(im);
         auto& contact = vm.StartNewScript(0x2e8b8);
         contact.m_nBase = 7; // The caller reserves seven locals before entering the contact routine.
         auto& vars = contact.m_aLocalVars;
         vars[8].str = "JER_AXX";
         vars[9] = 2;
         Require(vm.ReadCommand(contact).op == COMMAND_GET_INTEGER_NUMBER_IN_STRING, "contact title command");
-        Require(vm.ProcessNextCommand(contact) == CScriptVM::Continue && vars[8].str == "JER_A02",
+        Require(vm.ProcessNextCommand(contact) == scm::CScriptVM::Continue && vars[8].str == "JER_A02",
                 "contact title did not include its mission number");
         auto title = vm.ReadCommand(contact);
         Require(title.op == COMMAND_PRINT_BIG && title.args[0].val.str == "JER_A02", "contact title handoff");
     }
     {
-        CScriptVM vm(im);
+        scm::CScriptVM vm(im);
         auto& thread = vm.StartNewScript(0x43082, 7);
         auto sphere = vm.ReadCommand(thread);
         Require(sphere.op == COMMAND_ADD_SPHERE && sphere.args[3].AsFloat() == 5.f && sphere.args[4].index == 5373,
@@ -689,8 +1006,36 @@ try
                 "barracks locate flag");
 
         CScriptMarkers markers;
+        const auto firstLight = markers.CreateCorona({100, {}, 1.f, 6, 0, 237, 130, 180});
+        const auto secondLight = markers.CreateCorona({200, {}, 2.f, 6, 0, 10, 20, 30});
+        Require(firstLight == 0 && secondLight == 1 && markers.Coronas().at(firstLight).green == 130,
+                "permanent corona identity");
+        markers.Release(100);
+        Require(markers.Coronas().size() == 1 && markers.Coronas().contains(secondLight), "corona ownership");
+        markers.DeleteCorona(secondLight);
+        Require(markers.Coronas().empty(), "permanent corona deletion");
         const CVector origin{-1834.505f, -295.3244f, 13.2756f}, a{-1838.943f, -352.461f}, b{-1557.664f, -301.137f};
         const CVector fort{-1720.85f, -301.095f, 15.0618f};
+        const CVector forward{0.f, 1.f, 0.f};
+        Require(CVector{.35f, 1.f, 0.f}.IsInsideCone(forward, .9396f) &&
+                    !CVector{.37f, 1.f, 0.f}.IsInsideCone(forward, .9396f) &&
+                    !CVector{0.f, -1.f, 0.f}.IsInsideCone(forward, .9396f) &&
+                    !CVector{}.IsInsideCone(forward, .9396f) &&
+                    !forward.IsInsideCone({}, .9396f),
+                "Seek ground probe facing threshold");
+        CObject::tState prop;
+        Require(!prop.IsDestroyed(0.f, 0x400, 0), "unmanaged object retained");
+        prop.health = 10.f;
+        Require(prop.IsDestroyed(0.f, 0x50600, 4) && !prop.IsDestroyed(2.f, 0x400, 0) &&
+                    !prop.IsDestroyed(0.f, 0x200, 0) && !prop.IsDestroyed(0.f, 0x400, 1) &&
+                    !prop.IsDestroyed(0.f, 0x400, 0x80),
+                "script object destruction requires a broken, hidden and non-colliding prop");
+        const CVector eye{180.f, -43.f, 3.f};
+        Require(std::abs(eye.GetAngleBetweenPoints2D({181.f, -43.f}) - 90.f) < .001f &&
+                    std::abs(eye.GetAngleBetweenPoints2D({179.f, -42.f}) + 135.f) < .001f &&
+                    std::abs(eye.GetAngleBetweenPoints2D({180.f, -53.f})) < .001f &&
+                    std::abs(eye.GetAngleBetweenPoints2D({190.f, -33.f}) - 135.f) < .001f,
+                "03EE uses the displacement between points and signed degrees");
         Require(fort.IsWithinAngledArea(origin, a, b, 10) && fort.IsWithinAngledArea(origin, b, a, 10),
                 "Fort Baxter marker missed by skew area");
         Require(!(fort + CVector{0, 10, 0}).IsWithinAngledArea(origin, a, b, 10) &&
@@ -737,6 +1082,24 @@ try
         markers.AddBlip(5, 400, nullptr, 0);
         Require(markers.Collect(0).empty() && markers.RemoveBlip(5) && !markers.RemoveBlip(5),
                 "reused blip handle");
+        CScriptMarkers targets;
+        Require(!targets.IsEnemyTarget(12, 5, false) && targets.IsEnemyTarget(12, 5, true), "unmarked threat");
+        targets.AddPedBlip(21, 5, 12);
+        Require(targets.IsEnemyTarget(12, 5, false) && !targets.IsEnemyTarget(12, 9, true), "owner mismatch");
+        targets.SetDisplay(21, 0);
+        Require(!targets.IsEnemyTarget(12, 5, true), "hidden objective");
+        targets.SetDisplay(21, 2);
+        targets.AddPedBlip(22, 5, 12);
+        targets.SetPedBlipColour(22, 2);
+        Require(!targets.IsEnemyTarget(12, 5, true), "friendly overrides duplicate red marker");
+        targets.SetPedBlipColour(22, 0);
+        Require(targets.IsEnemyTarget(12, 5, false), "target turned hostile");
+        targets.RemoveBlip(22);
+        targets.AddBlip(21, 6, nullptr, 0);
+        Require(!targets.IsEnemyTarget(12, 5, false), "reused character blip");
+        targets.AddPedBlip(21, 6, 12);
+        targets.Release(6);
+        Require(!targets.IsEnemyTarget(12, 6, false), "released target");
         CScriptMarkers radar;
         const CVector nearPoint{1.f, 0.f, 0.f}, edgePoint{3.f, 4.f, 0.f};
         radar.AddBlip(10, 100, &nearPoint, 110);
@@ -753,7 +1116,7 @@ try
                 "blip classification survived reuse");
         std::cout << "Verified SCM objective flags, cylinder priority, display, area and lifetime\n";
     }
-    CScriptImage split;
+    scm::CScriptImage split;
     split.Load("build/sandbox/update/gtavcs/data", true);
     Require(split.m_Bytes.size() == 248547 && split.m_Segments.size() == 101, "resident size");
     Require(std::equal(split.m_Bytes.begin(), split.m_Bytes.end(), im.m_Bytes.begin()), "resident code");
@@ -773,9 +1136,9 @@ try
         Require(id == 7 && pos == 261174 && n == 23532 && hash.size() == 64, "wrong script range");
         reads++;
     };
-    CScriptVM mm(split);
+    scm::CScriptVM mm(split);
     auto& main = mm.StartNewScript(0x7a96);
-    Require(mm.ProcessNextCommand(main) == CScriptVM::Yield && mm.m_Active.back()->m_nMissionId == 7,
+    Require(mm.ProcessNextCommand(main) == scm::CScriptVM::Yield && mm.m_Active.back()->m_nMissionId == 7,
             "mission launch");
     split.LoadMission(7);
     Require(reads == 1 && split.m_Segments[6].empty() && split.m_Segments[8].empty(), "non-demand load");
@@ -805,7 +1168,7 @@ try
     Require(denied && split.m_Segments[0].empty(), "bad hash accepted");
     for (int ready : {0, 1})
     {
-        CScriptVM vm(im);
+        scm::CScriptVM vm(im);
         auto& t = vm.StartNewScript(0x414aa, 7);
         t.m_aLocalVars[0].str = "query";
         for (int i = 0; i < 5; i++)
@@ -818,7 +1181,7 @@ try
         Require(vm.ReadCommand(t).op == 0x37a, "wrong predicate");
         for (int i = 0; i < 150; i++)
         {
-            Require(vm.ProcessNextCommand(t) == CScriptVM::Continue, "unexpected yield");
+            Require(vm.ProcessNextCommand(t) == scm::CScriptVM::Continue, "unexpected yield");
             if (t.m_Stack.empty())
                 break;
         }
@@ -830,13 +1193,13 @@ try
     std::cout << "Verified both outcomes of 037A and nested 037B\n";
     // Exercise only the exterior preload routine with mock I/O. It must
     // yield at the first sampling wait. Nothing here can advance a game.
-    CScriptVM vm(im);
+    scm::CScriptVM vm(im);
     auto& t = vm.StartNewScript(0x43ab4, 7);
     vm.m_aScriptSpace[5506] = 771;
     vm.m_aScriptSpace[5507] = 1027;
     int requests = 0;
     std::string key;
-    vm.m_Engine = [&](CRunningScript&, const tScriptCommand& d)
+    vm.m_Engine = [&](scm::CRunningScript&, const scm::tScriptCommand& d)
     {
         switch (d.op)
         {
@@ -858,7 +1221,7 @@ try
         }
     };
     for (int i = 0; i < 400; i++)
-        if (vm.ProcessNextCommand(t) != CScriptVM::Continue)
+        if (vm.ProcessNextCommand(t) != scm::CScriptVM::Continue)
             break;
     Require(requests == 1 && key == "JERA1AA", "exterior cue lookup");
     Require(t.m_nWake == 0 && !t.m_bFinished, "wait for AUDIMON");

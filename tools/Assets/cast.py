@@ -3,7 +3,8 @@ from tools.Assets.player_assets import (DEFAULT_ISO, ROOT, canonical_txd, load_d
 import tempfile
 from pathlib import Path
 import sys, subprocess, struct
-sys.path[:0]=['D:/dev/MTA-VCS/tools','D:/dev/mta_map_tools']
+if not getattr(sys, 'frozen', False):
+    sys.path[:0] = ['D:/dev/MTA-VCS/tools', 'D:/dev/mta_map_tools']
 from ps2 import GameData, u32
 from vcs_model_assets import adapt_pedestrian
 
@@ -38,7 +39,7 @@ def pose_tracks(data, tree):
     sequence, name, count, seconds = TREE.unpack_from(data, tree)
     channels = [TRACK.unpack_from(data, sequence + k * TRACK.size) for k in range(count)]
     active = {BONE_TAGS.get(b, b) for flags, n, _, b, _ in channels if n and flags & 1}
-    if 0 in active or active.isdisjoint({1, 41, 51}):
+    if 0 in active:
         return read_animation(data, tree, upper_body=True)
     end = round(seconds * ANP3_RATE)
     tracks = {}
@@ -53,6 +54,10 @@ def pose_tracks(data, tree):
         for frame in layout.iter_unpack(data[offset:offset+n*layout.size]):
             elapsed += frame[4]
             tick = round(elapsed * ANP3_RATE)
+            # A long final hold may extend past the hierarchy duration.
+            # Keep earlier keys intact and clip only that last interval.
+            if tick > end and len(frames) == n - 1 and frames and frames[-1][0] <= end:
+                tick = end
             require(0 <= tick <= end, 'invalid partial animation time')
             frames.append((tick, unit(frame[:4]), frame[5:]))
         if frames[-1][0] < end:
@@ -66,7 +71,7 @@ def pose_tracks(data, tree):
             tracks[tag] = [(t, multiply(spine(t), thigh(t)), ()) for t in range(end+1)]
     return tracks
 
-def gestures(disc,raw,out):
+def gestures(disc, raw, out, source=None):
     from vcs_traffic_animations import GROUP,block_trees,name_of,write_ifp
     from tools.Assets import ped_skeleton
     from tools.Build.sandbox import SOURCE
@@ -74,31 +79,21 @@ def gestures(disc,raw,out):
     base=mgr+200*GROUP.size
     trees,blocks,_,count=struct.unpack_from("<4I",raw,base+990*56+12)
     byname={name_of(raw[blocks+i*48:blocks+i*48+20]):i for i in range(count)}
-    bank={}
-    bindings=[]
-    # Combat groups reuse association IDs. Select by group and ID together
-    # so baseball clips cannot replace the hand-to-hand animations.
-    selected = {0: {1, 40, 132, 153, 157}, 7: {214, 215, 216}, 10: {218}}
-    required = set().union(*selected.values())
-    for g in (0,7,10,25,28,67,74,80,81,84,86,88,92,93,96,98,120,121):
-        _,name,start,n=GROUP.unpack_from(raw,mgr+GROUP.size*g)
-        index=byname[name_of(name)]
-        data,addrs=block_trees(raw,disc/'GTA3PS2.IMG',index,blocks+48*index,trees)
-        offsets={name_of(data[ptr+4:ptr+28]):ptr for ptr in addrs}
-        for ordinal in range(start,start+n):
-            p=base+ordinal*56
-            aid=u32(raw,p)
-            if g in selected and aid not in selected[g]:
-                continue
-            require('v'+str(aid) not in bank, f'duplicate script animation {g}:{aid}')
-            required.add(aid)
-            name=name_of(raw[p+4:p+48])
-            tracks=pose_tracks(data,offsets[name])
-            bank['v'+str(aid)]=tracks
-            bindings.append(f'{g} {aid} {u32(raw,p+52)} {name}\n')
-    require(len(bank)==len(required),'missing gestures')
-    (out/'vcposes.tsv').write_text(''.join(bindings))
-    target = ped_skeleton.neutral((SOURCE/'anim/ped.ifp').read_bytes())
+    from tools.Assets.animation_styles import associations
+    catalog = associations(raw)
+    bank = {}
+    # Read each IFP once. Some named styles occupy multiple group IDs.
+    for block in dict.fromkeys(row.block.lower() for row in catalog):
+        index = byname[block]
+        data, addrs = block_trees(raw, disc/'GTA3PS2.IMG', index, blocks+48*index, trees)
+        offsets = {name_of(data[ptr+4:ptr+28]): ptr for ptr in addrs}
+        for row in catalog:
+            if row.block.lower() == block:
+                require(row.name in offsets, f'Missing animation {block}/{row.name}')
+                bank[row.clip] = pose_tracks(data, offsets[row.name])
+    require(len(bank) == len(catalog), 'duplicate script animation binding')
+    (out/'vcposes.tsv').write_text(''.join(row.row() for row in catalog), encoding='ascii')
+    target = ped_skeleton.neutral(((source or SOURCE)/'anim/ped.ifp').read_bytes())
     (out/'vcposes.ifp').write_bytes(ped_skeleton.retarget_bank(write_ifp(bank,b'vcposes'), target))
 
 def refresh_lab_poses():

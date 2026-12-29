@@ -2,8 +2,11 @@
 import collections,json,math,re,struct,sys,subprocess,concurrent.futures
 from pathlib import Path
 from tools.Assets.player_assets import ROOT,DEFAULT_ISO,load_disc,canonical_txd,sha,require
-sys.path[:0]=['D:/dev/MTA-VCS/tools','D:/dev/mta_map_tools']
-import import_vcs_traffic as traffic, vcs_model_assets as rw
+if not getattr(sys, 'frozen', False):
+    sys.path[:0] = ['D:/dev/MTA-VCS/tools', 'D:/dev/mta_map_tools']
+import vcs_model_assets as rw
+if not getattr(sys, 'frozen', False):
+    import import_vcs_traffic as traffic
 from ps2 import GameData,u32
 from modelnames import model_hash
 from vcs_traffic_animations import convert_locomotion as read_locomotion
@@ -12,7 +15,8 @@ from tools.Assets.ped_skeleton import anim_records
 from tools.Build.sandbox import SOURCE
 OUT=ROOT/'build/roster'
 RAW=OUT/'converted'
-VEH=traffic.MODEL_RESOURCE/'src/vehicle'
+if not getattr(sys, 'frozen', False):
+    VEH=traffic.MODEL_RESOURCE/'src/vehicle'
 KINDS={4:'weapon',6:'vehicle',7:'ped'}
 def sources(iso=DEFAULT_ISO):
     disc=load_disc(iso,False)
@@ -85,9 +89,33 @@ WEAPONS={330:330,331:331,332:321,333:333,334:334,335:335,336:336,337:337,338:338
          340:339,341:341,342:342,343:343,344:344,345:345,346:346,347:348,348:355,
          349:349,350:351,351:350,352:356,353:372,354:352,355:347,356:353,357:358,
          358:357,359:359,360:361,361:360,362:362,363:364,364:367,366:322,367:323,368:363}
-GROUPS={0:'man',30:'man',37:'shuffle',38:'oldman',39:'gang1',40:'gang2',41:'fatman',42:'oldfatman',
-        43:'jogger',44:'woman',45:'shopping',46:'busywoman',47:'sexywoman',48:'pro',49:'oldwoman',
-        50:'fatwoman',52:'jogwoman'}
+def movement_names(raw):
+    """Bind PEDS.IDE by the PS2 movement style name, independent of SA slot order."""
+    from tools.Assets.animation_styles import associations
+    rows = associations(raw)
+    slots = collections.defaultdict(set)
+    for row in rows:
+        slots[row.group].add(row.action)
+    return {row.group: row.style.lower() for row in rows if set(range(2, 7)) <= slots[row.group]}
+
+
+def movement_files(raw):
+    # The ninth PEDS.IDE field streams the IFP independently of the sixth
+    # field's movement style. SA's resident ped block uses the man entry.
+    from tools.Assets.animation_styles import associations
+    return {r.group: movement_file(r.block) for r in associations(raw)}
+
+
+def movement_file(block):
+    return 'man' if block.lower() == 'ped' else block.lower()
+
+
+def movement_name(model, styles):
+    name = styles.get(model['group'])
+    require(name is not None, f"Missing movement style for PS2 model {model['id']}")
+    return name
+
+
 def clump(path):
     b=path.read_bytes()
     return b[:12+u32(b,4)]
@@ -132,13 +160,14 @@ def vehicle(m,shared,wheels,game):
     seat=struct.unpack_from('<3f',frames.records[frames.names.index('ped_frontseat')],36)
     require(any(seat) and all(math.isfinite(x) and abs(x)<100 for x in seat), f'Invalid driver position for {key}')
     return body,t
-def convert_locomotion(data, archive, table, peds):
+def convert_locomotion(data, archive, table, peds, source=SOURCE):
     bank, groups = read_locomotion(data, archive, table, peds)
-    target = ped_skeleton.neutral((SOURCE/'anim/ped.ifp').read_bytes())
+    target = ped_skeleton.neutral((source/'anim/ped.ifp').read_bytes())
     return ped_skeleton.retarget_bank(bank, target), groups
 
-def locomotion(g,disc,peds):
-    bank,groups=convert_locomotion(g.data,disc/'GTA3PS2.IMG',g.model_table,peds)
+def locomotion(g, disc, peds, source=SOURCE, output=OUT):
+    OUT, SOURCE = output, source
+    bank, groups = convert_locomotion(g.data, disc/'GTA3PS2.IMG', g.model_table, peds, source)
     (OUT/'moves.ifp').write_bytes(bank)
     (OUT/'moves.txt').write_bytes(groups)
     # Keep all SA animation indices and track names. Swap only matching
@@ -202,6 +231,9 @@ def make(iso=DEFAULT_ISO):
             p=g.model(i)
             m['chassis']=u32(raw,p+84)
             m['wheelScale']=list(struct.unpack_from('<2f',raw,p+88))
+            m['gameName']=raw[p+0x158:p+0x160].split(b'\0',1)[0].decode('ascii')
+            m['frequency']=raw[p+0x272]
+            m['vehicleClass']=raw[p+0x275]
             if m['chassis']==0:
                 from tools.Assets.vehicle_rw import resident_wheel
                 wheel,=struct.unpack_from('<h',raw,p+0x270)
@@ -215,6 +247,12 @@ def make(iso=DEFAULT_ISO):
         name=m['stream']='vcs'+str(i)
         assets[name+'.dff']=body
         assets[name+'.txd']=rw.build_texture_dictionary(t,b'\x02\0')
+    styles = movement_names(raw)
+    files = movement_files(raw)
+    for model in members.values():
+        if model['kind'] == 'ped' and 'stream' in model:
+            model['moveStyle'] = movement_name(model, styles)
+            model['moveFile'] = files[model['group']]
     clips=locomotion(g,disc,[i for i in members if members[i]['kind']=='ped'])
     renderware.img(OUT/'roster.img',sorted(assets.items()))
     manifest={'models':list(members.values()),'clips':clips,'empty':[15,369]}
@@ -261,6 +299,15 @@ def install(guest,lab):
     import shutil
     data=guest/'data'
     models=json.loads((OUT/'roster.json').read_text())['models']
+    # Earlier lab rosters omitted names. The complete script catalog
+    # contains the same source styles and does not require the disc.
+    styles, files = {}, {}
+    if any(m['kind'] == 'ped' and 'stream' in m and not (m.get('moveStyle') and m.get('moveFile')) for m in models):
+        for line in (data/'vcposes.tsv').read_text(encoding='ascii').splitlines():
+            fields = line.split()
+            if len(fields) == 8:
+                styles[int(fields[0])] = fields[4].lower()
+                files[int(fields[0])] = movement_file(fields[5])
     # Leave the stock campaign, vehicle and weapon definitions untouched.
     renamed={}
     pattern=re.compile(r'(?m)^(\d+),[^\r\n]+')
@@ -274,13 +321,21 @@ def install(guest,lab):
             host,name=m['sa'],m['stream']
             require(host in rows,f'absent host {host}')
             if kind=='ped':
-                group=GROUPS.get(m['group'],'man')
-                row=f'{host}, {name}, {name}, CIVMALE, STAT_SENSIBLE_GUY, {group}, 0, 0, man, 1,4, PED_TYPE_GEN, VOICE_GEN_MALE01, VOICE_GEN_MALE01'
+                group=m.get('moveStyle') or movement_name(m, styles)
+                anim_file=m.get('moveFile') or files[m['group']]
+                row=f'{host}, {name}, {name}, CIVMALE, STAT_SENSIBLE_GUY, {group}, 0, 0, {anim_file}, 1,4, PED_TYPE_GEN, VOICE_GEN_MALE01, VOICE_GEN_MALE01'
             else:
                 base=re.split(r'[,\s]+',rows[m.get('parent',host)].strip())
                 model=re.split(r'[,\s]+',rows[host])[1].lower()
                 renamed[(name+'.dff').encode()]=(model+'.dff').encode()
                 base[0:3]=[str(host),model,name]
+                if kind=='vehicle' and 'gameName' in m:
+                    classes=('normal','poorfamily','richfamily','executive','worker','big','taxi','moped',
+                             'motorbike','leisureboat','workerboat','leisureboat','leisureboat')
+                    base[5]=m['gameName']
+                    group=m['vehicleClass']
+                    base[7]=classes[group] if group<len(classes) else 'ignore'
+                    base[8]=str(m['frequency'])
                 if m.get('geometry')=='disc' and base[3] in ('car','bike'):
                     base[12:14]=[format(s,'.5g') for s in m['wheelScale']]
                 row=','.join(base)

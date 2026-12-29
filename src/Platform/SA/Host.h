@@ -5,7 +5,7 @@
 #include <commctrl.h>
 #include <mutex>
 #include <thread>
-namespace vcs::host
+namespace stories::host
 {
 #define TEST_ROOT VCS_LAB_ROOT
     extern bool selected, scrOpened, worldOpened, booted, pendingWorldRestart;
@@ -33,4 +33,4 @@ namespace vcs::host
         return std::memcmp(reinterpret_cast<const void*>(addr), bytes, N - 1) == 0;
     }
 
-} // namespace vcs::host
+} // namespace stories::host

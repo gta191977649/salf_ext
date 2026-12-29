@@ -76,9 +76,15 @@ class World(unittest.TestCase):
                 tx,ty,tz,w,d,angle=map(float,target[2:8])
                 c,s=math.cos(math.radians(angle)),math.sin(math.radians(angle))
                 self.assertTrue(abs((x-tx)*c+(y-ty)*s)>w/2 or abs((y-ty)*c-(x-tx)*s)>d/2 or abs(z-tz)>1.8,origin[0])
-        reused=[r for r in rows if r[0].startswith('KING_KNUTS_') and r[1]!='0']
-        self.assertEqual(len({tuple(r[1:5]) for r in reused}),1)
-        self.assertEqual(len({tuple(r[9:12]) for r in reused}),len(reused))
+        # Shared interiors are identified by the native model marker. Each
+        # source store must return to its own exterior even on a shared route.
+        outside = {}
+        for row in rows:
+            if row[0].startswith('SHOPMON_') and row[1] != '0':
+                outside.setdefault(tuple(row[1:5]), []).append(tuple(row[9:12]))
+        self.assertTrue(any(len(doors) > 1 for doors in outside.values()))
+        for doors in outside.values():
+            self.assertEqual(len(set(doors)), len(doors))
 
     def test_portals(self):
         allowed={r['area']for r in self.rows}

@@ -1,7 +1,42 @@
 #include "World/World.h"
-namespace vcs
+#include "Game/VCS/ScriptCommands.h"
+namespace stories
 {
-    bool CWorld::ProcessObjectCommands(CRunningScript& t, const tScriptCommand& d)
+    using enum stories::vcs::eScriptCommands;
+    namespace
+    {
+        void CheckWaterContact(int ref)
+        {
+            using namespace sa::addr;
+            auto* object = reinterpret_cast<u8*(__cdecl*)(int)>(GetObjectFromPool)(ref);
+            if (!object)
+                return;
+            auto* pose = reinterpret_cast<u8*(__thiscall*)(void*)>(GetPlaceableMatrix)(object);
+            auto* bounds = reinterpret_cast<const CVector*(__thiscall*)(void*)>(GetEntityColModel)(object);
+            if (!pose || !bounds)
+                return;
+            // SA 0x6EB690 rejects a centre more than 3 m underwater on
+            // first contact. A tall object can already straddle the surface
+            // when its script enables physics. Check the actual bounds first.
+            const auto p = *reinterpret_cast<const CVector*>(pose + MatrixPosition);
+            float water;
+            if (!reinterpret_cast<bool(__cdecl*)(float, float, float, float&, u8, CVector*)>(
+                    GetWaterLevel)(p.x, p.y, p.z, water, 1, nullptr) || water <= p.z)
+                return;
+            const auto upper = [](float component, float lo, float hi)
+            {
+                return std::max(component * lo, component * hi);
+            };
+            const float top = p.z + upper(reinterpret_cast<const CVector*>(pose)->z, bounds[0].x, bounds[1].x) +
+                              upper(reinterpret_cast<const CVector*>(pose + sizeof(float) * 4)->z,
+                                    bounds[0].y, bounds[1].y) +
+                              upper(reinterpret_cast<const CVector*>(pose + MatrixUp)->z, bounds[0].z, bounds[1].z);
+            if (top >= water)
+                *reinterpret_cast<u32*>(object + PhysicalFlags) |= 1u << 27; // bTouchingWater
+        }
+    } // namespace
+
+    bool CWorld::ProcessObjectCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         auto& a = d.args;
         int h = a.empty() ? 0 : a[0].AsInt();
@@ -11,33 +46,64 @@ namespace vcs
         auto test = [&](bool value) { t.UpdateCompareFlag(value, d.neg); };
         switch (d.op)
         {
+        // SLUS 0x3918E8, 0x391908 and 0x3919C8 operate on the world wheel.
+        case COMMAND_UNKNOWN_COMMAND_4981:
+            m_FerrisWheel.Resume();
+            break;
+        case COMMAND_UNKNOWN_COMMAND_6282:
+            m_FerrisWheel.RequestStop();
+            break;
+        case COMMAND_UNKNOWN_GET_OBJECT_COMMAND_4814:
+            if (!a.at(1).ptr)
+                return false;
+            a[1].Set(m_FerrisWheel.GetCabin(*this, h));
+            break;
+        case COMMAND_HAS_OBJECT_COLLIDED_WITH_CAR:
+        case COMMAND_RESET_CAR_NUM_COLLIDED_ENTITIES:
+        {
+            // Both SLUS handlers (0x310238 and 0x310330) resolve the first
+            // argument in the object pool, including the reset named CAR.
+            if (!IsObjectValid(h))
+                return false;
+            auto object = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h);
+            if (!object)
+                return false;
+            if (d.op == COMMAND_RESET_CAR_NUM_COLLIDED_ENTITIES)
+            {
+                object[sa::addr::NumCollidedOffset] = 0;
+                break;
+            }
+            auto car = IsVehicleValid(I(1)) ? reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(I(1)) : nullptr;
+            using Collided = bool(__thiscall*)(void*, void*);
+            test(car && reinterpret_cast<Collided>(sa::addr::HasCollidedWithEntity)(object, car));
+            break;
+        }
+        case COMMAND_SET_VISIBILITY_OF_CLOSEST_OBJECT_OF_TYPE:
+        {
+            const auto model = m_ModelInfo.GetModelId(I(4));
+            if (model < 0)
+                return false;
+            const auto pos = ResolveScriptGround(xyz(0));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_VISIBILITY_OF_CLOSEST_OBJECT_OF_TYPE,
+                                          pos.x, pos.y, pos.z, F(3), model, int(I(5) != 0));
+            break;
+        }
+        case COMMAND_SET_OBJECT_RECORDS_COLLISIONS:
+            if (!IsObjectValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_RECORDS_COLLISIONS, h, int(I(1) != 0));
+            break;
+        case COMMAND_HAS_OBJECT_COLLIDED_WITH_ANYTHING:
+            if (!IsObjectValid(h))
+                return false;
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_OBJECT_COLLIDED_WITH_ANYTHING, h));
+            break;
         case COMMAND_GET_OBJECT_ROTATION:
         {
             if (!IsObjectValid(h) || !a.at(1).ptr || !a.at(2).ptr || !a.at(3).ptr)
                 return false;
             auto object = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h);
-            if (!object)
-                return false;
-            auto matrix = *reinterpret_cast<const u8**>(object + 0x14);
-            auto angle = [](float y, float x) { return (x == 0.f && y == 0.f) ? 0.f : std::atan2(y, x); };
-            auto read = [&](int offset) { return *reinterpret_cast<const float*>(matrix + offset); };
-            // SLUS-21590 0x310EF8 returns Y, X, Z (in this order), in degrees.
-            // A simple SA transform stores only the Z rotation until promoted.
-            float angles[3]{};
-            if (matrix)
-            {
-                angles[0] = angle(-read(8), read(0x28));
-                angles[1] = std::asin(std::clamp(read(0x18), -1.f, 1.f));
-                angles[2] = angle(-read(0x10), read(0x14));
-            }
-            else
-                angles[2] = *reinterpret_cast<const float*>(object + 0x10);
-            for (int i = 0; i < 3; ++i)
-            {
-                const float degrees = angles[i] * 57.2957795f;
-                a[i + 1].Set(SCRIPT_VAR::FromFloat(degrees < 0.f ? degrees + 360.f : degrees));
-            }
-            break;
+            return ReadRotation(object, d);
         }
         case COMMAND_MAKE_OBJECT_TARGETTABLE:
             if (!IsObjectValid(h))
@@ -83,14 +149,27 @@ namespace vcs
         case COMMAND_ATTACH_OBJECT_TO_CHAR:
         {
             CVector point;
-            if (!IsObjectValid(h) || !IsPedValid(I(1)) || !CObject::GetAttachmentPoint(I(1), I(2), xyz(3), point))
+            const bool objectValid = IsObjectValid(h), actorValid = IsPedValid(I(1));
+            if (!objectValid || !actorValid || !CObject::GetAttachmentPoint(I(1), I(2), xyz(3), point, true))
+            {
+                auto ped = actorValid ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(I(1)) : nullptr;
+                auto clump = ped ? *reinterpret_cast<void**>(ped + sa::addr::EntityClump) : nullptr;
+                auto hierarchy = clump ? reinterpret_cast<void*(__cdecl*)(void*)>(
+                    sa::addr::GetAnimHierarchyFromSkinClump)(clump) : nullptr;
+                m_Scripts.m_Log << "ATTACH failed object=" << h << " valid=" << objectValid << " actor=" << I(1)
+                                << " valid=" << actorValid << " clump=" << !!clump << " bone=" << I(2)
+                                << " nodes=" << (hierarchy ? *reinterpret_cast<int*>(static_cast<u8*>(hierarchy) + 4) : 0)
+                                << " point=" << point.x << "," << point.y << "," << point.z << "\n";
                 return false;
+            }
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ATTACH_OBJECT_TO_CHAR, h, I(1), point.x, point.y, point.z,
                                           0.f, 0.f, 0.f);
             auto& state = m_Objects.m_State[h];
             state.actor = I(1);
             state.bone = I(2);
             state.boneOffset = xyz(3);
+            m_Scripts.m_Log << "ATTACH object=" << h << " actor=" << state.actor << " bone=" << state.bone
+                            << " local=" << point.x << "," << point.y << "," << point.z << "\n";
             break;
         }
         case COMMAND_SET_OBJECT_INITIAL_ROTATION_VELOCITY:
@@ -153,7 +232,7 @@ namespace vcs
             if (!IsObjectValid(h) || !a[4].ptr || !a[5].ptr || !a[6].ptr)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OFFSET_FROM_OBJECT_IN_WORLD_COORDS, h, F(1), F(2), F(3),
-                                          tScriptOutput{0}, tScriptOutput{1}, tScriptOutput{2});
+                                          sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
             for (int i = 0; i < 3; ++i)
                 a[i+4].Set(m_ScriptEngine.GetResult(i));
             break;
@@ -172,7 +251,7 @@ namespace vcs
             }
             m_ScriptEngine.ExecuteCommand(d.op == COMMAND_CREATE_OBJECT ? sa::COMMAND_CREATE_OBJECT :
                                           sa::COMMAND_CREATE_OBJECT_NO_OFFSET, m, F(1), F(2), F(3),
-                                          tScriptOutput{0});
+                                          sa::tScriptOutput{0});
             int id = m_ScriptEngine.GetResult();
             if (id < 0)
                 return false;
@@ -197,19 +276,51 @@ namespace vcs
             m_Objects.m_State.erase(h);
             m_Objects.m_Objects.Remove(h);
             break;
+        case COMMAND_GET_OBJECT_HEADING:
+            if (!IsObjectValid(h) || !a[1].ptr)
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_HEADING, h, sa::tScriptOutput{0});
+            a[1].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
+            break;
+        case COMMAND_IS_OBJECT_IN_WATER:
+            // US 0x310378 returns false for an expired reference.
+            test(IsObjectValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_OBJECT_IN_WATER, h));
+            break;
+        case COMMAND_IS_OBJECT_ON_SCREEN:
+            if (!IsObjectValid(h))
+                return false;
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_OBJECT_ON_SCREEN, h));
+            break;
         case COMMAND_SET_OBJECT_HEADING:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_HEADING, h, F(1));
             break;
         case COMMAND_DOES_OBJECT_EXIST:
-            test(IsObjectValid(h));
+            test(m_Objects.Exists(m_ScriptEngine, h));
             break;
         case COMMAND_SET_OBJECT_DYNAMIC:
             if (!IsObjectValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_DYNAMIC, h, I(1));
+            if (I(1) && !m_nArea)
+                CheckWaterContact(h);
             break;
+        case COMMAND_ROTATE_OBJECT:
+        {
+            if (!IsObjectValid(h))
+                return false;
+            // US 0x30DBE0 takes a target heading and an angular step per script frame.
+            const float step = m_Scripts.m_VM.GetScriptFrameStep();
+            if (step == 0.f)
+            {
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_HEADING, h, sa::tScriptOutput{0});
+                test(std::remainder(m_ScriptEngine.GetFloatResult(0) - F(1), 360.f) == 0.f);
+                break;
+            }
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_ROTATE_OBJECT, h, F(1), F(2) * step, I(3)));
+            break;
+        }
         case COMMAND_SLIDE_OBJECT:
         {
             if (!IsObjectValid(h))
@@ -221,8 +332,8 @@ namespace vcs
             {
                 // A zero slide distance can snap an axis to its target.
                 // During a zero-time tick only observe completion.
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_COORDINATES, h, tScriptOutput{0},
-                                              tScriptOutput{1}, tScriptOutput{2});
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_COORDINATES, h, sa::tScriptOutput{0},
+                                              sa::tScriptOutput{1}, sa::tScriptOutput{2});
                 test(m_ScriptEngine.GetFloatResult(0) == F(1) && m_ScriptEngine.GetFloatResult(1) == F(2) &&
                      m_ScriptEngine.GetFloatResult(2) == F(3));
                 break;
@@ -308,4 +419,4 @@ namespace vcs
         }
         return true;
     }
-} // namespace vcs
+} // namespace stories

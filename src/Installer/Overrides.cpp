@@ -1,6 +1,7 @@
 #include "Installer/Overrides.h"
+#include "Installer/RuntimeFiles.h"
 #include "Installer/SpeechBank.h"
-namespace vcs::install
+namespace stories::install
 {
     std::string Lower(std::string text)
     {
@@ -236,6 +237,7 @@ namespace vcs::install
             out << lines;
             out.close();
             Require(bool(out), "unable to write overlay DAT");
+            ValidateOverlay(base);
         }
         if (auto icons = choices.find("vcsicons.txd"); icons != choices.end() &&
             ChunkValid(base.parent_path().parent_path() / icons->second, icons->first))
@@ -247,4 +249,4 @@ namespace vcs::install
                 warn("Unused replacement: " + path);
         return used;
     }
-} // namespace vcs::install
+} // namespace stories::install

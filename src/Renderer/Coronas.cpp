@@ -1,8 +1,37 @@
 #include "Renderer/Coronas.h"
+#include <algorithm>
 #include "Platform/SA/Addresses.h"
 
-namespace vcs
+namespace stories
 {
+    void CCoronas::ReleaseScriptLights(std::span<void* const> textures)
+    {
+        // Fading SA coronas can outlive the VCS texture dictionary on a game switch.
+        for (size_t i = 0; i < 64; ++i)
+        {
+            auto address = sa::addr::RegisteredCoronas + i * 0x3C;
+            auto& texture = *reinterpret_cast<void**>(address + 0x10);
+            if (texture && std::find(textures.begin(), textures.end(), texture) != textures.end())
+            {
+                *reinterpret_cast<u32*>(address + 0xC) = 0;
+                texture = nullptr;
+            }
+        }
+    }
+
+    bool CCoronas::RegisterScriptLight(u32 id, CVector position, float size, void* image, u8 flare,
+                                        u8 red, u8 green, u8 blue, u8 alpha, float farClip)
+    {
+        if (!image || flare > 2 || !std::isfinite(size))
+            return false;
+        using Register = void(__cdecl*)(u32, void*, u8, u8, u8, u8, const CVector&, float, float, void*,
+                                         u8, u8, u8, u8, float, bool, float, bool, float, bool, bool);
+        reinterpret_cast<Register>(sa::addr::RegisterCorona)(
+            id, nullptr, red, green, blue, alpha, position, std::abs(size), farClip, image, flare, 0, 1, 0,
+            0.f, false, 1.5f, false, 15.f, false, false);
+        return true;
+    }
+
     namespace
     {
         using ProjectFn = bool(__cdecl*)(const CVector&, CVector*, float*, float*, bool, bool);
@@ -138,4 +167,4 @@ namespace vcs
         draw(radii.core, 21, intensity.core, true, .95f * *reinterpret_cast<const float*>(DrawFarClip));
         draw(radii.halo, 24, intensity.halo, false, screen.z);
     }
-} // namespace vcs
+} // namespace stories

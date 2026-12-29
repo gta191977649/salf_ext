@@ -22,7 +22,14 @@ class MapDefinitions(unittest.TestCase):
         cls.game = zlib.decompress(Disc(ISO).file("PS2/GAME.DTZ"))
         cls.models = list(read_json("city/world.json")["models"].values())
         cls.models += read_json("player/baxter.json")["models"]
-        cls.models += read_json("script_assets/definitions.json")
+        # The scanner allocates free SA object slots in the order in which
+        # models occur. Join the source definitions by PS2 ID, not old slots.
+        objects = {int(i): int(slot) for _, slot, i in
+                   map(str.split, (PACK / 'data/objects.tsv').read_text().splitlines())}
+        definitions = read_json("script_assets/definitions.json")
+        if set(objects) != {m['sourceId'] for m in definitions}:
+            raise ValueError('Script model inventory differs from source')
+        cls.models += [dict(m, id=objects[m['sourceId']]) for m in definitions]
         cls.slots = {}
         for group in ("city", "baxter"):
             with (PACK / "models" / (group + ".img")).open("rb") as img:
@@ -59,7 +66,8 @@ class MapDefinitions(unittest.TestCase):
         self.assertEqual(len(self.slots), len(self.models) + 4)  # Four office props from the cutscene archive.
         for name, flags, distance, times in self.slots.values():
             self.assertTrue(flags & 0x200000, name)
-            self.assertFalse(flags & 0x800, name)
+            if flags & 0x800:
+                self.assertFalse(flags & 0x6600, name)
             self.assertGreaterEqual(distance, 4)
         seen = set()
         for m in self.models:
@@ -75,13 +83,26 @@ class MapDefinitions(unittest.TestCase):
             expected = (raw & 4) >> 2 | (raw & 0x6cc0) >> 4
             if m["drawLastPass"]:
                 expected |= 4
-            self.assertEqual(flags & ~0x206000, expected, name)
+            self.assertEqual(flags & ~0x206800, expected, name)
             self.assertAlmostEqual(distance, m["drawDistance"], places=2)
             hours = list(struct.unpack_from("<ii", self.game, addr + 64)) if self.game[addr + 16] == 3 else []
             self.assertEqual(times, hours, name)
             if raw & 16 and m["mode"] not in ("underwater", "superlod"):
                 self.assertEqual(m["mode"], "lod")
                 self.assertGreater(distance, 299)
+
+    def test_garage_doors(self):
+        # The US garage table includes swing, sliding, spray and bomb shop doors.
+        doors = {name for name, flags, _, _ in self.slots.values() if flags & 0x800}
+        rows = [p for p in read_json("city/placements.json") if p.get("garageDoor")]
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(doors, {p["name"] for p in rows})
+        self.assertEqual({p["objectData"] for p in rows}, {0, 1, 3})
+        profiles = {a[0]: a[1:] for line in (PACK / "data/object.dat").read_text().splitlines()
+                    if (a := line.split())}
+        for p in rows:
+            self.assertEqual(p["kind"], "object")
+            self.assertEqual(profiles[p["name"]][7:11], ["0", "4", "1", "0"])
 
     def test_timed_lods_and_shared_geometry(self):
         by_slot = {m["id"]: m for m in self.models}

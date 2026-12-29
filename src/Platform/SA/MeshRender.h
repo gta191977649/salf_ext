@@ -1,7 +1,7 @@
 #pragma once
 #include "Renderer/PipelineCommon.h"
 
-namespace vcs::host::mesh
+namespace stories::host::mesh
 {
     // SA 1.0 US RxD3D9ResEntryHeader prefix and RxD3D9InstanceData.
     constexpr uintptr_t MeshDraw = 0x5DA6A0;
@@ -35,4 +35,4 @@ namespace vcs::host::mesh
     bool Active();
     IDirect3DDevice9* Device();
     CPipelineCommon::tMesh Bind(tHeader* header, tInstance* instance, void* texture);
-} // namespace vcs::host::mesh
+} // namespace stories::host::mesh

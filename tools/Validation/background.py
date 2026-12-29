@@ -64,8 +64,8 @@ def watch(handle, pid, saved, scene):
 
 
 def launch(args):
-    game = (Path(__file__).resolve().parents[2]/'build/sandbox/SALF-VCS.exe').resolve(strict=True)
-    if game != Path(r'D:\dev\salf_ext\build\sandbox\SALF-VCS.exe') or '-vcs-background-test' not in args:
+    game = (Path(__file__).resolve().parents[2]/'build/sandbox/SALF-STORIES.exe').resolve(strict=True)
+    if game != Path(r'D:\dev\salf_ext\build\sandbox\SALF-STORIES.exe') or '-stories-background-test' not in args:
         raise RuntimeError('Unsupported background launch')
     kernel = ct.WinDLL('kernel32', use_last_error=True)
     user = ct.WinDLL('user32', use_last_error=True)
@@ -85,13 +85,13 @@ def launch(args):
     target = config
     # This lab's window frame takes 10 by 32 pixels. Check the actual
     # back buffer in the probe log instead of assuming the desktop DPI.
-    width, height = (1290, 752) if '-vcs-wide-test' in args else (1024, 768)
+    width, height = (1290, 752) if '-stories-wide-test' in args else (1024, 768)
     for key, value in ((b'maximized', 0), (b'positionX', -1), (b'positionY', -1),
                        (b'resolutionX', width), (b'resolutionY', height)):
         target = re.sub(b'(?m)^'+key+b'=-?[0-9]+', key+b'='+str(value).encode(), target)
     info = Startup()
     info.size = ct.sizeof(info)
-    info.desktop = 'SALF-VCS-' + uuid.uuid4().hex
+    info.desktop = 'SALF-STORIES-' + uuid.uuid4().hex
     desk = user.CreateDesktopW(info.desktop, None, None, 0, 0x01ff, None)
     if not desk:
         raise ct.WinError(ct.get_last_error())
@@ -108,7 +108,7 @@ def launch(args):
             os.set_handle_inheritable(child.process, True)
             info = subprocess.STARTUPINFO()
             info.lpAttributeList = {'handle_list': [child.process]}
-            preview = any(arg.startswith('-vcs-scene=') for arg in args)
+            preview = any(arg.startswith('-stories-scene=') for arg in args)
             subprocess.Popen([sys.executable, '-B', '-m', 'tools.Validation.background', '--watch',
                               str(child.process), str(child.pid), config.hex(), str(int(preview))],
                              cwd=ROOT, startupinfo=info, creationflags=subprocess.CREATE_NO_WINDOW,

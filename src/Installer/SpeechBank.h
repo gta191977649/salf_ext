@@ -1,13 +1,14 @@
 #pragma once
 #include "Installer/TextureConverter.h"
 #include "Audio/Adpcm.h"
-namespace vcs::install
+namespace stories::install
 {
+    inline constexpr char SpeechLookup[] = ".install/mission-audio.dat";
     inline constexpr char speechDir[] = "audio/";
     std::string SpeechName(const std::string& key);
     bool SpeechKey(std::string_view key);
     u32 SoundId(std::string_view key);
-    std::set<std::string> SpeechKeys(View scm, View lookup, u32 mission);
+    std::set<std::string> SpeechKeys(View scm, View lookup, int mission);
     Bytes PcmWave(const std::vector<short>& pcm, u32 rate, u32 channels);
     struct tFrontendSample
     {
@@ -32,6 +33,7 @@ namespace vcs::install
         Bytes m_Names, m_Index;
         tDiscExtent m_Bank;
         explicit CSpeechBank(CISOReader& iso);
+        Bytes MissionLookup();
         Bytes ReadCommand(const std::string& key);
     };
-} // namespace vcs::install
+} // namespace stories::install

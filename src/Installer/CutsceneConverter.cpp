@@ -1,5 +1,5 @@
 #include "Installer/CutsceneConverter.h"
-namespace vcs::install::cuts
+namespace stories::install::cuts
 {
     void CArchive::Add(const std::string& name, View payload)
     {
@@ -163,4 +163,4 @@ namespace vcs::install::cuts
         }
         End(anpk);
     }
-} // namespace vcs::install::cuts
+} // namespace stories::install::cuts

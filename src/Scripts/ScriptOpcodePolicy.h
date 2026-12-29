@@ -1,7 +1,7 @@
 #pragma once
 #include "Core/General.h"
 
-namespace vcs
+namespace stories::scm
 {
     struct tScriptCommand;
 
@@ -27,4 +27,4 @@ namespace vcs
         static const char* Name(eScriptSeverity severity);
         static bool RequiresContinuity(u32 opcode);
     };
-} // namespace vcs
+} // namespace stories::scm

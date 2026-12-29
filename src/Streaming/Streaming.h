@@ -1,10 +1,10 @@
 #pragma once
 #include "Core/General.h"
-namespace vcs
+namespace stories
 {
     class CStreaming
     {
     public:
         static int StreamArchive(int id);
     };
-} // namespace vcs
+} // namespace stories

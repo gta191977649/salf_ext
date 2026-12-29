@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace vcs
+namespace stories
 {
     namespace
     {
@@ -55,4 +55,4 @@ namespace vcs
         }
         return true;
     }
-} // namespace vcs
+} // namespace stories

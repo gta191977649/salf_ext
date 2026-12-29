@@ -1,6 +1,6 @@
 #include "Scripts/ScriptMarkers.h"
 
-namespace vcs
+namespace stories
 {
     u32 CScriptMarkers::NextId()
     {
@@ -26,6 +26,7 @@ namespace vcs
         m_Blips.Register(id, owner);
         m_Destinations.erase(id);
         m_RadarPoints.erase(id);
+        m_PedBlips.erase(id);
         if (const auto* point = position ? position : objective)
             m_RadarPoints[id] = {*point, false};
         if (!objective)
@@ -54,13 +55,58 @@ namespace vcs
         return count;
     }
 
+    CScriptMarkers::tCylinder& CScriptMarkers::Checkpoint(uint64_t owner, int area, CVector position)
+    {
+        // Coordinate blips own the race markers. Unassociated debug draws last a tick.
+        for (auto& [id, dest] : m_Destinations)
+        {
+            auto& marker = dest.marker;
+            if (marker.owner == owner && marker.area == area && SamePosition(marker.position, position))
+                return marker;
+        }
+        for (auto& marker : m_Highlights)
+            if (marker.owner == owner && marker.area == area && SamePosition(marker.position, position))
+                return marker;
+        return m_Highlights.emplace_back(tCylinder{position, 0.f, area, NextId(), owner});
+    }
+
     bool CScriptMarkers::HasBlip(int id) const
     {
         return m_Blips.Contains(id);
     }
 
+    void CScriptMarkers::AddPedBlip(int id, uint64_t owner, int ped)
+    {
+        AddBlip(id, owner, nullptr, 0);
+        m_PedBlips.emplace(id, tPedBlip{ped});
+    }
+
+    void CScriptMarkers::SetPedBlipColour(int id, int colour)
+    {
+        if (auto it = m_PedBlips.find(id); it != m_PedBlips.end())
+            it->second.colour = colour;
+    }
+
+    bool CScriptMarkers::IsEnemyTarget(int ped, uint64_t owner, bool attackingPlayer) const
+    {
+        bool marked = false, visible = false;
+        for (const auto& [id, blip] : m_PedBlips)
+        {
+            if (blip.ped != ped)
+                continue;
+            // VCS character blips start red. A friendly or unrelated marker takes precedence.
+            if (blip.colour != 0 || m_Blips.Entries().at(id) != owner)
+                return false;
+            marked = true;
+            visible |= blip.visible;
+        }
+        return marked ? visible : attackingPlayer;
+    }
+
     void CScriptMarkers::SetDisplay(int id, int display)
     {
+        if (auto it = m_PedBlips.find(id); it != m_PedBlips.end())
+            it->second.visible = display != 0;
         if (auto it = m_Destinations.find(id); it != m_Destinations.end())
             it->second.enabled = (display & 1) != 0;
     }
@@ -79,6 +125,7 @@ namespace vcs
     {
         m_Destinations.erase(id);
         m_RadarPoints.erase(id);
+        m_PedBlips.erase(id);
         return m_Blips.Remove(id);
     }
 
@@ -97,6 +144,19 @@ namespace vcs
     {
         m_NativePositions.erase(id);
         return m_Spheres.Remove(id);
+    }
+
+    int CScriptMarkers::CreateCorona(tCorona corona)
+    {
+        // SLUS 405820 returns the counter before incrementing it.
+        const auto id = int(m_nNextCorona++);
+        m_Coronas.emplace(id, corona);
+        return id;
+    }
+
+    void CScriptMarkers::DeleteCorona(int id)
+    {
+        m_Coronas.erase(id);
     }
 
     int CScriptMarkers::AddAreaSphere(uint64_t owner, CVector position, float radius, int area)
@@ -130,11 +190,13 @@ namespace vcs
 
     CScriptMarkers::tReleased CScriptMarkers::Release(uint64_t owner)
     {
+        std::erase_if(m_Coronas, [owner](const auto& item) { return item.second.owner == owner; });
         tReleased result{m_Blips.Release(owner), m_Spheres.Release(owner)};
         for (int id : result.blips)
         {
             m_Destinations.erase(id);
             m_RadarPoints.erase(id);
+            m_PedBlips.erase(id);
         }
         for (int id : result.spheres)
             m_NativePositions.erase(id);
@@ -157,6 +219,9 @@ namespace vcs
                                      [&](const auto& v) { return SamePosition(m.position, v.position); }))
                 m_Visible.push_back(m);
         };
+        for (const auto& [id, dest] : m_Destinations)
+            if (dest.marker.checkpoint)
+                submit(dest.marker);
         for (const auto& [id, m] : m_AreaSpheres)
             submit(m);
         for (auto m : m_Highlights)
@@ -179,4 +244,4 @@ namespace vcs
                 submit(dest.marker);
         return m_Visible;
     }
-} // namespace vcs
+} // namespace stories

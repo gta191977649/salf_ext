@@ -1,8 +1,7 @@
 #pragma once
-#include "Scripts/ScriptCommands.h"
 #include "Scripts/ScriptImage.h"
 #include "Scripts/ScriptOpcodePolicy.h"
-namespace vcs
+namespace stories::scm
 {
     struct SCRIPT_VAR
     {
@@ -68,6 +67,7 @@ namespace vcs
         uint64_t m_nClock = 0, m_nSteps = 0, m_nNextOwnerId = 1;
         float m_fTimeStep = 0.f;
         float GetScriptFrameStep() const;
+        unsigned AdvanceClock(unsigned elapsed);
         std::vector<std::unique_ptr<CRunningScript>> m_Active;
         std::function<void(CRunningScript&, const tScriptCommand&)> m_Before;
         std::function<bool(CRunningScript&, const tScriptCommand&)> m_Engine;
@@ -139,6 +139,10 @@ namespace vcs
         std::function<bool(CRunningScript&, const tScriptCommand&)> m_Dispatch;
         CTheScripts(const CScriptImage& im, std::ostream& out, eScriptMode mode);
         void Process(unsigned delta);
+        void ProcessFrame(unsigned elapsed);
         void PrintReport();
+
+    private:
+        void RunThreads(unsigned delta);
     };
-} // namespace vcs
+} // namespace stories::scm

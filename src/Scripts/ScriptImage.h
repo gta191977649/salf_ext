@@ -1,6 +1,6 @@
 #pragma once
 #include "Core/General.h"
-namespace vcs
+namespace stories::scm
 {
     class CScriptImage
     {
@@ -36,4 +36,4 @@ namespace vcs
         void Load(const fs::path& cache, bool split = false);
     };
 
-} // namespace vcs
+} // namespace stories::scm

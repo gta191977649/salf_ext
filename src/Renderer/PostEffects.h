@@ -4,7 +4,7 @@
 #include <d3d9.h>
 #include <wrl/client.h>
 
-namespace vcs
+namespace stories
 {
     // One set of default-pool resources per VCS session, released before D3D9 Reset.
     class CPostEffects
@@ -16,6 +16,7 @@ namespace vcs
         void Close();
         void ClearHistory();
         bool RenderTrails(IDirect3DDevice9* device, unsigned timeMs, int area, bool cutscene);
+        static bool DrawSecurityCamera(IDirect3DDevice9* device, unsigned timeMs);
         bool GradeDisplay(IDirect3DDevice9* device);
         bool Render(IDirect3DDevice9* device, const CTimeCycle::Row& colours, unsigned timeMs, int area,
                     bool cutscene, bool trails = true);
@@ -48,10 +49,10 @@ namespace vcs
         bool m_bHistory = false, m_bCutscene = false;
 
         bool Open(IDirect3DDevice9* device, const D3DSURFACE_DESC& desc);
-        bool SetStates();
+        static bool SetStates(IDirect3DDevice9* device);
         bool Draw(IDirect3DSurface9* target, ePass pass, const tRaster& source, const tRaster* copy = nullptr,
                   const tRaster* previous = nullptr);
         bool Radiosity(int limit, int intensity);
         bool BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& colours, bool trails, bool history);
     };
-} // namespace vcs
+} // namespace stories

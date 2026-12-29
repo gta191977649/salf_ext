@@ -5,8 +5,18 @@
 #include <string>
 #include <string_view>
 
-namespace vcs
+namespace stories
 {
+    struct tOnscreenTimer
+    {
+        int index = -1;
+        bool countdown = false;
+        uint64_t owner = 0;
+        std::string label;
+
+        int Process(int value, unsigned dt);
+    };
+
     class CPager
     {
     public:
@@ -34,4 +44,4 @@ namespace vcs
         float m_fOffset = HiddenOffset;
         bool m_bOn = false;
     };
-} // namespace vcs
+} // namespace stories

@@ -47,7 +47,7 @@ def read(path):
 
 
 def catalog():
-    raw = read(ROOT / "src/Scripts/ScriptSignatures.h").split("operandCounts[] = {")[1].split("}")[0]
+    raw = read(ROOT / "src/Game/VCS/ScriptSignatures.h").split("operandCounts[] = {")[1].split("}")[0]
     sizes = {op: n for op, n in enumerate(map(int, re.findall(r"\d+", raw))) if n != 254}
     names = {int(line[:4], 16): line[5:].strip() for line in read(PACK / "data/opcodes.txt").splitlines()}
     if sizes.keys() != names.keys():
@@ -57,7 +57,7 @@ def catalog():
 
 def handlers():
     scripts = ROOT / "src/Scripts"
-    commands = re.findall(r"\bCOMMAND_(\w+)\s*=\s*0x([0-9a-fA-F]+)", read(scripts / "ScriptCommands.h"))
+    commands = re.findall(r"\bCOMMAND_(\w+)\s*=\s*0x([0-9a-fA-F]+)", read(ROOT / "src/Game/VCS/ScriptCommands.h"))
     enum = {name: int(number, 16) for name, number in commands}
     if len(commands) != len(set(enum.values())) or not enum:
         raise ValueError("Unexpected VCS command declarations")
@@ -147,7 +147,7 @@ def evidence(folders, original, bindings):
         if digest in logs or digests["runtime.log"] != {digest} or digests["main.scm"] != {sha(original)}:
             raise ValueError(f"Duplicate or mismatched story evidence in {folder}")
         logs.add(digest)
-        if digests["SALF.VCS.asi"] != {sha((BUILD / "sandbox/scripts/SALF.VCS.asi").read_bytes())}:
+        if digests["SALF.STORIES.asi"] != {sha((BUILD / "sandbox/scripts/SALF.STORIES.asi").read_bytes())}:
             raise ValueError(f"Story evidence recorded with a different sandbox ASI in {folder}")
         errors = verify_story(log.decode("utf-8", errors="replace").replace("\r\n", "\n"), original)
         if errors:
@@ -235,7 +235,7 @@ def audit(args):
             pairs.append(dict(segment=seg, label=label, opcode=code(op), name=names[op].split()[0],
                               sites=counter[op], first=code(first[seg, op]), severity=rules[op]["severity"]))
     return dict(date=date.today().isoformat(), scm=sha(original), evidence=[f.name for f in args.run],
-                asi=sha((BUILD / "sandbox/scripts/SALF.VCS.asi").read_bytes()) if args.run else "",
+                asi=sha((BUILD / "sandbox/scripts/SALF.STORIES.asi").read_bytes()) if args.run else "",
                 batches=BATCH, lookup=LOOKUP, catalog=rows, segments=segments, pairs=pairs)
 
 

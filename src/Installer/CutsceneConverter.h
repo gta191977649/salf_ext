@@ -4,7 +4,7 @@
 #include <map>
 #include <charconv>
 #include <locale>
-namespace vcs::install::cuts
+namespace stories::install::cuts
 {
     // IMG v1 sectors and an external DIR, as used by PC VC's cutscene loader.
     class CArchive
@@ -63,4 +63,4 @@ namespace vcs::install::cuts
         Require(archive.dir.size() == index.size(), "incomplete MOCAP");
         return archive;
     }
-} // namespace vcs::install::cuts
+} // namespace stories::install::cuts

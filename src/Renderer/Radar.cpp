@@ -2,7 +2,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
 
-namespace vcs
+namespace stories
 {
     namespace
     {
@@ -110,7 +110,7 @@ namespace vcs
         hooks = true;
     }
 
-    CRadar::CRadar(CTheScripts& scripts) : m_Scripts(scripts)
+    CRadar::CRadar(scm::CTheScripts& scripts) : m_Scripts(scripts)
     {
         using namespace sa::addr;
         if (!hooks)
@@ -160,7 +160,7 @@ namespace vcs
             reinterpret_cast<int(__cdecl*)(void*)>(sa::addr::DestroyTxd)(m_pDictionary);
     }
 
-    int CRadar::Resolve(int id, const CRunningScript& thread, const tScriptCommand& command)
+    int CRadar::Resolve(int id, const scm::CRunningScript& thread, const scm::tScriptCommand& command)
     {
         if (!id)
             return 0;
@@ -176,4 +176,4 @@ namespace vcs
         }
         return 0;
     }
-} // namespace vcs
+} // namespace stories

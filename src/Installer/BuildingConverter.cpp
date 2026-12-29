@@ -1,14 +1,17 @@
 #include "Installer/BuildingConverter.h"
-#include "Installer/TimeCycleConverter.h"
+extern "C"
+{
+#include "../../vendor/puff/puff.h"
+}
 
-namespace vcs::install
+namespace stories::install
 {
     Bytes ExtractEmpireModels(CISOReader& disc)
     {
         // SLUS-21590 0x2E3638 loads six names per business, starting with
         // type one. 0x2E4EAC selects the damaged bank after the three scales.
         const auto elf = disc.Read(disc.Find("SLUS_215.90"));
-        const auto game = ReadGameData(disc);
+        const auto game = disc.GameData();
         const auto table = Word(game, 0x3C), count = Word(game, 0x38);
         Require(count == 7941, "invalid model directory");
         std::map<uint32_t, unsigned> models;
@@ -52,7 +55,7 @@ namespace vcs::install
                     input == raw.size() - 6 && NameAt(level, 0, 4) == "DLRW" && Word(level, 8) == size &&
                     Word(level, 0x2D0) == 180,
                 "invalid island building data");
-        const auto game = ReadGameData(disc);
+        const auto game = disc.GameData();
         const auto pool = Word(game, 0x24), models = Word(game, 0x3C), groups = Word(game, 0x94);
         const auto base = Word(game, pool), swaps = Word(level, 0x2D4);
         Require(Word(game, groups) == 63 && Word(game, pool + 8) == 6858, "invalid building metadata");
@@ -97,4 +100,4 @@ namespace vcs::install
         Require(total == 1239, "incomplete building point data");
         return AsBytes(out.str());
     }
-} // namespace vcs::install
+} // namespace stories::install

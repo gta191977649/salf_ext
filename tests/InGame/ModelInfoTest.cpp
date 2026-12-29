@@ -1,7 +1,7 @@
 #include "Core/Game.h"
 #include "Platform/SA/Addresses.h"
 
-namespace vcs
+namespace stories
 {
     namespace
     {
@@ -170,4 +170,4 @@ namespace vcs
         ++m_nDoorIndex;
         m_nDoorDue = ms + 180;
     }
-} // namespace vcs
+} // namespace stories

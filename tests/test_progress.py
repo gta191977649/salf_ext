@@ -66,6 +66,29 @@ class TestProgress(unittest.TestCase):
         self.assertEqual(len(list((self.out / 'runs').glob('*.json'))), 1)
         self.assertEqual(list(proof.evidence(self.source, {}, self.tag, [])[2].values()), ['FAULT bad command'])
 
+    def test_archived_checkpoint_requires_full_clean_proof(self):
+        folder = self.folder / 'strict-lab'
+        folder.mkdir()
+        path = folder / 'A.log'
+        log = self.header + 'mode=strict\nREGISTER A host=A\nTEST checkpoint A bytes=123\n'
+        missions = {'A': 1}
+        with patch.object(proof, 'verify_story', return_value=[]) as verify:
+            for invalid in (log + 'HALT command\n', log + 'PREVIEW segment=1\n',
+                            log.replace('checkpoint A', 'checkpoint B'), log.replace('mode=strict', 'mode=play'),
+                            log.replace(proof.sha(self.source), '1' * 64)):
+                path.write_text(invalid)
+                self.assertFalse(proof.evidence(self.source, missions, self.tag, [])[1]['passed'])
+            path.write_text(log)
+            verify.return_value = ['bad trace']
+            self.assertFalse(proof.evidence(self.source, missions, self.tag, [])[1]['passed'])
+            verify.return_value = []
+            current, prior, _ = proof.evidence(self.source, missions, 'other', [])
+            self.assertEqual(prior['passed'], ['A'])
+            self.assertFalse(current['passed'])
+            current, _, _ = proof.evidence(self.source, missions, self.tag, [])
+            self.assertEqual(current['passed'], ['A'])
+            verify.assert_called_with(log, self.source, 0, mission_map=missions)
+
     def test_distinct_visits_never_form_a_campaign(self):
         now = proof.empty()
         for name in ('A', 'B', 'B'):
@@ -83,6 +106,11 @@ class TestProgress(unittest.TestCase):
         with self.assertRaises(ValueError):
             progress.reviews(self.tag, {'A'})
         self.assertEqual(progress.reviews('new', {'A'}), {})
+
+    def test_missing_scene_inventory_does_not_credit_previews(self):
+        with patch.object(proof, 'inventory', side_effect=FileNotFoundError):
+            rows = proof.scene_results({'A': dict(frames=99, cleared=True, natural_end=True)})
+            self.assertEqual(rows, proof.empty())
 
     def test_scene_skip_is_separate(self):
         with patch.object(proof, 'inventory', return_value={'A': {'frames': 99}}):

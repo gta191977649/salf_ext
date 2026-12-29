@@ -28,8 +28,14 @@ class Runtime(unittest.TestCase):
         self.assertIn('player_requests=1 soldier_requests=1',result)
         self.assertIn('op=0160 @52=218',result)
     def test_office_data(self):
-        data=(BUILD/'actors.bin').read_bytes()
-        self.assertEqual(data,(LAB/'update/gtavcs/.install/retarget/jera1/actors.bin').read_bytes())
+        data = (LAB/'update/gtavcs/.install/retarget/jera1/actors.bin').read_bytes()
+        reference = (BUILD/'actors.bin').read_bytes()
+        # The original CUT orders actors by appearance, the older reference by slot.
+        def records(blob):
+            size = 24 + 8413 * 24
+            return sorted(blob[i:i + size] for i in range(12, len(blob), size))
+        self.assertEqual(data[:12], reference[:12])
+        self.assertEqual(records(data), records(reference))
         self.assertEqual(struct.unpack_from('<4sII',data),(b'ACT2',8413,7))
         ids=set()
         stride=24+8413*24
@@ -53,27 +59,33 @@ class Runtime(unittest.TestCase):
             self.assertLessEqual((start+n)*2048,len(img))
             assets[key]=img[start*2048:(start+n)*2048]
         table=(LAB/'update/gtavcs/data/vcposes.tsv').read_text().splitlines()
-        motions={int(i):(int(g),name) for g,i,flags,name in (row.split() for row in table)}
-        self.assertEqual(len(motions),109)
-        self.assertEqual(motions[40],(0,'floor_hit'))
-        self.assertEqual(motions[153],(0,'duck_down'))
-        self.assertEqual(motions[214],(7,'punchr'))
-        self.assertEqual(motions[215],(7,'kick_floor'))
-        self.assertEqual(motions[216],(7,'fightppunch'))
-        self.assertEqual(motions[218],(10,'weapon_golfclub'))
-        self.assertEqual(motions[157],(0,'handscower'))
-        self.assertEqual(motions[229],(28,'strip_b'))
-        self.assertEqual(motions[230],(28,'strip_c'))
-        self.assertEqual(motions[420],(93,'phi_a1_yeeha'))
-        self.assertEqual(motions[389],(80,'carry_case'))
-        self.assertEqual(motions[390],(80,'carry_case'))
-        self.assertEqual(motions[132],(0,'getup'))
-        self.assertEqual(motions[391],(81,'dia_c4_sat_idle'))
-        self.assertEqual(motions[397],(84,'gon_c3_snort'))
-        self.assertEqual(motions[219],(25,'bather'))
+        motions = {(int(g), int(i)): name for g, i, flags, name, *_ in (row.split() for row in table)}
+        self.assertEqual(len(motions), len(table))
+        self.assertEqual(len(motions), 902)
+        self.assertEqual(motions[0, 15], 'idle_taxi')
+        self.assertEqual(motions[65, 332], 'umb_4_box_carry_f')
+        self.assertEqual(motions[66, 338], 'lou_a3_listen')
+        self.assertEqual(motions[107, 460], 'lou_b1_point')
+        self.assertEqual(motions[108, 462], 'lou_b2_sit_lk_up')
+        self.assertEqual(motions[0, 40], 'floor_hit')
+        self.assertEqual(motions[0, 153], 'duck_down')
+        self.assertEqual(motions[7, 214], 'punchr')
+        self.assertEqual(motions[7, 215], 'kick_floor')
+        self.assertEqual(motions[7, 216], 'fightppunch')
+        self.assertEqual(motions[10, 218], 'weapon_golfclub')
+        self.assertEqual(motions[0, 157], 'handscower')
+        self.assertEqual(motions[28, 229], 'strip_b')
+        self.assertEqual(motions[28, 230], 'strip_c')
+        self.assertEqual(motions[93, 420], 'phi_a1_yeeha')
+        self.assertEqual(motions[80, 389], 'carry_case')
+        self.assertEqual(motions[80, 390], 'carry_case')
+        self.assertEqual(motions[0, 132], 'getup')
+        self.assertEqual(motions[81, 391], 'dia_c4_sat_idle')
+        self.assertEqual(motions[84, 397], 'gon_c3_snort')
+        self.assertEqual(motions[25, 219], 'bather')
         self.assertEqual(len(motions),len(table))
-        self.assertEqual(motions[409],(88,'jer_a2_idle'))
-        self.assertEqual(motions[517],(120,'hbb_left'))
+        self.assertEqual(motions[88, 409], 'jer_a2_idle')
+        self.assertEqual(motions[120, 517], 'hbb_left')
         for block,count in [(b'vcposes',len(motions)),(b'vcoffice',3)]:
             self.assertEqual(struct.unpack_from('<4sI24sI',assets[block+b'.ifp'])[2:],(block.ljust(24,b'\0'),count))
         col=assets[b'bxbase.col']
@@ -104,7 +116,12 @@ class Runtime(unittest.TestCase):
             self.assertTrue(assets[f'office{model}.dff'.encode()].startswith(face))
         for i in range(19081,19085):
             self.assertIn(f'office{i}'.encode()+b'\0',col)
-        for name in ['vcvic','vcjerry','vcarmy','vcsarge']+[f'office{i}' for i in (17,18,19,19081,19082,19083,19084)]:
+        directory = (LAB/'update/gtavcs/models/gta3.dir').read_bytes()
+        models = {row[2].rstrip(b'\0') for row in struct.iter_unpack('<II24s', directory)}
+        for model in (0, 11, 15, 135, 143, 151):
+            for extension in ('dff', 'txd'):
+                self.assertIn(f'vcs{model}.{extension}'.encode(), models)
+        for name in [f'office{i}' for i in (17,18,19,19081,19082,19083,19084)]:
             for ext in ('.dff','.txd'):
                 self.assertIn((name+ext).encode(),assets)
     def test_isolation(self):
@@ -126,8 +143,10 @@ class Runtime(unittest.TestCase):
                          [r'IPL UPDATE\GTAVCS\DATA\BAXTER.ZON',*['IPL UPDATE\\GTAVCS\\DATA\\MAPS\\'+s.upper() for s in json.loads((guest/'data/maps/index.json').read_text())['ipl']]])
         self.assertNotIn('SCRIPT.IMG',data)
         self.assertEqual((guest/'data/maps/baxter.ipl').read_bytes(),(BUILD/'player/baxter.ipl').read_bytes())
-        self.assertNotIn(b'vcvic',(LAB/'data/peds.ide').read_bytes())
-        self.assertIn(b'vcvic',(guest/'data/peds.ide').read_bytes())
+        for model in (0, 11, 15, 135, 143, 151):
+            label = f', vcs{model},'.encode()
+            self.assertNotIn(label, (LAB/'data/peds.ide').read_bytes())
+            self.assertIn(label, (guest/'data/peds.ide').read_bytes())
     def test_no_sa_streamed_world(self):
         excluded=0
         for name in ('gta3','gta_int'):
@@ -201,7 +220,7 @@ class Runtime(unittest.TestCase):
             dff,txd=slots[int(sa)]
             self.assertIn(dff,names)
             self.assertIn(txd,names)
-        self.assertEqual(counts,{'vehicle':109,'weapon':38,'ped':159})
+        self.assertEqual(counts,{'vehicle':111,'weapon':38,'ped':161})
         self.assertEqual((root/'anim/ped.ifp').read_bytes(),(BUILD/'roster/ped.ifp').read_bytes())
         self.assertEqual((root/'anim/ped.ifp').read_bytes()[:4],b'ANP3')
         clips=json.loads((BUILD/'roster/roster.json').read_text())['clips']

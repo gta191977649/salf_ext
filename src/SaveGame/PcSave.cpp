@@ -1,6 +1,6 @@
 #include "SaveGame/PcSave.h"
 #include <windows.h>
-namespace vcs::save
+namespace stories::save
 {
     void C_PcSave::Serialise(void* dst, size_t size)
     {
@@ -38,7 +38,7 @@ namespace vcs::save
         Serialise(s.data(), n);
     }
 
-    void C_PcSave::SerialiseItem(SCRIPT_VAR& v)
+    void C_PcSave::SerialiseItem(scm::SCRIPT_VAR& v)
     {
         Serialise(&v.bits, 4);
         SerialiseItem(v.str);
@@ -52,7 +52,7 @@ namespace vcs::save
         return v;
     }
 
-    void C_PcSave::SerialiseScripts(CScriptVM& vm)
+    void C_PcSave::SerialiseScripts(scm::CScriptVM& vm)
     {
         std::string hash = vm.m_Image.m_Checksum;
         SerialiseFields(hash);
@@ -124,6 +124,38 @@ namespace vcs::save
         s.SerialiseFields(hasStored, extraOn, freeze, palette, station, blend);
         Require(palette >= -1 && palette < 24 && blend >= 0 && blend <= 1 && station >= 0 && station <= 9,
                 "bad climate or radio setting");
+
+        // Optional player stats precede the untouched SCM checksum and cells.
+        // In older saves this next word is the checksum string length.
+        constexpr u32 statsTag = 0x31544153; // SAT1
+        constexpr u32 drivingTag = 0x32544153; // SAT2 adds jump records and taxi totals.
+        constexpr u32 empireTag = 0x33544153; // SAT3 appends attack and defence counters.
+        u32 marker = empire != tEmpireStats{} ? empireTag : driving != tDrivingStats{} ? drivingTag : statsTag;
+        if (s.reading)
+        {
+            s.SerialiseFields(marker);
+            if (marker != statsTag && marker != drivingTag && marker != empireTag)
+            {
+                Require(marker == 64, "invalid VCS stats block");
+                s.pos -= sizeof(marker);
+                return;
+            }
+        }
+        else if (days || largestEmpireEarning || empireEarnings || marker != statsTag)
+            s.SerialiseFields(marker);
+        else
+            return;
+        s.SerialiseFields(days, largestEmpireEarning, empireEarnings);
+        Require(days >= 0, "invalid VCS day count");
+        if (marker == drivingTag || marker == empireTag)
+        {
+            s.SerialiseFields(driving.distance, driving.height, driving.flips, driving.rotation,
+                              driving.jumpType, driving.uniqueJumps, driving.taxiPassengers, driving.taxiEarnings);
+            Require(driving.distance >= 0.f && driving.height >= 0.f && driving.flips >= 0 &&
+                    driving.rotation >= 0 && driving.jumpType >= 0, "invalid VCS jump record");
+        }
+        if (marker == empireTag)
+            s.SerialiseFields(empire.attacksWon, empire.attacksLost, empire.defencesWon, empire.defencesLost);
     }
 
     fs::path Path(const fs::path& dir, int slot)
@@ -144,7 +176,7 @@ namespace vcs::save
                 "unsafe save target");
     }
 
-    Bytes Pack(CPedSaveStructure& player, CScriptVM& vm)
+    Bytes Pack(CPedSaveStructure& player, scm::CScriptVM& vm)
     {
         C_PcSave out;
         player.Synchronise(out);
@@ -155,7 +187,7 @@ namespace vcs::save
         return std::move(out.bytes);
     }
 
-    CPedSaveStructure Unpack(Bytes bytes, CScriptVM* vm)
+    CPedSaveStructure Unpack(Bytes bytes, scm::CScriptVM* vm)
     {
         Require(bytes.size() > 64 + sizeof tag && bytes.size() <= maxFile &&
                     !memcmp(bytes.data() + bytes.size() - sizeof tag, tag, sizeof tag),
@@ -220,4 +252,4 @@ namespace vcs::save
         Unpack(Read(file));
         Require(DeleteFileW(file.c_str()), "cannot delete VCS save");
     }
-} // namespace vcs::save
+} // namespace stories::save

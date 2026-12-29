@@ -1,7 +1,9 @@
 #include "World/World.h"
-namespace vcs
+#include "Game/VCS/ScriptCommands.h"
+namespace stories
 {
-    bool CWorld::ProcessVehicleCommands(CRunningScript& t, const tScriptCommand& d)
+    using enum stories::vcs::eScriptCommands;
+    bool CWorld::ProcessVehicleCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         auto& a = d.args;
         int h = a.empty() ? 0 : a[0].AsInt();
@@ -59,6 +61,61 @@ namespace vcs
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_UPSIDEDOWN_CAR_CHECK, h);
             break;
+        case COMMAND_UNKNOWN_CAR_DOOR_COMMAND_2714:
+        {
+            // SLUS 0x3D9218 selects the damage slot and matching frame from
+            // two tables. SA 0x495882 looks up the frame for POP_CAR_DOOR.
+            constexpr int doors[] = {3, 5, 2, 4};
+            if (!IsVehicleValid(h) || unsigned(I(1)) >= std::size(doors))
+                return false;
+            const auto car = reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h);
+            if (!car)
+                return false;
+            const auto type = *reinterpret_cast<const int*>(car + sa::addr::VehicleType);
+            if (type >= 0 && type <= 4)
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_POP_CAR_DOOR, h, doors[I(1)], 0);
+            break;
+        }
+        case COMMAND_PROCESS_CAR_OPEN_DOOR:
+        {
+            // 0x3D7830 uses van_open clips 178 and 174 on nodes 9 and
+            // 11 at ratio 1. SA 08A6 takes eDoors, not frame indices.
+            if (!IsVehicleValid(h))
+                return false;
+            constexpr int rearRight = 5, rearLeft = 4;
+            for (const int door : {rearRight, rearLeft})
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_OPEN_CAR_DOOR_A_BIT, h, door, 1.f);
+            break;
+        }
+        case COMMAND_POP_CAR_BOOT_USING_PHYSICS:
+        {
+            auto car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            if (!car || *reinterpret_cast<int*>(car + sa::addr::VehicleType) != 0)
+                return false;
+            reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::PopBootUsingPhysics)(car);
+            break;
+        }
+        case COMMAND_GET_CAR_ROTATION:
+            if (!IsVehicleValid(h) || !a.at(1).ptr || !a.at(2).ptr || !a.at(3).ptr)
+                return false;
+            return ReadRotation(reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h), d);
+        case COMMAND_SET_CAR_ROTATION:
+        {
+            if (!IsVehicleValid(h))
+                return false;
+            // SLUS-21590 0x3D7798 supplies Y, X, Z in degrees. Compose Z * X * Y
+            // using half angles for the SA quaternion in x, y, z, w order.
+            constexpr float half = .00872664626f;
+            const float x = F(2) * half, y = F(1) * half, z = F(3) * half;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                return false;
+            const float sx = std::sin(x), sy = std::sin(y), sz = std::sin(z);
+            const float cx = std::cos(x), cy = std::cos(y), cz = std::cos(z);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_VEHICLE_QUATERNION, h,
+                                          cz * sx * cy - sz * cx * sy, cz * cx * sy + sz * sx * cy,
+                                          sz * cx * cy + cz * sx * sy, cz * cx * cy - sz * sx * sy);
+            break;
+        }
         case COMMAND_DAMAGE_CAR_BOOT:
             if (!IsVehicleValid(h))
                 return false;
@@ -82,28 +139,43 @@ namespace vcs
                 return false;
             const auto& route = m_Vehicles.m_Routes.at(h);
             const auto target = route.next + unsigned(std::max(0, I(1) - 1));
-            auto point = !I(1) ? route.here : target < route.nodes.size() ? route.nodes[target] : route.to;
-            a[2].Set(SCRIPT_VAR::FromFloat(point.x));
-            a[3].Set(SCRIPT_VAR::FromFloat(point.y));
-            a[4].Set(SCRIPT_VAR::FromFloat(point.z));
+            const auto& nodes = route.scriptNodes.empty() ? route.nodes : route.scriptNodes;
+            auto point = !I(1) ? route.here : target < nodes.size() ? nodes[target] : route.to;
+            a[2].Set(scm::SCRIPT_VAR::FromFloat(point.x));
+            a[3].Set(scm::SCRIPT_VAR::FromFloat(point.y));
+            a[4].Set(scm::SCRIPT_VAR::FromFloat(point.z));
             break;
         }
+        case COMMAND_GIVE_CAR_ALARM:
+        {
+            auto car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            if (!car)
+                return false;
+            // SLUS-21590 0x3D17C0 arms the alarm without starting the countdown.
+            *reinterpret_cast<uint16_t*>(car + sa::addr::VehicleAlarmState) = 0xffff;
+            break;
+        }
+        case COMMAND_GET_RANDOM_CAR_IN_AREA_NO_SAVE:
         case COMMAND_GET_RANDOM_CAR_OF_TYPE_IN_AREA_NO_SAVE:
         case COMMAND_GET_RANDOM_ALIVE_CAR_OF_TYPE_IN_AREA_NO_SAVE:
         {
-            const int model = I(4) < 0 ? -1 : m_ModelInfo.GetModelId(I(4));
-            if (!a[5].ptr || (I(4) >= 0 && model < 0))
+            const bool any = d.op == COMMAND_GET_RANDOM_CAR_IN_AREA_NO_SAVE;
+            const int filter = any ? -1 : I(4);
+            const int model = filter < 0 ? -1 : m_ModelInfo.GetModelId(filter);
+            auto& result = a.at(any ? 4 : 5);
+            if (!result.ptr || (filter >= 0 && model < 0))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_RANDOM_CAR_OF_TYPE_IN_AREA_NO_SAVE,
-                                          F(0), F(1), F(2), F(3), model, tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_RANDOM_CAR_OF_TYPE_IN_AREA_NO_SAVE, F(0), F(1), F(2),
+                                          F(3), model, sa::tScriptOutput{0});
             int car = m_ScriptEngine.GetResult();
             if (car <= 0 || !m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, car) ||
                 (d.op == COMMAND_GET_RANDOM_ALIVE_CAR_OF_TYPE_IN_AREA_NO_SAVE &&
                  m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, car)))
-                car = -1;
-            else if (!m_Vehicles.m_Cars.Contains(car))
+                car = m_Population.FindCar(*this, F(0), F(1), F(2), F(3), model,
+                                           d.op == COMMAND_GET_RANDOM_ALIVE_CAR_OF_TYPE_IN_AREA_NO_SAVE);
+            if (car > 0 && !m_Vehicles.m_Cars.Contains(car))
                 m_Vehicles.m_Cars.Register(car, 0);
-            a[5].Set(car);
+            result.Set(car);
             break;
         }
         case COMMAND_STORE_CAR_COLLIDED_WITH_NO_SAVE:
@@ -138,11 +210,71 @@ namespace vcs
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_DRIVING_STYLE, h, I(1));
             break;
+        case COMMAND_HELI_GOTO_COORDS:
+        case COMMAND_SET_HELI_ORIENTATION:
+        case COMMAND_CLEAR_HELI_ORIENTATION:
+        case COMMAND_SET_HELI_STABILISER:
+        case COMMAND_UNKNOWN_HELI_COMMAND_7314:
+        {
+            auto car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            if (!car || *reinterpret_cast<const int*>(car + sa::addr::VehicleSubType) != 3)
+                return false;
+            switch (d.op)
+            {
+            case COMMAND_HELI_GOTO_COORDS:
+            {
+                // SLUS 0x137C78 takes one altitude and a byte of cruise speed.
+                // SA 0x6A2390 takes an altitude range and resets cruise to 100.
+                auto point = xyz(1);
+                if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                    return false;
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_HELI_GOTO_COORDS, h, point.x, point.y, point.z,
+                                              point.z, point.z);
+                car[sa::addr::VehicleCruiseSpeed] = static_cast<u8>(I(4));
+                auto& route = m_Vehicles.m_Routes[h];
+                route.moving = route.ownsForwardAction = false;
+                if (!route.flight)
+                {
+                    route.flight.emplace();
+                    route.flight->velocity = *reinterpret_cast<const CVector*>(car + sa::addr::MoveSpeedOffset);
+                }
+                route.flight->target = point;
+                route.flight->cruise = static_cast<int8_t>(I(4)) * .01f;
+                break;
+            }
+            case COMMAND_SET_HELI_ORIENTATION:
+                if (!std::isfinite(F(1)))
+                    return false;
+                // SLUS stores atan2(forward.y, forward.x) + pi at +0x74C
+                // (0x137CD0). Its heading - 90 at +0x7E4 uses that same basis.
+                // SA 0x48BCE7 converts the public heading to its own yaw basis.
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_HELI_ORIENTATION, h, std::fmod(F(1), 360.f));
+                break;
+            case COMMAND_CLEAR_HELI_ORIENTATION:
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_HELI_ORIENTATION, h);
+                break;
+            case COMMAND_SET_HELI_STABILISER:
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_HELI_STABILISER, h, I(1));
+                break;
+            case COMMAND_UNKNOWN_HELI_COMMAND_7314:
+                // SLUS 0x3D7B50 and SA 0x474101 both set rotor speed to 0.22.
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_HELI_BLADES_FULL_SPEED, h);
+                break;
+            }
+            break;
+        }
+        case COMMAND_SET_CAR_AVOID_LEVEL_TRANSITIONS:
+            if (!IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_AVOID_LEVEL_TRANSITIONS, h, I(1));
+            break;
         case COMMAND_SET_CAR_MISSION:
             if (!(IsVehicleValid(h)))
                 return false;
+            if (I(1) == 1 && m_Vehicles.StartCruise(*this, h))
+                break;
             if (auto it = m_Vehicles.m_Routes.find(h); it != m_Vehicles.m_Routes.end())
-                it->second.moving = false;
+                it->second.moving = it->second.cruising = false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_MISSION, h, I(1));
             break;
         case COMMAND_IS_CAR_HEALTH_GREATER:
@@ -159,22 +291,30 @@ namespace vcs
         case COMMAND_GET_NUMBER_OF_PASSENGERS:
             if (!(IsVehicleValid(h) && a[1].ptr))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_NUMBER_OF_PASSENGERS, h, tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_NUMBER_OF_PASSENGERS, h, sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult(0));
             break;
         case COMMAND_GET_MAXIMUM_NUMBER_OF_PASSENGERS:
             if (!(IsVehicleValid(h) && a[1].ptr))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_MAXIMUM_NUMBER_OF_PASSENGERS, h, tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_MAXIMUM_NUMBER_OF_PASSENGERS, h, sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult(0));
             break;
         case COMMAND_IS_CAR_UPSIDEDOWN:
             test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_UPSIDEDOWN, h));
             break;
+        case COMMAND_GET_CAR_COLOURS:
+            if (a.size() != 3 || !a[1].ptr || !a[2].ptr || !IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_COLOURS, h, sa::tScriptOutput{0}, sa::tScriptOutput{1});
+            a[1].Set(m_ScriptEngine.GetResult(0));
+            a[2].Set(m_ScriptEngine.GetResult(1));
+            break;
         case COMMAND_CHANGE_CAR_COLOUR:
             if (!(IsVehicleValid(h)))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_CAR_COLOUR, h, I(1), I(2));
+            m_Vehicles.m_Routes[h].colourSet = -1;
             break;
         case COMMAND_IS_CAR_ON_SCREEN:
             test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_ON_SCREEN, h));
@@ -182,19 +322,73 @@ namespace vcs
         case COMMAND_GET_CAR_FORWARD_X:
             if (!(IsVehicleValid(h) && a[1].ptr))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_FORWARD_X, h, tScriptOutput{0});
-            a[1].Set(SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_FORWARD_X, h, sa::tScriptOutput{0});
+            a[1].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
             break;
         case COMMAND_GET_CAR_FORWARD_Y:
             if (!(IsVehicleValid(h) && a[1].ptr))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_FORWARD_Y, h, tScriptOutput{0});
-            a[1].Set(SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_FORWARD_Y, h, sa::tScriptOutput{0});
+            a[1].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
             break;
         case COMMAND_SET_CAR_STATUS:
             if (!(IsVehicleValid(h)))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_STATUS, h, I(1));
+            break;
+        case COMMAND_UNKNOWN_CHAR_SET_COMMAND_9817:
+            // SLUS 003D11C8 writes vehicle flag 28. 004300E0 passes it to the
+            // route search, allowing node flag 0x20 at 00268A64 and 00267078.
+            if (!IsVehicleValid(h))
+                return false;
+            m_Vehicles.m_Routes[h].useClosedRoads = (I(1) & 1) != 0;
+            break;
+        case COMMAND_IS_CAR_MODEL:
+        {
+            const int model = m_ModelInfo.GetModelId(I(1));
+            if (model < 0)
+                return false;
+            test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_MODEL, h, model));
+            break;
+        }
+        case COMMAND_GET_CAR_MODEL:
+        {
+            if (!IsVehicleValid(h) || !a[1].ptr)
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, h, sa::tScriptOutput{0});
+            const int model = m_ScriptEngine.GetResult();
+            const auto& models = m_ModelInfo.m_Models;
+            auto it = std::find_if(models.begin(), models.end(), [model](const auto& entry)
+                                   { return entry.first >= 0 && entry.second == model; });
+            if (it == models.end())
+                return false;
+            a[1].Set(it->first);
+            break;
+        }
+        case COMMAND_IS_CAR_STOPPED:
+            test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_STOPPED, h));
+            break;
+        case COMMAND_IS_CAR_VISIBLY_DAMAGED:
+            test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_VISIBLY_DAMAGED, h));
+            break;
+        case COMMAND_IS_CAR_TYRE_BURST:
+            test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_TYRE_BURST, h, I(1)));
+            break;
+        case COMMAND_SET_TAXI_LIGHTS:
+            // SLUS 0x182A18 calls SetTaxiLight on this vehicle only.
+            if (!IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TAXI_LIGHTS, h, int(I(1) != 0));
+            break;
+        case COMMAND_SET_CAR_WATERTIGHT:
+        case COMMAND_SWITCH_CAR_SIREN:
+        case COMMAND_SET_UPSIDEDOWN_CAR_NOT_DAMAGED:
+            if (!IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_SET_CAR_WATERTIGHT ? sa::COMMAND_SET_CAR_WATERTIGHT :
+                                          d.op == COMMAND_SWITCH_CAR_SIREN ? sa::COMMAND_SWITCH_CAR_SIREN :
+                                                                             sa::COMMAND_SET_UPSIDEDOWN_CAR_NOT_DAMAGED,
+                                          h, I(1));
             break;
         case COMMAND_SET_CAR_STRONG:
             if (!(IsVehicleValid(h)))
@@ -207,8 +401,8 @@ namespace vcs
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_STUCK_CAR_CHECK, h, F(1), I(2));
             break;
         case COMMAND_REMOVE_STUCK_CAR_CHECK:
-            if (!(IsVehicleValid(h)))
-                return false;
+            // SLUS 0x254AB0 and SA 0x463B80 search the check table by handle.
+            // Cleanup still applies when the vehicle itself has left its pool.
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_STUCK_CAR_CHECK, h);
             break;
         case COMMAND_IS_CAR_STUCK:
@@ -271,7 +465,7 @@ namespace vcs
         case COMMAND_START_SCRIPT_FIRE:
             if (!a.at(3).ptr)
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_START_SCRIPT_FIRE, F(0), F(1), F(2), 0, 1, tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_START_SCRIPT_FIRE, F(0), F(1), F(2), 0, 1, sa::tScriptOutput{0});
             a[3].Set(m_ScriptEngine.GetResult());
             if (m_ScriptEngine.GetResult() != -1)
                 m_Fires.Register(m_ScriptEngine.GetResult(), t.m_nOwnerId);
@@ -290,7 +484,7 @@ namespace vcs
                 !m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR_AS_PASSENGER, h, m_Zones.PedType(I(1), I(2)),
-                                          model, I(3), tScriptOutput{0});
+                                          model, I(3), sa::tScriptOutput{0});
             savePed(4);
             break;
         }
@@ -313,7 +507,7 @@ namespace vcs
             if (!a.at(12).ptr || (I(4) != -1 && (model < 400 || model > 611)))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CAR_GENERATOR, F(0), F(1), F(2), F(3), model,
-                                          I(5), I(6), I(7), I(8), I(9), I(10), I(11), tScriptOutput{0});
+                                          I(5), I(6), I(7), I(8), I(9), I(10), I(11), sa::tScriptOutput{0});
             int id = m_ScriptEngine.GetResult();
             Require(id >= 0 && m_CarGenerators.insert(id).second, "car generator allocation");
             a[12].Set(id);
@@ -343,6 +537,85 @@ namespace vcs
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, h) &&
                  m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_IN_WATER, h));
             break;
+        case COMMAND_UNKNOWN_VEHICLE_COMMAND_532C:
+        {
+            // SLUS-21590 3D6DD0 reads CBoat + 420 bit 32. The hull loses
+            // contact during a jump before the propeller necessarily clears.
+            auto boat = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            test(boat && *reinterpret_cast<const int*>(boat + sa::addr::VehicleType) == 5 &&
+                 (boat[sa::addr::BoatFlags] & 1));
+            break;
+        }
+        case COMMAND_CREATE_ROPE_FOR_CAR:
+            return m_Winch.Create(*this, h, I(1), t.m_nOwnerId);
+        case COMMAND_DELETE_ROPE_FROM_CAR:
+            m_Winch.Remove(*this, h);
+            break;
+        case COMMAND_UNKNOWN_GET_OBJECT_FROM_CAR_COMMAND_7393:
+            a[1].Set(m_Winch.GetHook(h));
+            break;
+        case COMMAND_UNKNOWN_GET_OBJECT_FROM_CAR_COMMAND_8457:
+        case COMMAND_UNKNOWN_GET_CAR_FROM_CAR_COMMAND_7457:
+            a[1].Set(m_Winch.GetCargo(*this, h, d.op == COMMAND_UNKNOWN_GET_CAR_FROM_CAR_COMMAND_7457));
+            break;
+        case COMMAND_UNKNOWN_OBJECT_SET_COMMAND_5758:
+        case COMMAND_UNKNOWN_CAR_SET_COMMAND_5758:
+        {
+            const bool car = d.op == COMMAND_UNKNOWN_CAR_SET_COMMAND_5758;
+            if (I(1) && !(car ? IsVehicleValid(h) : IsObjectValid(h)))
+                return false;
+            m_Winch.SetEligible(h, car, I(1) != 0);
+            break;
+        }
+        case COMMAND_UNKNOWN_CAR_SET_COMMAND_9338:
+        {
+            // SLUS 0x3D8F10 sets bit 33 at +0x588. Bike parking and lean
+            // read it at 0x337BA4 and 0x33CC08. SA releases the stand itself.
+            auto car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            if (!car)
+                return false;
+            const int type = *reinterpret_cast<const int*>(car + sa::addr::VehicleSubType);
+            constexpr int bike = 9, bmx = 10;
+            if (type != bike && type != bmx)
+                return false;
+            auto& flags = car[sa::addr::BikeFlags];
+            flags = u8((flags & ~sa::addr::BikeOnSideStand) | ((I(1) & 1) ? sa::addr::BikeOnSideStand : 0u));
+            break;
+        }
+        case COMMAND_UNKNOWN_COMMAND_5271:
+        {
+            // SLUS 0x2D5188 takes control of an existing vehicle. SA 0715
+            // assigns the RC reference, driver state and engine, then defaults
+            // to chase cam. VCS selects a view and transition independently.
+            if (!IsVehicleValid(h) || !m_Player.m_bSpawned)
+                return false;
+            auto* car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h);
+            const auto type = *reinterpret_cast<const int*>(car + sa::addr::VehicleType);
+            constexpr int heli = 3, plane = 4, firstPerson = 16, chase = 18;
+            const int view = type == heli || type == plane ? chase : firstPerson;
+            m_Camera.CancelPan();
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_TAKE_REMOTE_CONTROL_OF_CAR, m_Player.m_nPlayer, h);
+            if (*reinterpret_cast<void**>(sa::addr::RemoteVehicle) != car)
+                return false;
+            // SA US 0x6B4BBC detonates any remote automobile on CarGunJustDown.
+            // VCS 03A7 only transfers control. Leave the pad available to SCM.
+            auto& disabled = *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonation);
+            if (m_nRemoteCar < 0)
+                m_bPreviousDisableDetonation = disabled;
+            m_nRemoteCar = h;
+            m_nRemoteOwner = t.m_nOwnerId;
+            disabled = true;
+            reinterpret_cast<void(__thiscall*)(void*, void*, int, int, int)>(sa::addr::TakeCameraControl)(
+                reinterpret_cast<void*>(sa::addr::TheCamera), car, view, I(1) ? 1 : 2, 1);
+            break;
+        }
+        case COMMAND_FIRE_HUNTER_GUN:
+            if (!IsVehicleValid(h))
+                return false;
+            // Both SLUS 0x3D62A0 and SA 0x48D3C7 gate fire on the vehicle's
+            // last shot plus 150 ms. Leave the cooldown and shot to SA.
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_FIRE_HUNTER_GUN, h);
+            break;
         case COMMAND_IS_CAR_IN_AIR_PROPER:
             test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_IN_AIR_PROPER, h));
             break;
@@ -352,10 +625,53 @@ namespace vcs
         {
             if (!IsVehicleValid(h) || !a[1].ptr)
                 return false;
-            auto op = d.op == COMMAND_GET_CAR_SPEED ? sa::COMMAND_GET_CAR_SPEED
-                    : d.op == COMMAND_GET_CAR_HEADING ? sa::COMMAND_GET_CAR_HEADING : sa::COMMAND_GET_DRIVER_OF_CAR;
-            m_ScriptEngine.ExecuteCommand(op, h, tScriptOutput{0});
-            a[1].Set(m_ScriptEngine.GetResult());
+            auto op = d.op == COMMAND_GET_CAR_SPEED     ? sa::COMMAND_GET_CAR_SPEED
+                      : d.op == COMMAND_GET_CAR_HEADING ? sa::COMMAND_GET_CAR_HEADING
+                                                        : sa::COMMAND_GET_DRIVER_OF_CAR;
+            m_ScriptEngine.ExecuteCommand(op, h, sa::tScriptOutput{0});
+            const int value = m_ScriptEngine.GetResult();
+            if (d.op == COMMAND_GET_DRIVER_OF_CAR && value > 0 && value != m_Player.m_nActor &&
+                !m_Peds.m_Peds.Contains(value))
+            {
+                if (const int type = m_Population.DriverType(h, value); type >= 0)
+                {
+                    m_Peds.m_Peds.Register(value, t.m_nOwnerId);
+                    m_Peds.m_State[value].scriptType = type;
+                }
+            }
+            a[1].Set(value);
+            break;
+        }
+        case COMMAND_UNKNOWN_CAR_SET_COMMAND_2872:
+        {
+            // 003D2248 multiplies both original handling values, never the last scaled pair.
+            // SA 0047D218 uses the same fields for SET_CAR_HEAVY.
+            auto car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            auto data = car ? *reinterpret_cast<u8**>(car + sa::addr::VehicleHandling) : nullptr;
+            if (!data || !std::isfinite(F(1)) || !std::isfinite(F(2)) || F(1) <= 0.f || F(2) <= 0.f)
+                return false;
+            const float mass = *reinterpret_cast<float*>(data + sa::addr::HandlingMass) * F(1);
+            const float turn = *reinterpret_cast<float*>(data + sa::addr::HandlingTurnMass) * F(2);
+            if (!std::isfinite(mass) || !std::isfinite(turn))
+                return false;
+            *reinterpret_cast<float*>(car + sa::addr::PhysicalMass) = mass;
+            *reinterpret_cast<float*>(car + sa::addr::PhysicalTurnMass) = turn;
+            break;
+        }
+        case COMMAND_APPLY_VISIBLE_DAMAGE_TO_CAR:
+        {
+            // SLUS 003D7E30 rolls once for each non-wheel component, 5 through 17.
+            auto car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            if (!car || *reinterpret_cast<int*>(car + sa::addr::VehicleType) != 0)
+                return false;
+            using Apply = bool(__thiscall*)(void*, void*, u8, float, float);
+            for (u8 component = 5; component <= 17; ++component)
+            {
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GENERATE_RANDOM_FLOAT_IN_RANGE, 0.f, 1.f, sa::tScriptOutput{0});
+                if (m_ScriptEngine.GetFloatResult(0) > .6f)
+                    reinterpret_cast<Apply>(sa::addr::ApplyVehicleDamage)(car + sa::addr::DamageManager, car,
+                                                                        component, 128.f, F(1));
+            }
             break;
         }
         case COMMAND_SET_CAR_HEAVY:
@@ -389,16 +705,20 @@ namespace vcs
         case COMMAND_GET_CAR_HEALTH:
             if (!IsVehicleValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_HEALTH, h, tScriptOutput{0});
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_HEALTH, h, sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult());
+            break;
+        case COMMAND_BOAT_STOP:
+            if (!IsVehicleValid(h))
+                return false;
+            m_Vehicles.m_Routes.erase(h);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_BOAT_STOP, h);
             break;
         case COMMAND_BOAT_GOTO_COORDS:
             if (!IsVehicleValid(h))
                 return false;
             m_Vehicles.m_Boats.insert(h);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_BOAT_GOTO_COORDS, h, F(1), F(2), F(3));
-            m_Scripts.m_Log << "BOAT " << h << " destination=" << F(1) << "," << F(2) << "," << F(3) << "\n"
-                            << std::flush;
             break;
         case COMMAND_SET_BOAT_CRUISE_SPEED:
             if (!IsVehicleValid(h))
@@ -410,10 +730,41 @@ namespace vcs
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ANCHOR_BOAT, h, I(1));
             break;
-        case COMMAND_START_CAR_FIRE:
+        case COMMAND_CAR_WANDER_RANDOMLY:
             if (!IsVehicleValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_START_CAR_FIRE, h, tScriptOutput{0});
+            if (m_Vehicles.StartCruise(*this, h))
+                break;
+            m_Vehicles.m_Routes[h].moving = false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CAR_WANDER_RANDOMLY, h);
+            break;
+        case COMMAND_SET_ALL_OCCUPANTS_OF_CAR_LEAVE_CAR:
+        {
+            if (!IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_MAXIMUM_NUMBER_OF_PASSENGERS, h, sa::tScriptOutput{0});
+            const auto count = m_ScriptEngine.GetResult();
+            if (count < 0 || count > 8)
+                return false;
+            for (int seat = -1; seat < count; ++seat)
+            {
+                if (seat == -1)
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_DRIVER_OF_CAR, h, sa::tScriptOutput{0});
+                else
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, h, seat, sa::tScriptOutput{0});
+                const int ped = m_ScriptEngine.GetResult();
+                if (ped > 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, ped))
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_LEAVE_ANY_CAR, ped);
+            }
+            break;
+        }
+        case COMMAND_START_CHAR_FIRE:
+        case COMMAND_START_CAR_FIRE:
+            if (d.op == COMMAND_START_CHAR_FIRE ? !IsPedValid(h) : !IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(d.op == COMMAND_START_CHAR_FIRE ? sa::COMMAND_START_CHAR_FIRE :
+                                                                           sa::COMMAND_START_CAR_FIRE,
+                                          h, sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult());
             if (m_ScriptEngine.GetResult() != -1)
                 m_Fires.Register(m_ScriptEngine.GetResult(), t.m_nOwnerId);
@@ -425,6 +776,11 @@ namespace vcs
 
         case COMMAND_IS_CAR_ON_FIRE:
             test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_ON_FIRE, h));
+            break;
+        case COMMAND_SET_CAR_CAN_BE_DAMAGED:
+            if (!IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_CAN_BE_DAMAGED, h, int(I(1) != 0));
             break;
         case COMMAND_SET_CAR_ONLY_DAMAGED_BY_PLAYER:
             if (!IsVehicleValid(h))
@@ -461,7 +817,7 @@ namespace vcs
         {
             int m = m_ModelInfo.GetModelId(h);
             Require(m >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, m),
-                    "missing Soldier vehicle " + std::to_string(h));
+                    "missing VCS vehicle " + std::to_string(h));
             for (auto it = m_Vehicles.m_Released.begin(); it != m_Vehicles.m_Released.end();)
             {
                 int old = it->first;
@@ -479,14 +835,24 @@ namespace vcs
                 }
                 it = m_Vehicles.m_Released.erase(it);
             }
-            const auto position = ResolveScriptGround(xyz(1));
+            // The VCS handle table is independent of SA MissionCleanUp. Load
+            // the spawn sector before the first suspension or ground query.
+            const auto spawn = xyz(1);
+            reinterpret_cast<void(__cdecl*)(const CVector&)>(sa::addr::EnsureCollisionInMemory)(spawn);
+            const auto position = ResolveScriptGround(spawn);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CAR, m, position.x, position.y, position.z,
-                                          tScriptOutput{0});
+                                          sa::tScriptOutput{0});
             int v = m_ScriptEngine.GetResult();
             Require(v > 0, "vehicle allocation");
+            m_ModelInfo.ApplyHandling(v);
             a[4].Set(v);
             m_Vehicles.m_Cars.Register(v, t.m_nOwnerId);
-            m_Vehicles.m_Routes[v].here = position;
+            auto& route = m_Vehicles.m_Routes[v];
+            route = {};
+            route.here = position;
+            // SLUS-21590 CREATE_CAR initializes both cruise fields to 20 at
+            // 0x3D04E4. A subsequent SET_CAR_CRUISE_SPEED replaces this value.
+            route.cruise = 20.f;
             if (HasExplicitHeight(position))
                 PlaceDeep(NativeEntity::Vehicle, v, position);
             m_Scripts.m_Log << "VEHICLE create vcs=" << h << " sa=" << m << " handle=" << v
@@ -496,10 +862,13 @@ namespace vcs
             break;
         }
         case COMMAND_DELETE_CAR:
+            if (h == m_nRemoteCar)
+                RestoreRemoteDetonation();
             m_Vehicles.m_HealthLimits.erase(h);
             m_Vehicles.m_Boats.erase(h);
             m_Vehicles.m_Released.erase(h);
             m_Vehicles.m_Routes.erase(h);
+            m_Winch.Remove(*this, h);
             if (m_Vehicles.m_Cars.Remove(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, h))
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_CAR, h);
             break;
@@ -525,20 +894,29 @@ namespace vcs
             // Reissuing a destination every frame must not reset the
             // current edge or snap the car back towards a passed junction.
             const auto destination = ResolveScriptGround(xyz(1));
-            if (route.moving && (route.to - destination).GetLength() < .01f)
+            if (route.moving && !route.cruising && (route.to - destination).GetLength() < .01f)
                 break;
+            route.cruising = false;
+            // A new VCS driving objective supersedes the previous car mission.
+            // SA's STOP_FOREVER keeps the handbrake on even as our path moves.
+            // The VCS graph supplies the route, so release SA's previous job
+            // before the route controller takes over. Keep temporary actions.
+            if (!m_Vehicles.m_Boats.contains(h))
+            {
+                auto car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h);
+                if (!car)
+                    return false;
+                if (car[sa::addr::VehicleCarMission])
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_MISSION, h, 0);
+            }
             route.here = GetPosition(h, true);
             route.to = destination;
+            // CAR_GOTO_COORDINATES raises a stopped cruise setting to one
+            // on a new destination (0x3D0AB8), after the duplicate check.
+            route.cruise = std::max(route.cruise, 1.f);
+            route.driver = -1;
             route.moving = true;
-            route.next = 0;
-            route.nodes.clear();
-            if (!m_Vehicles.m_Boats.contains(h) && (route.to - route.here).GetLength() > route.directDistance)
-            {
-                route.nodes = m_PathFind.FindRoute(route.here, route.to);
-                m_Scripts.m_Log << "ROUTE vehicle=" << h << " nodes=" << route.nodes.size() << " destination="
-                                << route.to.x << "," << route.to.y << "," << route.to.z << "\n";
-            }
-            route.straight = route.nodes.empty() || CPathFind::IsStraightRoute(route.here, route.to, route.nodes);
+            route.Rebuild(*this, h);
             auto aim = route.straight ? route.to : route.nodes.front();
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, h, (aim - route.here).Heading());
             break;
@@ -572,7 +950,7 @@ namespace vcs
             Require(IsVehicleValid(h) && m_ModelInfo.GetModelId(I(2)) > 0, "bad driver");
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR_INSIDE_CAR, h, m_Zones.PedType(I(1), I(2)),
                                           m_ModelInfo.GetModelId(I(2)),
-                                          tScriptOutput{0});
+                                          sa::tScriptOutput{0});
             savePed(3);
             break;
         case COMMAND_GET_OFFSET_FROM_CAR_IN_WORLD_COORDS:
@@ -582,10 +960,10 @@ namespace vcs
             m_ScriptEngine.ExecuteCommand(d.op == COMMAND_GET_OFFSET_FROM_CAR_IN_WORLD_COORDS
                                               ? sa::COMMAND_GET_OFFSET_FROM_CAR_IN_WORLD_COORDS
                                               : sa::COMMAND_GET_OFFSET_FROM_CHAR_IN_WORLD_COORDS,
-                                          h, F(1), F(2), F(3), tScriptOutput{0}, tScriptOutput{1},
-                                          tScriptOutput{2});
+                                          h, F(1), F(2), F(3), sa::tScriptOutput{0}, sa::tScriptOutput{1},
+                                          sa::tScriptOutput{2});
             for (int i = 0; i < 3; i++)
-                a[4 + i].Set(SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(i)));
+                a[4 + i].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(i)));
             break;
 
         default:
@@ -593,4 +971,4 @@ namespace vcs
         }
         return true;
     }
-} // namespace vcs
+} // namespace stories

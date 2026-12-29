@@ -2,7 +2,7 @@
 #include <array>
 #include <cstddef>
 
-namespace vcs
+namespace stories
 {
     class CPedLighting
     {
@@ -18,4 +18,4 @@ namespace vcs
 
         static bool Prepare(tLights& lights, std::size_t extraCount);
     };
-} // namespace vcs
+} // namespace stories

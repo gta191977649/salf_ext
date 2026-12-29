@@ -1,9 +1,11 @@
 #include "World/Garages.h"
+#include "Game/VCS/ScriptCommands.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
 
-namespace vcs
+namespace stories
 {
+    using enum stories::vcs::eScriptCommands;
     namespace
     {
         using namespace sa::addr;
@@ -12,7 +14,9 @@ namespace vcs
         struct tGarage
         {
             float x, y, z, ax, ay, bx, by, top, width, depth;
-            u8 bounds[0x40 - 40];
+            u8 bounds[0x38 - 40];
+            float doorPosition;
+            u32 timeToOpen;
             void* target;
             char name[8];
             u8 type, door, flags, original;
@@ -23,6 +27,15 @@ namespace vcs
         tGarage* Native(int id)
         {
             return reinterpret_cast<tGarage*>(GarageArray) + id;
+        }
+
+        void ClearTarget(tGarage* garage)
+        {
+            if (!garage->target)
+                return;
+            // SA 1.0 0x447C40 registers a new pointer but does not unlink the previous one.
+            reinterpret_cast<void(__thiscall*)(void*, void**)>(CleanUpOldReference)(garage->target, &garage->target);
+            garage->target = nullptr;
         }
 
         int& Count()
@@ -89,13 +102,13 @@ namespace vcs
             if (it->native != Count() - 1 || std::memcmp(g->name, "VCSG", 4))
                 break;
             g->type = g->original = 0;
-            g->target = nullptr;
+            ClearTarget(g);
             g->name[0] = 0;
             --Count();
         }
     }
 
-    void CGarages::RestoreDefinitions(CScriptVM& live, u32 index, std::ostream& log)
+    void CGarages::RestoreDefinitions(scm::CScriptVM& live, u32 index, std::ostream& log)
     {
         // Old saves have script variables but no native SA garages. The disc skips
         // their initializer on load. Recognize a self-contained garage declaration
@@ -103,7 +116,7 @@ namespace vcs
         if (!m_Slots.empty())
             return;
         const auto& image = live.m_Image;
-        CRunningScript thread;
+        scm::CRunningScript thread;
         thread.m_nMissionId = int(index);
         thread.m_nCurrentIP = image.m_Offsets.at(index);
         const auto end = image.m_Offsets.at(index + 1);
@@ -139,8 +152,8 @@ namespace vcs
         if (!count || thread.m_nCurrentIP != exit || read().op != COMMAND_TERMINATE_THIS_SCRIPT ||
             thread.m_nCurrentIP != end)
             return;
-        auto init = std::make_unique<CScriptVM>(image);
-        init->m_Engine = [&](CRunningScript& t, const tScriptCommand& d)
+        auto init = std::make_unique<scm::CScriptVM>(image);
+        init->m_Engine = [&](scm::CRunningScript& t, const scm::tScriptCommand& d)
         {
             if (!ProcessCommand(t, d, log))
                 return false;
@@ -152,14 +165,14 @@ namespace vcs
             return true;
         };
         auto& script = init->StartNewScript(image.m_Offsets[index], int(index));
-        while (init->ProcessNextCommand(script) == CScriptVM::Continue)
+        while (init->ProcessNextCommand(script) == scm::CScriptVM::Continue)
         {
         }
         Require(script.m_bFinished && m_Slots.size() == count, "garage definitions incomplete");
         log << "SAVE garages rebuilt=" << count << " script=" << script.m_Name << "\n" << std::flush;
     }
 
-    bool CGarages::ProcessCommand(CRunningScript& t, const tScriptCommand& d, std::ostream& log)
+    bool CGarages::ProcessCommand(scm::CRunningScript& t, const scm::tScriptCommand& d, std::ostream& log)
     {
         auto& a = d.args;
         if (d.op == COMMAND_SET_GARAGE)
@@ -199,6 +212,53 @@ namespace vcs
             return false;
         switch (d.op)
         {
+        case COMMAND_SET_TARGET_CAR_FOR_MISSION_GARAGE:
+        {
+            const int handle = a.at(1).AsInt();
+            auto* car = handle < 0 ? nullptr : reinterpret_cast<void*(__cdecl*)(int)>(GetVehicle)(handle);
+            if (!car && handle >= 0)
+                return false;
+            ClearTarget(g);
+            reinterpret_cast<void(__cdecl*)(short, void*)>(SetMissionGarageTarget)(short(slot.native), car);
+            return true;
+        }
+        case COMMAND_CAR_INSIDE_GARAGE:
+            // SLUS 0x25D338 tests the completed drop-off state, even after the car is removed.
+            t.UpdateCompareFlag(g->door == 5, d.neg);
+            return true;
+        case COMMAND_GARAGE_CONTAIN_CAR:
+        {
+            const int handle = a.at(1).AsInt();
+            auto* car = handle < 0 ? nullptr : reinterpret_cast<void*(__cdecl*)(int)>(GetVehicle)(handle);
+            const auto inside = reinterpret_cast<bool(__cdecl*)(short, void*)>(IsCarWithinGarageArea);
+            t.UpdateCompareFlag(car && inside(short(slot.native), car), d.neg);
+            return true;
+        }
+        case COMMAND_IS_GARAGE_OPEN:
+            // SLUS 0x25D428 counts the waiting-for-exit state as open.
+            t.UpdateCompareFlag(g->door == 1 || g->door == 4, d.neg);
+            return true;
+        case COMMAND_IS_GARAGE_CLOSED:
+            t.UpdateCompareFlag(g->door == 0, d.neg);
+            return true;
+        case COMMAND_LOCK_GARAGE:
+        {
+            // SLUS 0x25CD30 closes immediately, then starts opening on unlock.
+            constexpr u8 Inactive = 2, Closed = 0, Opening = 3;
+            if (a.at(1).AsInt())
+            {
+                g->flags |= Inactive;
+                g->door = Closed;
+                g->doorPosition = 0.f;
+                g->timeToOpen = *reinterpret_cast<const u32*>(TimeInMilliseconds) + 2000;
+            }
+            else
+            {
+                g->flags &= ~Inactive;
+                g->door = Opening;
+            }
+            return true;
+        }
         case COMMAND_OPEN_GARAGE:
         case COMMAND_CLOSE_GARAGE:
             reinterpret_cast<void(__thiscall*)(tGarage*)>(
@@ -217,7 +277,7 @@ namespace vcs
             int type = HostType(a.at(1).AsInt());
             if (type < 0)
                 return false;
-            g->target = nullptr;
+            ClearTarget(g);
             reinterpret_cast<void(__cdecl*)(short, u8)>(ChangeGarageType)(short(slot.native), u8(type));
             return g->type == type;
         }
@@ -231,4 +291,4 @@ namespace vcs
         log << "GARAGE id=" << id << " capacity=" << slot.capacity << " swing=" << bool(g->flags & 8) << "\n";
         return true;
     }
-} // namespace vcs
+} // namespace stories

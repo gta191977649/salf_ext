@@ -1,12 +1,10 @@
 """Compile the PS2 world catalog to native SA placements, tier links and object profiles."""
 from collections import Counter,defaultdict
-import math,json,re,xml.etree.ElementTree as ET
-from pathlib import Path
+import math,json,re
 from tools.Assets.disc import check,ROOT
 from tools.Build.sandbox import SOURCE
 
 OUT=ROOT/'build/city'
-ROUTES=Path('D:/dev/MTA-VCS/mods/deathmatch/resources/[vcs]/vcs/portals.xml')
 def assign_lods(rows):
     by_model=defaultdict(list)
     far=set()
@@ -47,7 +45,8 @@ def assign_lods(rows):
         batches[-1].extend(block)
     return batches
 
-def physical(rows):
+def physical(rows, source=SOURCE, output=OUT):
+    SOURCE, OUT = source, output
     ide={}
     for path in (SOURCE/'data').rglob('*.ide'):
         for i,name in re.findall(r'(?im)^\s*(\d+)\s*,\s*(\w+)',path.read_text('latin1')):
@@ -61,7 +60,7 @@ def physical(rows):
         oid=p['objectData'];root=p['root']
         # Inert 99999-mass foliage takes no impulses. Stream it as static scenery
         # to keep the 2500 native dummies available for doors and dynamic props.
-        if oid==0 and not root:kind='static_object'
+        if oid==0 and not root and not p.get('garageDoor'):kind='static_object'
         elif oid<0 and not root:kind='building'
         else:
             base=donors.get(ide.get(root,''),[])
@@ -70,6 +69,10 @@ def physical(rows):
                 mass,turn,drag,bounce,buoy,uproot,mult,damage,response,camera,boom,_=p['properties']
                 args[:7]=[f'{v:.6g}'for v in (mass,turn,drag,bounce,.8*mass/buoy if buoy else 50,uproot,mult)]
                 if not base:args[7:11]=[str(20 if damage else 0),str(response if response<=5 else 0),str(int(bool(camera))),str(int(bool(boom)))]
+            if p.get('garageDoor'):
+                # CObject::ProcessGarageDoorBehaviour needs a streamed dummy
+                # and the SA garage door collision response, including swing doors.
+                args[7:11] = ['0', '4', '1', '0']
             if 'hitPoints' in p:
                 args[7]='20';args[8]='0';args[6]=f"{100/max(1,p['hitPoints']):.6g}"
             if int(args[7])==200 and not p['fragments']:args[7]='20'
@@ -82,12 +85,13 @@ def physical(rows):
     (OUT/'object.dat').write_text(''.join(f'{k} {v}\n' for k,v in groups.items())+'*\n',encoding='ascii')
     return counts
 
-def compile_world():
+def compile_world(*, output=OUT, source=SOURCE, entrances=None):
+    OUT = output
     world=json.loads((OUT/'world.json').read_text())
     rows=world['placements']
     from tools.Assets.ide import definitions
     (OUT/'city.ide').write_text(definitions(world['models'].values()),encoding='ascii')
-    counts=physical(rows)
+    counts=physical(rows, source, output)
     batches=assign_lods(rows)
     scopes={p['dim'] for p in rows}
     office=next(d for h,s,d,m,*rest in world['swaps'] if m==6466)
@@ -124,26 +128,14 @@ def compile_world():
     with (OUT/'rooms.tsv').open('w') as f:
         for h,state,dim,mid,x,y,z,r in world['swaps']:
             print(h,state,areas[dim],x,y,z,r,file=f)
-    # Use the local VCS project's PS2 portal registry only for paired landing
-    # coordinates. Do not mount any external map or infer unverified destinations.
-    coverage=json.loads((ROUTES.parent/'portal-coverage.json').read_text())
-    logical=areas.copy()
-    for shop in coverage['shops']+coverage['kingKnuts']:
-        check(any(r['model']==shop['model'] and r['dim']==shop['sourceDimension'] for r in rows),'invalid room alias')
-        logical[shop['dimension']]=areas[shop['sourceDimension']]
-    # Some entries deliberately share a single interior model. Match the
-    # inbound endpoint to its actual PS2 template, retaining the return door.
-    shared={s['id']:s['portals'][1] for s in coverage['kingKnuts'] if s.get('reusesDowntownInterior')}
-    ignored=[];routes=[]
-    for pair in ET.parse(ROUTES).getroot():
-        if len(pair)!=2 or any(int(node.get('dimension','0')) not in logical for node in pair):
-            ignored.append(pair.get('id'));continue
-        if pair.get('id') in shared:
-            pair[1].attrib.update(shared[pair.get('id')])
-        for a,b in (pair,list(reversed(pair))):
-            def area(p):return logical[int(p.get('dimension','0'))]
-            routes.append([pair.get('id'),area(a),*[float(a.get(k)) for k in ('x','y','z','width','depth','yaw')],
-                           area(b),*[float(b.get(k))for k in ('spawnX','spawnY','floorZ','heading')]])
+    if entrances is None:
+        from tools.Installer.world import entrances as disc_entrances
+        import subprocess
+        scan = subprocess.check_output([ROOT / 'build/scm.exe', 'scan', ROOT / 'build/disc', 'all'])
+        routes, ignored = disc_entrances(scan, world['swaps'], areas, rows)
+    else:
+        routes, ignored = entrances(areas, rows)
+    check(routes and len(routes) % 2 == 0, 'Missing paired entrances')
     (OUT/'enex.tsv').write_text(''.join(' '.join(map(str,line))+'\n' for line in routes))
     (OUT/'placements.json').write_text(json.dumps(rows,separators=(',',':')))
     info=dict(ipl=files,placements=len(rows),classes=counts,links=sum(r['lod']!=-1 for r in rows),

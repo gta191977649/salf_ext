@@ -4,8 +4,8 @@ $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $lab=(Resolve-Path -LiteralPath 'build\sandbox').ProviderPath
 if ($lab -ne 'D:\dev\salf_ext\build\sandbox'){throw 'Unexpected lab'}
-$exe=Join-Path $lab 'SALF-VCS.exe'
-$proc=Get-Process -Name SALF-VCS -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
+$exe=Join-Path $lab 'SALF-STORIES.exe'
+$proc=Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
 if (!$proc){throw 'Start the full regression with .\run.ps1 -Probe first'}
 $deadline=(Get-Date).AddSeconds($TimeoutSeconds)
 while ((Get-Date) -lt $deadline){

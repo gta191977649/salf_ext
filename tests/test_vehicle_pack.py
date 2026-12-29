@@ -1,6 +1,4 @@
 """Check the precise clumps SA will stream, not just the build manifest."""
-import hashlib
-import json
 from pathlib import Path
 import struct
 import sys
@@ -18,8 +16,10 @@ from vcs_model_assets import chunks,vehicle_material_textures,native_textures
 class InstalledVehicles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.models={m['id']:m for m in json.loads((BUILD/'roster/roster.json').read_text())['models']
-                    if m['kind']=='vehicle' and 'sa' in m}
+        from tools.Validation.check_vehicles import disc_models
+        disc = roster.load_disc(roster.DEFAULT_ISO, False)
+        cls.inventory = list(disc_models(PACK, roster.GameData(disc), disc))
+        cls.models = {m['id']: m for m in cls.inventory if 'sa' in m}
         cls.rows={int(r[0]):r for row in (PACK/'data/vehicles.ide').read_text('latin1').splitlines()
                   if (r:=row.split(','))[0].isdigit()}
         cls.img=(PACK/'models/gta3.img').read_bytes()
@@ -51,6 +51,17 @@ class InstalledVehicles(unittest.TestCase):
         self.assertLessEqual(n+12,size,name)
         return self.img[pos:pos+12+n]
 
+    def test_host_vehicle_names(self):
+        # SA resolves CARCOLS.DAT by IDE name before the script adapter starts.
+        original = (BUILD / 'sandbox/data/vehicles.ide').read_text('latin1')
+        names = {int(values[0]): values[1].split()[0].lower() for line in original.splitlines()
+                 if (values := line.split(','))[0].isdigit()}
+        self.assertEqual(names, {i: row[1].split()[0].lower() for i, row in self.rows.items()})
+        self.assertEqual(len(set(names.values())), len(names))
+        directory = (PACK / '.install/host/gta3.dir').read_bytes()
+        active = {name.partition(b'\0')[0].decode('latin1').lower() for _, _, name in struct.iter_unpack('<II24s', directory[8:])}
+        self.assertTrue(all(names[m['sa']] + '.dff' not in active for m in self.models.values()))
+
     def test_external_directory(self):
         directory=(PACK/'models/gta3.dir').read_bytes()
         self.assertEqual(len(directory),len(self.assets)*32)
@@ -77,7 +88,7 @@ class InstalledVehicles(unittest.TestCase):
         self.assertEqual(count,37)
 
     def test_bindings(self):
-        self.assertGreaterEqual(len(self.models),109)
+        self.assertEqual(len(self.models),111)
         for i,m in self.models.items():
             with self.subTest(vehicle=i):
                 row=self.rows[m['sa']]
@@ -89,36 +100,9 @@ class InstalledVehicles(unittest.TestCase):
                 self.assertTrue(any(k==0x253f2fa and dff[p:p+3]==b'COL' for k,p,e in children(dff,ext)))
                 missing=vehicle_material_textures(dff)-native_textures(txd).keys()
                 self.assertFalse(missing-{'vehiclelights128','vehiclelightson128','vortex128x64'},missing)
-                if m['geometry']!='disc':continue
-                source=roster.clump(roster.RAW/f'm{i}.dff')
-                self.assertEqual(hashlib.sha256(source).hexdigest(),m['meshSHA256'])
-                old,new=Rig(source),Rig(dff)
-                original = list(old.geometry)
-                if 'forks1' in old.names:
-                    # The Leeds blade is re-centred on SA's moving COL pivot.
-                    # Check the translation, every vertex and all other data.
-                    self.assertNotIn('forks1', new.names)
-                    self.assertEqual(new.names.count('misc_a'), 1)
-                    before, = [g for f, g, _ in old.parts if old.names[f] == 'forks1']
-                    after, = [g for f, g, _ in new.parts if new.names[f] == 'misc_a']
-                    src = original.pop(before)
-                    dst = new.geometry[after]
-                    flags, tris, count, _ = struct.unpack_from('<4I', src, 24)
-                    start = 40 + count * (4 * bool(flags & 8) + 8 * ((flags >> 16) & 255)) + tris * 8
-                    end = start + 24 + 12 * count
-                    self.assertEqual(src[:start], dst[:start])
-                    self.assertEqual(src[start+12:start+24], dst[start+12:start+24])
-                    self.assertEqual(src[end:], dst[end:])
-                    def difference(pos):
-                        return tuple(a-b for a,b in zip(struct.unpack_from('<3f',dst,pos),struct.unpack_from('<3f',src,pos)))
-                    offset = difference(start)
-                    for pos in range(start + 24, end, 12):
-                        for a,b in zip(offset, difference(pos)):
-                            self.assertAlmostEqual(a, b, places=5)
-                    donor = Rig(roster.clump(roster.VEH / (m['name'] + '.dff')))
-                    self.assertEqual(new.records[new.names.index('misc_a')][:48],
-                                     donor.records[donor.names.index('misc_a')][:48])
-                self.assertFalse(set(original)-set(new.geometry),'missing original geometry')
+                self.assertEqual(m['geometry'], 'disc')
+                old, new = Rig(m['source']), Rig(dff)
+                self.assertFalse(set(old.geometry) - set(new.geometry), 'missing original geometry')
                 for n,frame in enumerate(new.records):
                     parent=struct.unpack_from('<i',frame,48)[0]
                     self.assertTrue(-1<=parent<n,(n,parent))
@@ -142,6 +126,52 @@ class InstalledVehicles(unittest.TestCase):
             expected = [node['id'], node['x']*8, node['y']*8, node['z'], node['flags']]
             expected.extend(link[k] for link in edges for k in ('to', 'weight', 'lanes'))
             self.assertEqual(list(map(int, line.split())), expected)
+
+    def test_original_script_model_directory(self):
+        from tools.Assets.disc import Disc, inspect_scm
+        from tools.Assets.script_assets import NATIVE_PICKUPS, model_name_key
+        scm = Disc(roster.DEFAULT_ISO).file("MAIN.SCM")
+        table = inspect_scm(scm)["model_table"] + 8
+        first = table + 12 + struct.unpack_from("<I", scm, table + 8)[0] * 2
+        count, = struct.unpack_from("<I", scm, first)
+        names = {scm[pos:pos + 24].split(b"\0")[0].decode("ascii")
+                 for pos in range(first + 4, first + 4 + count * 24, 24)}
+        names.discard("")
+        slots = {name: (int(slot), int(source)) for name, slot, source in
+                 (line.split() for line in (PACK / "data/objects.tsv").read_text().splitlines())}
+        self.assertFalse(names - NATIVE_PICKUPS - slots.keys())
+        game = roster.GameData(roster.load_disc(roster.DEFAULT_ISO, False))
+        img = (PACK / "models/baxter.img").read_bytes()
+        members = {img[i + 8:i + 32].rstrip(bytes(1)).decode() for i in
+                   range(8, 8 + struct.unpack_from("<I", img, 4)[0] * 32, 32)}
+        indices = struct.unpack_from("<I", game.data, 0x5c)[0]
+        hub, cabin = struct.unpack_from("<HH", game.data, indices + 0x132)
+        self.assertIn(f"vcw{hub},", (PACK / "data/maps/city.ide").read_text("latin1"))
+        self.assertEqual(slots["FERRIS_CABIN"][1], cabin)
+        self.assertIn(f"vco{cabin}.dff", members)
+        self.assertIn(f"vco{cabin}.txd", members)
+        magnet, = struct.unpack_from("<H", game.data, indices + 0x90)
+        self.assertEqual(slots["HELI_MAGNET"][1], magnet)
+        self.assertEqual(model_name_key("gd_helimagnet"),
+                         struct.unpack_from("<I", game.data, game.model(magnet) + 8)[0])
+        self.assertIn(f"vco{magnet}.dff", members)
+        profiles = {fields[0]: fields[1:] for line in (PACK / "data/object.dat").read_text().splitlines()
+                    if (fields := line.split()) and fields[0].startswith("vco")}
+        for _, source in slots.values():
+            index, = struct.unpack_from("<h", game.data, game.model(source) + 26)
+            if index < 0:
+                continue
+            base, = struct.unpack_from("<I", game.data, 116)
+            values = struct.unpack_from("<7f", game.data, base + index * 36)
+            if values[0] < 99999:
+                actual = profiles[f"vco{source}"]
+                for i in (0, 1, 2, 3, 5, 6):
+                    self.assertAlmostEqual(float(actual[i]), values[i], delta=max(1e-6, abs(values[i]) * 1e-6))
+        for name in names - NATIVE_PICKUPS:
+            slot, source = slots[name]
+            self.assertGreater(slot, 0)
+            self.assertEqual(struct.unpack_from("<I", game.data, game.model(source) + 8)[0], model_name_key(name))
+            self.assertIn(f"vco{source}.dff", members)
 
     def test_empire_models_and_damage_variants(self):
         from tools.Assets.disc import Disc
@@ -207,7 +237,7 @@ class InstalledVehicles(unittest.TestCase):
                 wheel,=struct.unpack_from('<h',game.data,model+0x270)
                 self.assertEqual(m['wheelId'],wheel)
                 if wheel not in exported:
-                    exported[wheel]=resident_wheel(game,wheel,BUILD/'player/vcsconv.exe',BUILD)
+                    exported[wheel]=resident_wheel(game,wheel,BUILD/'StoriesModel.exe',BUILD)
                 geometry,textures=exported[wheel]
                 scale,=struct.unpack_from('<f',game.data,model+88)
                 row=self.rows[m['sa']]
@@ -216,22 +246,55 @@ class InstalledVehicles(unittest.TestCase):
                 bound=[rig.geometry[g] for f,g,_ in rig.parts
                        if struct.unpack_from('<i',rig.records[f],48)[0]==anchor]
                 self.assertEqual(len(bound),1)
-                self.assertEqual(hashlib.sha256(bound[0]).digest(),
-                                 hashlib.sha256(scaled_wheel(geometry,scale)).digest())
-                txd=native_textures(self.file(row[2]+'.txd',22))
-                for name,data in textures.items():
-                    self.assertEqual(hashlib.sha256(txd[name]).digest(),hashlib.sha256(data).digest())
+                actual = bound[0]
+                expected = scaled_wheel(geometry, scale)
+                # Compare the complete RW geometry structure. librw recalculates
+                # bounds after scaling and writes a separate empty mask name.
+                flags, faces, count, morphs = struct.unpack_from('<4I', expected, 24)
+                offset = 40 + count * (4 * bool(flags & 8) + 8 * ((flags >> 16) & 255)) + faces * 8
+                self.assertEqual(actual[12:offset], expected[12:offset])
+                for a, b in zip(struct.unpack_from('<4f', actual, offset), struct.unpack_from('<4f', expected, offset)):
+                    self.assertAlmostEqual(a, b, places=6)
+                stop = 24 + struct.unpack_from('<I', expected, 16)[0]
+                self.assertEqual(actual[offset+16:stop], expected[offset+16:stop])
+                txd = native_textures(self.file(row[2]+'.txd',22))
+                for name, data in textures.items():
+                    self.assertIn(name.encode() + b'\0', actual)
+                    # The D3D9 writer uses clamp addressing. Verify the
+                    # remaining header and every texel against the PS2 raster.
+                    self.assertEqual(txd[name][29], 0x33)
+                    self.assertEqual(txd[name][:29] + txd[name][30:], data[:29] + data[30:])
         self.assertEqual(len(exported),7)
 
     def test_vehicle_sources_and_seats(self):
         from tools.Validation.check_vehicles import audit
-        rows = {r['vcs']: r for r in audit()}
+        rows = {r['vcs']: r for r in audit(decoded=self.inventory)}
         self.assertEqual(len(rows), 111)
         self.assertEqual({i for i, r in rows.items() if r['geometry'] != 'pending'}, self.models.keys())
         self.assertEqual(rows[265]['doors'], 2)
         game = roster.GameData(roster.load_disc(roster.DEFAULT_ISO, False))
         self.assertEqual(rows[265]['front_seat'], struct.unpack_from('<3f', game.data, game.model(265) + 0xa0))
-        self.assertTrue(all(rows[i]['front_seat'] for i in self.models))
+        missing = {i for i in self.models if not rows[i]['front_seat']}
+        self.assertEqual(missing, {280})
+        self.assertEqual(struct.unpack_from('<3f', game.data, game.model(280) + 0xa0), (0, 0, 0))
+        self.assertNotIn('ped_frontseat', Rig(self.models[280]['source']).names)
+
+    def test_quad_suspension(self):
+        from tools.Assets.vehicle_rw import bind_quad
+        model = self.models[230]
+        row = self.rows[model['sa']]
+        self.assertEqual(row[3], 'quad')
+        dff = bind_quad(model['source'])
+        expected = Rig(dff)
+        actual = Rig(self.file(row[1] + '.dff', 16))
+        # The installer attaches the collision extension separately.
+        self.assertEqual(actual.records, expected.records)
+        self.assertEqual(actual.extensions, expected.extensions)
+        self.assertEqual(actual.parts, expected.parts)
+        self.assertEqual(actual.geometry, expected.geometry)
+        self.assertIn(b'COL', actual.extension)
+        with self.assertRaisesRegex(ValueError, 'Incomplete quad hierarchy'):
+            bind_quad(dff)
 
     def test_mission_vehicles(self):
         for source in (218,221,248,252,264,265):

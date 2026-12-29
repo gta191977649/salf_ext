@@ -3,7 +3,7 @@
 #include "Core/Vector.h"
 
 #include "Platform/SA/ScriptEngine.h"
-namespace vcs
+namespace stories
 {
     class CObject
     {
@@ -17,15 +17,24 @@ namespace vcs
             float health = 0.f, targetRadius = 0.f;
             bool acknowledged = false, frozen = false;
             uint64_t vcsFlags = 0;
+
+            constexpr bool IsDestroyed(float currentHealth, u32 objectFlags, u8 entityFlags) const
+            {
+                constexpr u32 broken = 1u << 10;
+                constexpr u8 visibleOrCollidable = 0x81;
+                return health > 0.f && currentHealth <= 0.f && (objectFlags & broken) &&
+                       !(entityFlags & visibleOrCollidable);
+            }
         };
         std::map<int, tState> m_State;
         CScriptHandles m_Objects;
         void UpdateScenery(int area, unsigned dt, std::ostream& log);
         void RestoreScenery();
         void ProcessAttachments();
-        void ProcessForklift(CScriptEngine& engine, u8* car);
-        static bool GetAttachmentPoint(int actor, int bone, CVector offset, CVector& result);
-        bool IsValid(CScriptEngine& sa, int h) const;
+        void ProcessForklift(sa::CScriptEngine& engine, u8* car);
+        static bool GetAttachmentPoint(int actor, int bone, CVector offset, CVector& result, bool firstAttachment = false);
+        bool Exists(sa::CScriptEngine& sa, int h) const;
+        bool IsValid(sa::CScriptEngine& sa, int h) const;
 
     private:
         struct tScenery
@@ -37,4 +46,4 @@ namespace vcs
         std::map<int, tScenery> m_Scenery;
         unsigned m_nSceneryDelay = 0;
     };
-} // namespace vcs
+} // namespace stories

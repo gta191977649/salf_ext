@@ -1,6 +1,6 @@
 #include "Installer/TextureConverter.h"
-#include "Installer/TimeCycleConverter.h"
-namespace vcs::install
+
+namespace stories::install
 {
     Bytes Raster(View data, size_t header, unsigned expected, unsigned height)
     {
@@ -25,13 +25,26 @@ namespace vcs::install
         return bgra;
     }
 
+    Bytes GameTextMetrics(View game)
+    {
+        // The US GameText descriptor stores two counts, cell width and line height.
+        // The main glyph table follows a relocatable pointer at +8 (SLUS 0x3E5D98).
+        constexpr size_t font = 0x4CB998;
+        Require(NameAt(game, font + 44, 16) == "GameText" && Word(game, font) == 0x400C3 &&
+                    Word(game, font + 4) == 0x170013, "invalid PS2 GameText descriptor");
+        const size_t offset = Word(game, font + 8), size = (Word(game, font) & 0xFFFF) * 14;
+        Require(offset <= game.size() && size <= game.size() - offset, "truncated PS2 GameText table");
+        const auto glyphs = game.subspan(offset, size);
+        return Bytes(glyphs.begin(), glyphs.end());
+    }
+
     Bytes Splash(CISOReader& disc, unsigned index)
     {
         Require(index < SplashCount, "invalid loading screen index");
         auto id = std::to_string(index);
         auto image = disc.Read(disc.Find("SPLASH/LOADSC" + id + ".XTX"));
-        Require(image.size() == 263372 && NameAt(image, 0, 4) == "xet" &&
-                    NameAt(image, 0x60, 32) == "loadsc" + id, "loading screen texture");
+        Require(image.size() == 263372 && NameAt(image, 0, 4) == "xet" && NameAt(image, 0x60, 32) == "loadsc" + id,
+                "loading screen texture");
         return Raster(image, 0x40, 512);
     }
 
@@ -90,7 +103,8 @@ namespace vcs::install
             // The US particle bank has two distinct footprint rasters with the same key.
             if (head == 0x761f8 && name == "footprint" && names.contains(name))
                 name = "footprint2";
-            Require(!name.empty() && names.insert(name).second && names.size() <= expected, "duplicate HUD texture");
+            Require(!name.empty() && names.insert(name).second && names.size() <= expected,
+                    "duplicate HUD texture");
             auto raster = Word(source, link - 8);
             Require(raster <= source.size() - 16, "invalid HUD raster");
             auto flags = Word(source, raster + 12);
@@ -107,7 +121,7 @@ namespace vcs::install
 
     tRadarAssets RadarIcons(CISOReader& disc, const Text& labels)
     {
-        auto game = ReadGameData(disc);
+        auto game = disc.GameData();
         auto exe = disc.Read(disc.Find("SLUS_215.90"));
         Require(Hash256(exe) == exeHash, "unexpected VCS radar table");
         // The USA HUD texture list is circular. Links point eight bytes into RslTexture.
@@ -122,8 +136,8 @@ namespace vcs::install
         unsigned count = 0;
         for (u32 link = Word(game, head); link != head; link = Word(game, link))
         {
-            Require(++count < 256 && link >= 8 && link <= game.size() - 40 &&
-                    Word(game, link - 4) == head - 8, "bad HUD texture link");
+            Require(++count < 256 && link >= 8 && link <= game.size() - 40 && Word(game, link - 4) == head - 8,
+                    "bad HUD texture link");
             rasters.emplace(normalise(NameAt(game, link + 8, 32)), Word(game, link - 8));
         }
 
@@ -135,7 +149,7 @@ namespace vcs::install
             // SLUS-21590 binds CSprite2d entries in order using four-word records.
             size_t pc = 0x11ab8 + (id - 1) * 16;
             Require(Word(exe, pc) == 0x3c05004a && Word(exe, pc + 4) == 0x260419ec + id * 4 &&
-                    Word(exe, pc + 8) == 0x0c0f7ef2 && Word(exe, pc + 12) >> 16 == 0x24a5,
+                        Word(exe, pc + 8) == 0x0c0f7ef2 && Word(exe, pc + 12) >> 16 == 0x24a5,
                     "unexpected radar sprite record");
             auto name = normalise(NameAt(exe, 0x3a1000 + int16_t(Word(exe, pc + 12)), 32));
             auto it = rasters.find(name);
@@ -149,8 +163,7 @@ namespace vcs::install
                 Append(body, View(image).subspan(28, image.size() - 40));
                 loaded++;
             }
-            int legend = id == 30 ? 54 : id == 31 ? 55 : id >= 35 && id <= 47 ? id - 1 :
-                         id <= 29 ? int(id) : -1;
+            int legend = id == 30 ? 54 : id == 31 ? 55 : id >= 35 && id <= 47 ? id - 1 : id <= 29 ? int(id) : -1;
             auto key = std::string("LG_") + (legend < 10 ? "0" : "") + std::to_string(legend);
             index << id << '\t' << name << '\t' << (it != rasters.end()) << '\t'
                   << (labels.contains(key) ? labels.at(key) : "") << '\n';
@@ -161,44 +174,78 @@ namespace vcs::install
         auto empire = disc.Read(disc.Find("EMPHUD.XTX"));
         Require(Hash256(empire) == "198437695d7030056026612367bb879d6ee1cac647a2be44b30c9d504a26877f",
                 "invalid US empire HUD");
-        return {Chunk(22, body), AsBytes(index.str()), HudDictionary(game, head, 68),
-                HudDictionary(empire, 0x28, 12), HudDictionary(game, 0x761f8, 131), HudDictionary(game, 0x10c, 4)};
+        return {Chunk(22, body),
+                AsBytes(index.str()),
+                HudDictionary(game, head, 68),
+                HudDictionary(empire, 0x28, 12),
+                HudDictionary(game, 0x761f8, 131),
+                HudDictionary(game, 0x10c, 4)};
     }
 
-    Bytes Radar(CISOReader& disc, const std::function<void()>& poll)
+    // VCS RslTexList uses a circular list. A node is embedded eight bytes into its texture.
+    static void VisitTextures(View source, const std::function<void(const std::string&, u32)>& visit)
     {
-        auto img = disc.Find("GTA3PS2.IMG");
-        // Walk 2048-byte sectors in batches. Only XTX records adjacent to a
-        // radar dictionary are decoded, including records crossing a batch.
-        Bytes block(512 * 1024);
-        std::map<int, Bytes> tiles;
-        for (u32 pos = 0; pos < img.size && tiles.size() < 64;)
+        constexpr u32 head = 40;
+        const u32 end = Word(source, 12);
+        Require(Word(source, 0) == 0x746578 && end >= 48 && end <= source.size(), "invalid XTX resource");
+        u32 previous = head;
+        for (u32 p = Word(source, head); p != head; p = Word(source, p))
         {
+            Require(p >= 40 && p <= end - 40 && Word(source, p + 4) == previous && Word(source, p - 4) == 32,
+                    "bad XTX texture link");
+            auto name = NameAt(source, p + 8, 32);
+            auto raster = Word(source, p - 8);
+            Require(!name.empty() && raster <= end - 16, "bad XTX raster");
+            const auto flags = Word(source, raster + 12);
+            auto depth = (flags >> 12) & 63;
+            Require((depth == 4 || depth == 8) && (flags >> 20) == 1 && (flags & 63) <= 8 &&
+                        ((flags >> 6) & 63) <= 8,
+                    "unsupported VCS XTX texture format");
+            visit(name, raster);
+            previous = p;
+        }
+        Require(Word(source, head + 4) == previous, "truncated XTX list");
+    }
+
+    Bytes StreamDictionary(View source)
+    {
+        Bytes body = Chunk(1, Bytes{0, 0, 2, 0});
+        unsigned count = 0;
+        VisitTextures(source,
+                      [&](const std::string& name, u32 raster)
+                      {
+                          const auto flags = Word(source, raster + 12);
+                          const auto w = 1u << (flags & 63), h = 1u << ((flags >> 6) & 63);
+                          auto image =
+                              Dictionary(name, Raster(source.first(Word(source, 12)), raster, w, h), w, h);
+                          Append(body, View(image).subspan(28, image.size() - 40));
+                          Require(++count <= 65535, "too many XTX rasters");
+                      });
+        body[12] = u8(count);
+        body[13] = u8(count >> 8);
+        Append(body, Chunk(3, {}));
+        return Chunk(22, body);
+    }
+
+    Bytes Radar(const CResourceDirectory& directory, const std::function<void()>& poll)
+    {
+        std::map<int, Bytes> tiles;
+        for (const auto& entry : directory.Entries())
+        {
+            if (entry.type != eResourceType::Texture)
+                continue;
             poll();
-            auto len = std::min<u32>(block.size(), img.size - pos);
-            disc.Fetch(img.at + pos, block.data(), len);
-            for (u32 k = 0; k + 48 < len; k += 2048)
-            {
-                if (memcmp(block.data() + k, "xet\0", 4))
-                    continue;
-                u32 n = Word(block, k + 8), end = Word(block, k + 12);
-                if (end <= 128 || end > n || n > 0x5000 || n > img.size - pos - k)
-                    continue;
-                auto bytes = disc.Read({img.at + pos + k, n});
-                for (unsigned at = 96; at + 48 <= end; at += 4)
-                {
-                    if (Word(bytes, at + 4) != 0x20)
-                        continue;
-                    auto name = NameAt(bytes, at + 16, 32);
-                    if (name.size() != 7 || name.substr(0, 5) != "radar" || !isdigit((unsigned char)name[5]) ||
-                        !isdigit((unsigned char)name[6]))
-                        continue;
-                    int tile = (name[5] - '0') * 10 + name[6] - '0';
-                    if (tile < 64)
-                        tiles[tile] = Raster(bytes, Word(bytes, at), 128);
-                }
-            }
-            pos += len;
+            auto bytes = directory.Read(entry);
+            VisitTextures(bytes,
+                          [&](const std::string& name, u32 raster)
+                          {
+                              if (name.size() != 7 || !name.starts_with("radar") ||
+                                  !isdigit((unsigned char)name[5]) || !isdigit((unsigned char)name[6]))
+                                  return;
+                              const int tile = (name[5] - '0') * 10 + name[6] - '0';
+                              Require(tile < 64 && tiles.emplace(tile, Raster(bytes, raster, 128)).second,
+                                      "invalid radar tile");
+                          });
         }
         Require(tiles.size() == 64, "incomplete PS2 radar");
         Bytes outer;
@@ -224,4 +271,4 @@ namespace vcs::install
         }
         return imgOut;
     }
-} // namespace vcs::install
+} // namespace stories::install

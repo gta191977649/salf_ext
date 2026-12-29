@@ -1,7 +1,9 @@
 #include "Scripts/Script.h"
-#include "Scripts/ScriptSignatures.h"
-namespace vcs
+#include "Game/VCS/ScriptCommands.h"
+#include "Game/VCS/ScriptSignatures.h"
+namespace stories::scm
 {
+    using enum stories::vcs::eScriptCommands;
     SCRIPT_VAR::SCRIPT_VAR(i32 x) : bits(x) {}
 
     SCRIPT_VAR SCRIPT_VAR::FromFloat(float x)
@@ -402,15 +404,34 @@ namespace vcs
             t.m_nLogic = a[0].AsInt();
             t.m_bCondition = t.m_nLogic < 20;
             break;
-        // US 1.00 handler 0x391730 returns !NOT before applying IF aggregation.
+        // US 1.00 handlers 0x391338 and 0x391730 read the NOT bit at
+        // 0x20C and feed !NOT into IF aggregation. The disc does not read
+        // SA language or region settings to choose its distance unit.
+        case COMMAND_ARE_MEASUREMENTS_IN_METRES:
         case COMMAND_UNKNOWN_CHECK_COMMAND_92EA:
             test(true);
             break;
+        case COMMAND_CONVERT_METRES_TO_FEET:
+        case COMMAND_CONVERT_METRES_TO_FEET_INT:
+        {
+            // SLUS-21590 0x100378 and 0x1003F0 both multiply in single
+            // precision. The integer variant converts back with CVT.W.S.
+            constexpr float scale = std::bit_cast<float>(0x40555555u);
+            const bool integer = d.op == COMMAND_CONVERT_METRES_TO_FEET_INT;
+            const float feet = (integer ? float(a.at(0).AsInt()) : a.at(0).AsFloat()) * scale;
+            if (integer)
+                a.at(1).Set(i32(std::clamp(double(feet), -2147483648., 2147483647.)));
+            else
+                a.at(1).Set(SCRIPT_VAR::FromFloat(feet));
+            break;
+        }
         case COMMAND_BITWISE_OR:
             a[2].Set(a[0].AsInt() | a[1].AsInt());
             break;
         case COMMAND_BITWISE_AND:
-            a[2].Set(a[0].AsInt() & a[1].AsInt());
+            // Despite the Sanny mnemonic, 0x1008D0 complements the
+            // mask before AND. The second input may alias the output.
+            a[2].Set(~a[0].AsInt() & a[1].AsInt());
             break;
         case COMMAND_IS_BITWISE_AND_NOT_EQUAL_TO_ZERO:
             test((a[0].AsInt() & a[1].AsInt()) != 0);
@@ -555,17 +576,49 @@ namespace vcs
             m_Observe(thread, command, m_Status);
     }
 
+    unsigned CScriptVM::AdvanceClock(unsigned elapsed)
+    {
+        // The US disc runs frame-counted WAIT 0 loops alongside real-time
+        // timers. Keep the camera/world clock at host precision, but resume
+        // the script scheduler on nominal PS2 frames. Do not replay missed
+        // polls on a stall against an unchanged copy of the engine world.
+        constexpr uint64_t framesPerSecond = 30;
+        // Millisecond timestamps are truncated. The first two frame
+        // boundaries are 33 and 66 ms, followed by 100 ms.
+        const auto frame = [](uint64_t ms) { return (ms * framesPerSecond + framesPerSecond - 1) / 1000; };
+        const auto before = frame(m_nClock);
+        m_nClock += elapsed;
+        const auto after = frame(m_nClock);
+        if (before == after)
+            return 0;
+        return static_cast<unsigned>(after * 1000 / framesPerSecond - before * 1000 / framesPerSecond);
+    }
+
     float CScriptVM::GetScriptFrameStep() const
     {
         // Convert the VM's 20 ms timer units to nominal 30 Hz script frames.
         return m_fTimeStep * (30.f / 50.f);
     }
 
+    void CTheScripts::ProcessFrame(unsigned elapsed)
+    {
+        if (!m_bEnded)
+            if (const unsigned step = m_VM.AdvanceClock(elapsed))
+                RunThreads(step);
+    }
+
+    // Explicit VM steps are also used to drain initialization before the
+    // first game frame and by the offline instruction tests.
     void CTheScripts::Process(unsigned delta)
     {
         if (m_bEnded)
             return;
         m_VM.m_nClock += delta;
+        RunThreads(delta);
+    }
+
+    void CTheScripts::RunThreads(unsigned delta)
+    {
         // SLUS-21590 0x3B1A48 / 0x3B1AD0 scale by the game timestep in 20 ms units.
         // Keep sub-frame precision at high frame rates and the PS2 stall ceiling.
         m_VM.m_fTimeStep = std::min(float(delta) / 20.f, 10.f / 3.f);
@@ -672,4 +725,4 @@ namespace vcs
                   << std::dec << "\n";
         m_Log << std::flush;
     }
-} // namespace vcs
+} // namespace stories::scm

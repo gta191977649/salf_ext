@@ -1,6 +1,6 @@
 #include "Renderer/EntityLights.h"
 
-namespace vcs
+namespace stories
 {
     float CEntityLights::CoronaRadius(float radius, float spriteSize)
     {
@@ -21,4 +21,4 @@ namespace vcs
         // Additive shadows use ONE/ONE. Translate GS modulation (/128) to D3D9 (/255).
         return u8(((colour >> 2) * 255 + 64) / 128);
     }
-} // namespace vcs
+} // namespace stories

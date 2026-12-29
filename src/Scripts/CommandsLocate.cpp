@@ -1,8 +1,10 @@
 #include "World/World.h"
-#include "Scripts/ScriptSignatures.h"
+#include "Game/VCS/ScriptCommands.h"
+#include "Game/VCS/ScriptSignatures.h"
 
-namespace vcs
+namespace stories
 {
+    using enum stories::vcs::eScriptCommands;
     namespace
     {
         enum class eLocation : u8
@@ -90,7 +92,7 @@ namespace vcs
         }();
     } // namespace
 
-    bool CWorld::ProcessLocateCommands(CRunningScript& t, const tScriptCommand& d)
+    bool CWorld::ProcessLocateCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         const auto* command = d.op < Lookup.size() ? Lookup[d.op] : nullptr;
         if (!command)
@@ -152,8 +154,8 @@ namespace vcs
                 CVector center;
                 if (command->target == Object)
                 {
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_COORDINATES, target, tScriptOutput{0},
-                                                  tScriptOutput{1}, tScriptOutput{2});
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_COORDINATES, target, sa::tScriptOutput{0},
+                                                  sa::tScriptOutput{1}, sa::tScriptOutput{2});
                     center = {m_ScriptEngine.GetFloatResult(0), m_ScriptEngine.GetFloatResult(1),
                               m_ScriptEngine.GetFloatResult(2)};
                 }
@@ -165,4 +167,4 @@ namespace vcs
         t.UpdateCompareFlag(inside, d.neg);
         return true;
     }
-} // namespace vcs
+} // namespace stories

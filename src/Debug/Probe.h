@@ -1,10 +1,10 @@
 #pragma once
 #include "Platform/SA/Callbacks.h"
-namespace vcs
+namespace stories
 {
     class CCutsceneMgr;
 }
-namespace vcs::host::probe
+namespace stories::host::probe
 {
     void TraceAnimation(const CCutsceneMgr&);
     void TraceWheels(int handle, unsigned ms);
@@ -15,4 +15,4 @@ namespace vcs::host::probe
     void Capture(IDirect3DSurface9*, IDirect3DDevice9*);
     void Install();
     void Pad();
-} // namespace vcs::host::probe
+} // namespace stories::host::probe

@@ -1,5 +1,5 @@
 #include "Audio/Adpcm.h"
-namespace vcs
+namespace stories
 {
     void CADPCMDecoder::Block(const u8* src, short* dst, int gain, int channels)
     {
@@ -24,4 +24,4 @@ namespace vcs
             dst[channels * i] = short(m_nLast * gain / 1024);
         }
     }
-} // namespace vcs
+} // namespace stories

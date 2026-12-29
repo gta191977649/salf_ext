@@ -5,7 +5,7 @@
 #include "Platform/SA/Host.h"
 #include "Renderer/CarFXRenderer.h"
 
-namespace vcs::host
+namespace stories::host
 {
     namespace
     {
@@ -101,4 +101,4 @@ namespace vcs::host
         renderer.Close();
         reportedDraw = reportedCapture = reportedReflection = false;
     }
-} // namespace vcs::host
+} // namespace stories::host

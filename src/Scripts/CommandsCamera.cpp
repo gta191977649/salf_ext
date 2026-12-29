@@ -1,7 +1,9 @@
 #include "World/World.h"
-namespace vcs
+#include "Game/VCS/ScriptCommands.h"
+namespace stories
 {
-    bool CWorld::ProcessCameraCommands(CRunningScript& t, const tScriptCommand& d)
+    using enum stories::vcs::eScriptCommands;
+    bool CWorld::ProcessCameraCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         auto& a = d.args;
         int h = a.empty() ? 0 : a[0].AsInt();
@@ -10,6 +12,40 @@ namespace vcs
         auto xyz = [&](int i) { return CVector{F(i), F(i + 1), F(i + 2)}; };
         switch (d.op)
         {
+        case COMMAND_HAS_PHOTOGRAPH_BEEN_TAKEN:
+        case COMMAND_SET_PHOTOGRAPH_HAS_NOT_BEEN_TAKEN:
+        {
+            // SA 0x73C252 sets the shutter flag. SLUS 0x2D4658 reads it once.
+            // Resetting the shutter must not clear individual actors' flags.
+            auto& taken = *reinterpret_cast<bool*>(sa::addr::PhotographTaken);
+            if (d.op == COMMAND_HAS_PHOTOGRAPH_BEEN_TAKEN)
+                t.UpdateCompareFlag(taken, d.neg);
+            taken = false;
+            break;
+        }
+        case COMMAND_UNKNOWN_COMMAND_7264:
+            // SLUS 0x4062E8 collects two operands but only reads the first.
+            m_Hud.m_nBinocularOwner = h ? t.m_nOwnerId : 0;
+            break;
+        case COMMAND_GET_CAMERA_VEHICLE_ZOOM_BASE:
+        case COMMAND_SET_CAMERA_VEHICLE_ZOOM_BASE:
+        {
+            // SLUS 00287EB8 returns -1 unless the active camera is in mode 18.
+            const int index = *reinterpret_cast<const u8*>(sa::addr::ActiveCam);
+            if (index >= 3)
+                return false;
+            auto mode = *reinterpret_cast<const uint16_t*>(sa::addr::CameraMode + index * sa::addr::CamSize);
+            auto& zoom = *reinterpret_cast<int*>(sa::addr::CarZoom);
+            if (d.op == COMMAND_GET_CAMERA_VEHICLE_ZOOM_BASE)
+                a.at(0).Set(mode == 18 ? zoom : -1);
+            else if (h != -1)
+            {
+                if (unsigned(h) > 3)
+                    return false;
+                zoom = h;
+            }
+            break;
+        }
         case COMMAND_UNKNOWN_CAMERA_COMMAND_6E11:
         case COMMAND_UNKNOWN_CAMERA_COMMAND_7521:
         {
@@ -32,6 +68,28 @@ namespace vcs
             }
             break;
         }
+        case COMMAND_CAMERA_LOOK_AT_ENTITY:
+        {
+            // SLUS 0x288050 gives the vehicle precedence over the ped. On release
+            // the entity may have left its pool. Do not resolve stale handles.
+            if (!I(2))
+            {
+                m_Camera.CancelPan();
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
+                break;
+            }
+            const bool car = I(1) > 0;
+            if (car ? !IsVehicleValid(I(1)) : h <= 0 || !IsPedValid(h))
+                return false;
+            auto target = reinterpret_cast<void*(__cdecl*)(int)>(car ? sa::addr::GetVehicle : sa::addr::GetPed)(
+                car ? I(1) : h);
+            m_Camera.CancelPan();
+            // Bind through SA so the camera holds a registered entity reference.
+            constexpr int followPed = 4, followCar = 18, jumpCut = 2;
+            reinterpret_cast<void(__thiscall*)(void*, void*, int, int, int)>(sa::addr::TakeControl)(
+                reinterpret_cast<void*>(sa::addr::TheCamera), target, car ? followCar : followPed, jumpCut, 1);
+            break;
+        }
         case COMMAND_SHAKE_CAM:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SHAKE_CAM, h);
             break;
@@ -43,6 +101,16 @@ namespace vcs
             break;
         case COMMAND_SET_FIXED_CAMERA_POSITION:
             m_Camera.m_Eye = xyz(0);
+            // 00B9 can be followed by a moving entity target as well as
+            // 00BA. SA needs the new fixed source before it takes control.
+            if (HasExplicitHeight(m_Camera.m_Eye))
+            {
+                const auto up = xyz(3);
+                reinterpret_cast<void(__thiscall*)(void*, const CVector&, const CVector&)>(
+                    sa::addr::SetCamPositionForFixedMode)(reinterpret_cast<void*>(sa::addr::TheCamera), m_Camera.m_Eye, up);
+            }
+            else
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_FIXED_CAMERA_POSITION, F(0), F(1), F(2), F(3), F(4), F(5));
             break;
         case COMMAND_POINT_CAMERA_AT_POINT:
             m_Scripts.m_Log << "SHOT at " << m_Scripts.m_VM.m_nClock << " eye=" << m_Camera.m_Eye.x << ","
@@ -51,11 +119,13 @@ namespace vcs
                             << std::flush;
             m_Camera.m_Origin = m_Camera.m_Current;
             m_Camera.m_Dest = {m_Camera.m_Eye, xyz(0)};
-            m_Camera.m_nDuration = (I(3) == 1 && m_Camera.m_nBlend > 0) ? m_Camera.m_nBlend : 0;
-            m_Camera.m_nBlend = 0;
-            m_Camera.m_nStart = m_Scripts.m_VM.m_nClock;
-            if (!m_Camera.m_nDuration)
+            if (I(3) == 1)
+                m_Camera.m_bPendingPan = true;
+            else
+            {
+                m_Camera.CancelPan();
                 m_Camera.Aim(m_ScriptEngine, m_Camera.m_Dest);
+            }
             break;
 
         default:
@@ -63,4 +133,4 @@ namespace vcs
         }
         return true;
     }
-} // namespace vcs
+} // namespace stories

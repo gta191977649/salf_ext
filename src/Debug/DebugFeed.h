@@ -3,7 +3,7 @@
 #include <deque>
 #include <string>
 
-namespace vcs
+namespace stories::debug
 {
     enum class eFeedTone
     {
@@ -24,7 +24,7 @@ namespace vcs
     class CDebugFeed
     {
     public:
-        static constexpr unsigned Capacity = 10, HistoryCapacity = 128, ScrollMs = 260;
+        static constexpr unsigned Capacity = 10, HistoryCapacity = 128, ScrollMs = 640;
         static constexpr unsigned HoldMs = 8000, FadeMs = 2000;
 
         void Add(std::string text, eFeedTone tone, std::uint64_t now, std::uint64_t count = 1);
@@ -46,7 +46,8 @@ namespace vcs
         std::size_t m_nEnd = 0;
         std::size_t m_Rows = Capacity;
         float m_StartEnd = 0.f;
+        float m_fDurationMs = ScrollMs;
         bool m_bFadePage = false;
         std::uint64_t m_nPageTime = 0;
     };
-} // namespace vcs
+} // namespace stories::debug

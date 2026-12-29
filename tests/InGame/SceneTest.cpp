@@ -1,17 +1,17 @@
 #include "Core/Game.h"
 #include "Cutscenes/CutsceneAssets.h"
 
-namespace vcs
+namespace stories
 {
     void CGame::PrepareSceneTest()
     {
-        constexpr auto flag = " -vcs-scene=";
+        constexpr auto flag = " -stories-scene=";
         auto arg = strstr(GetCommandLineA(), flag);
         if (!arg)
             return;
         std::string first(arg + strlen(flag));
         first = first.substr(0, first.find(' '));
-        const bool sweep = CFileMgr::HasArgument(" -vcs-sweep");
+        const bool sweep = CFileMgr::HasArgument(" -stories-sweep");
         for (auto& item : ReadCutsceneIndex(fs::path(rootDir) / "data"))
         {
             if (first == "ALL" || first == item.key || !m_SceneQueue.empty())
@@ -22,7 +22,7 @@ namespace vcs
         Require(!m_SceneQueue.empty(), "unknown scene preview");
         m_nOfficeAt = 0;
         m_Output << "PREVIEW isolated scenes=" << m_SceneQueue.size() << " skip="
-                 << CFileMgr::HasArgument(" -vcs-skip-scenes") << "\n" << std::flush;
+                 << CFileMgr::HasArgument(" -stories-skip-scenes") << "\n" << std::flush;
     }
 
     void CGame::SceneTest()
@@ -33,7 +33,7 @@ namespace vcs
         auto& sa = b.m_ScriptEngine;
         auto& scene = b.m_CutsceneMgr;
         const auto& key = m_SceneQueue[m_nScene];
-        const bool skip = CFileMgr::HasArgument(" -vcs-skip-scenes");
+        const bool skip = CFileMgr::HasArgument(" -stories-skip-scenes");
         if (!scene.m_bPlaying)
         {
             Require(b.m_Player.m_bSpawned, "no preview player");
@@ -49,7 +49,7 @@ namespace vcs
             sa.ExecuteCommand(sa::COMMAND_DO_FADE, 100, 1);
             return;
         }
-        if (CFileMgr::HasArgument(" -vcs-probe"))
+        if (CFileMgr::HasArgument(" -stories-probe"))
         {
             for (auto second : {1u, 3u, 6u, 10u, 20u, 40u, 65u})
             {
@@ -83,8 +83,8 @@ namespace vcs
             sa.ExecuteCommand(sa::COMMAND_DISPLAY_RADAR, 1);
             sa.ExecuteCommand(sa::COMMAND_SET_PLAYER_CONTROL, b.m_Player.m_nPlayer, 1);
             m_Output << "PREVIEW complete=" << m_nScene << "\n" << std::flush;
-            if (CFileMgr::HasArgument(" -vcs-background-test"))
+            if (CFileMgr::HasArgument(" -stories-background-test"))
                 PostQuitMessage(0);
         }
     }
-} // namespace vcs
+} // namespace stories

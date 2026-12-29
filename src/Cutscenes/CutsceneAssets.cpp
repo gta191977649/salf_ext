@@ -1,6 +1,6 @@
 #include "Cutscenes/CutsceneAssets.h"
 #include "Core/FileMgr.h"
-namespace vcs
+namespace stories
 {
     std::vector<tCutsceneAssets> ReadCutsceneIndex(const fs::path& data)
     {
@@ -35,4 +35,4 @@ namespace vcs
                 return entry;
         throw std::runtime_error("Missing VCS cast for " + key);
     }
-} // namespace vcs
+} // namespace stories

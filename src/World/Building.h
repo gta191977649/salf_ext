@@ -2,7 +2,7 @@
 #include "Core/Vector.h"
 #include "Scripts/Script.h"
 
-namespace vcs
+namespace stories
 {
     class CWorld;
     class CBuilding
@@ -11,7 +11,7 @@ namespace vcs
         void Initialise(std::ostream& log);
         int SetEmpireModel(CWorld& world, int site, int type, int scale, bool damaged, CVector point, float angle);
         void RemoveEmpireModel(CWorld& world, int site);
-        bool ProcessCommand(const tScriptCommand& d, const std::map<u32, int>& states);
+        bool ProcessCommand(const scm::tScriptCommand& d, const std::map<u32, int>& states);
 
     private:
         struct tPlacement
@@ -35,4 +35,4 @@ namespace vcs
         std::vector<tPlacement> m_Swaps;
         std::array<std::vector<tPoint>, 63> m_Groups;
     };
-} // namespace vcs
+} // namespace stories

@@ -2,7 +2,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/ScriptOpcodes.h"
 #include "Core/General.h"
-namespace vcs
+namespace stories::sa
 {
     struct tScriptOutput
     {
@@ -71,4 +71,4 @@ namespace vcs
         }
     };
 
-} // namespace vcs
+} // namespace stories::sa

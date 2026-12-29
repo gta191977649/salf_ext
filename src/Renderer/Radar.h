@@ -1,7 +1,7 @@
 #pragma once
 #include "Scripts/Script.h"
 
-namespace vcs
+namespace stories
 {
     class CRadar
     {
@@ -18,14 +18,14 @@ namespace vcs
         void** m_pSprites = nullptr;
         bool m_bDrawnHud = false, m_bDrawnMap = false;
         std::set<std::pair<u32, int>> m_Created;
-        CTheScripts& m_Scripts;
+        scm::CTheScripts& m_Scripts;
         std::map<int, unsigned> m_Missing;
         std::function<void(const std::string&)> m_OnError;
 
-        explicit CRadar(CTheScripts& scripts);
+        explicit CRadar(scm::CTheScripts& scripts);
         ~CRadar();
         CRadar(const CRadar&) = delete;
-        int Resolve(int id, const CRunningScript& thread, const tScriptCommand& command);
+        int Resolve(int id, const scm::CRunningScript& thread, const scm::tScriptCommand& command);
         static void Install();
     };
-} // namespace vcs
+} // namespace stories

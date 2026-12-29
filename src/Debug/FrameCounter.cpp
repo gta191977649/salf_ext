@@ -4,7 +4,7 @@
 #include <array>
 #include <cstdio>
 
-namespace vcs
+namespace stories::debug
 {
     unsigned CFrameCounter::Sample(std::uint64_t now)
     {
@@ -79,4 +79,4 @@ namespace vcs
         device->Clear(count, shadow.data(), D3DCLEAR_TARGET, 0xff000000, 1.f, 0);
         device->Clear(count, runs.data(), D3DCLEAR_TARGET, 0xff39ff38, 1.f, 0);
     }
-} // namespace vcs
+} // namespace stories::debug

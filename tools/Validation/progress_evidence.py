@@ -7,7 +7,7 @@ import subprocess
 
 from tools.Build.opcode_policy import read_policy
 from .opcode_audit import catalog, handlers, scan, sha
-from .story import BUILD, ROOT, inventory, summary, verify_story
+from .story import BUILD, PACK, ROOT, inventory, summary, verify_story
 
 OUT = BUILD / 'progress'
 
@@ -87,7 +87,12 @@ def merge(record, incoming):
 
 def scene_results(scenes):
     result = empty()
-    for name, expected in inventory().items():
+    try:
+        expected_scenes = inventory()
+    except FileNotFoundError:
+        # An ISO-only installation may have no actor bindings yet.
+        return result
+    for name, expected in expected_scenes.items():
         row = scenes.get(name, {})
         if not row.get('cleared') or any(row.get(k) != value for k, value in expected.items()):
             continue
@@ -117,7 +122,7 @@ def session(text, source, missions):
     if not tag or tag.split(':')[1] != sha(source):
         return None
     result = strict(text, source, missions)
-    if 'PREVIEW cleared=' in text:
+    if 'PREVIEW cleared=' in text and (PACK / 'data/cutscenes.tsv').is_file():
         merge(result, scene_results(summary(text)['scenes']))
     event = re.search(r'^(?:ASSERT |FAULT |HALT |RESOURCE ERROR |FROZEN |BLOCKED ).{0,220}', text, re.M)
     events = {sha(event[0].encode())[:16]: event[0]} if event else {}
@@ -188,6 +193,23 @@ def evidence(source, missions, version, history):
             merge(prior, proof)
     for file in BUILD.glob('preview-*.json'):
         merge(prior, scene_results(json.loads(file.read_text())['scenes']))
+
+    # A later fault in the same lab can invalidate the live trace after
+    # a successful save. Revalidate whole checkpoint logs preserved before
+    # the next mission. Never trim a failed trace to a passing prefix.
+    for path in BUILD.glob('strict-*/*.log'):
+        if path.stem not in missions or not path.is_file() or path.is_symlink():
+            continue
+        text = path.read_text(errors='replace', encoding='utf-8')
+        if 'PREVIEW ' in text or not re.search(
+                rf'^TEST checkpoint {re.escape(path.stem)} bytes=[1-9]\d*$', text, re.M):
+            continue
+        record = session(text, source, missions)
+        if not record or record['observations'] or path.stem not in record['current']['passed']:
+            continue
+        merge(prior, record['current'])
+        if record['version'] == version:
+            merge(current, record['current'])
 
     runs = [json.loads(path.read_text()) for path in (OUT / 'runs').glob('*.json')]
     for name in ('previous.log', 'runtime.log'):

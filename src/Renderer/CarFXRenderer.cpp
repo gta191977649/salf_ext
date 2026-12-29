@@ -1,7 +1,7 @@
 #include "Renderer/CarFXRenderer.h"
 #include "Shader/VehicleShaders.h"
 
-namespace vcs
+namespace stories
 {
     namespace
     {
@@ -137,4 +137,4 @@ namespace vcs
         return Draw(mesh, transform, &light.material, 11, pixel, eAlphaMode::Native,
                     weight > 0.f ? m_Reflection.Get() : nullptr);
     }
-} // namespace vcs
+} // namespace stories

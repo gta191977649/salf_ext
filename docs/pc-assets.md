@@ -4,9 +4,19 @@ The development build loads VCS from `D:\dev\salf_ext\build\sandbox\update\gtavc
 
 ## Installation
 
-Prepare the [development sandbox](architecture.md#development-environment) first. The native installer handles core archives. A fresh sandbox still needs the development converters for the map, characters, vehicles, skeletons, and facial data.
+Place the US PS2 image (SLUS-21590) in the game's `update\gtavcs` folder using its original name.
 
-For in-game installation or repair, place the US PS2 image (SLUS-21590) at `build\sandbox\update\gtavcs\gtavcs.iso`. Select **Vice City Stories** in SALF. The ASI checks the disc, converts core archives, and displays progress. Confirm the new game when prompted. After a successful installation you can remove the image until a repair requires it. Cancelling preserves staged files for validation on the next attempt. Repair asks for confirmation and backs up existing resources before replacing them.
+```text
+update\gtavcs\Grand Theft Auto - Vice City Stories (USA).iso
+```
+
+Select **Vice City Stories** in SALF. The ASI and its bundled decoder convert the
+disc and validate the runtime files before the game starts. Cancellation keeps
+verified staged outputs. Replacement requires consent and creates a backup.
+After verification the ISO can be removed until a repair or upgrade needs it.
+
+The current plugin runs in the [development sandbox](architecture.md#development-environment).
+See [Disc conversion](iso-conversion.md) for dependencies and validation.
 
 | Relative path | Contents |
 |---|---|
@@ -14,7 +24,7 @@ For in-game installation or repair, place the US PS2 image (SLUS-21590) at `buil
 | `data/main.scm`, `data/script/missions.sha256` | Original script and checksums for 101 segments loaded through the original mission table |
 | `data/timecyc.dat`, `data/weather.dat` | VCS colors, weather sequence, and wind |
 | `models/gta3.img`, `models/gta3.dir` | Characters, vehicles, weapons, and textures. The IMG has an SA VER2 index. The DIR supports tools that read VC sectors. |
-| `models/city.img`, `models/baxter.img`, `models/radar.img` | City, base, and cutscene models plus 144 radar tiles |
+| `models/city.img`, `models/baxter.img`, `models/story.img`, `models/radar.img` | City, base, and cutscene models plus 144 radar tiles |
 | `anim/ped.ifp`, `anim/cuts.dir`, `anim/cuts.img` | SA-compatible animations and VC-style archives for 49 CUT, DAT, and IFP sets including INTRO |
 | `audio/JERA1.wav`, `audio/*.wav`, `audio/streams` | Opening dialogue, 32 first-mission voice clips, and nine station streams |
 | `text/american.gxt` | Original text, subtitles, and radio station names |
@@ -25,9 +35,12 @@ Put overrides in the sandbox's Mod Loader directory, for example `modloader/MyWe
 
 ## Model coverage
 
-The development roster in `build/roster/roster.json` records sources, mappings, and gaps. The reference export mapped 159 character models, 109 vehicles, and 38 weapon models. It converted 85 vehicle bodies directly from the disc, including the Barracks truck. The other 24 used local compatibility models. SA supplies chassis behavior, driving and weapon animations, and vehicle names. The convoy uses scripted positions and speeds, with approximations for turns and camera interpolation.
-
-IDs 15 and 369 lack separate model streams. Records 143 and 365 need conversion support. Aircraft 279 and 280 need bindings. Weapons mapped to a different class of SA slot require individual behavior checks. See [animation coverage](architecture.md#animation-coverage) for the movement library.
+The disc-only archive contains 310 model and texture pairs. The [conversion notes](iso-conversion.md#model-conversion)
+explain the named character stream, compact geometry and shared chassis collision.
+`.install/roster.tsv` records the stream and collision source for each model.
+FINGERS (365) has no usable geometry and SEAMINE (369) has no indexed stream.
+Both remain unbound. Flight behavior requires separate checks.
+See [animation coverage](architecture.md#animation-coverage) for the movement library.
 
 ## Weather
 
@@ -52,4 +65,4 @@ The VM handles forced, immediate, released, saved, and restored weather as well 
 - `.\run.ps1 -MenuTest -WeatherTest` plays the opening and checks eight weather IDs at two times of day. Run `python -B tools/check_weather.py` to inspect colors and draw distances in `build/runtime.log`. Captures go to `build/sandbox/probe`.
 - `.\run.ps1 -MenuTest -MissionTest` skips the opening and assists travel. The original SCM evaluates success. Run `python -B tools/check_mission.py` to check completion and barracks transitions.
 - Archive conversion alone does not verify playback. See the [opening scene checks](cutscenes.md). SA supplies vehicle physics. Full mission coverage and all title transitions remain unverified.
-- If native D3D9 initialization fails on the test machine, the sandbox can use 32-bit DXVK 2.6.1 from the local `gtasa_carcer_city` installation. For that version only, `Start-VCS.cmd` and `run.ps1` exclude the conflicting Bandicam Vulkan layer in the sandbox process. Other recording settings remain unchanged.
+- If native D3D9 initialization fails on the test machine, the sandbox can use 32-bit DXVK 2.6.1 from the local `gtasa_carcer_city` installation. For that version only, `Start-Stories.cmd` and `run.ps1` exclude the conflicting Bandicam Vulkan layer in the sandbox process. Other recording settings remain unchanged.

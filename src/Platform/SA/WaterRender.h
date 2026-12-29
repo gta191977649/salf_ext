@@ -1,7 +1,7 @@
 #pragma once
 #include "Renderer/WaterLevel.h"
 
-namespace vcs::host
+namespace stories::host
 {
     class CWaterRender
     {
@@ -11,6 +11,7 @@ namespace vcs::host
         CWaterRender(const CWaterRender&) = delete;
         CWaterRender& operator=(const CWaterRender&) = delete;
         void Initialise();
+        void* ParticleTexture(const char* name) const;
         void* ParticleRaster(const char* name) const;
         void Render(void(__cdecl* original)(), const CTimeCycle::Row& row, float& alpha, float cameraZ);
         void Shade(std::span<CWaterLevel::tVertex> vertices);
@@ -24,4 +25,4 @@ namespace vcs::host
         bool m_bReported = false;
         unsigned m_nShaded = 0;
     };
-} // namespace vcs::host
+} // namespace stories::host

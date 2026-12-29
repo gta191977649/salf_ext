@@ -1,4 +1,5 @@
 """Translate US GAME.DTZ simple/time models to SA atomic IDE definitions."""
+import math
 import re
 import struct
 
@@ -12,6 +13,7 @@ BIG_BUILDING = 0x10
 DRAW_LAST = 0x4
 TREE = 0x2000
 PALM = 0x4000
+GARAGE_DOOR = 0x800
 TWO_SIDED = 0x200000
 RENDER_FLAGS = (
     (0x0004, 0x0001),   # wet road
@@ -51,7 +53,9 @@ class ModelDefinitions:
     def __init__(self, game, converter):
         self.game = game
         # Only accept names matching the original uppercase model key.
-        self.names = converter.NameSources(game, converter.JSRW_TABLE, converter.LINKS.parent.parent / "storiesconv")
+        self.names = getattr(converter, 'disc_names', None)
+        if self.names is None:
+            self.names = converter.NameSources(game, converter.JSRW_TABLE, converter.LINKS.parent.parent / "storiesconv")
 
     def read(self, model, attrs, mode):
         data = self.game.data
@@ -75,6 +79,36 @@ class ModelDefinitions:
         return dict(sourceId=model, sourceName=name, rawFlags=raw,
                     flags=flags_for_sa(raw, labels, name), mode=mode, hours=hours,
                     otherTimeModel=other, drawLastPass="draw_last" in labels and not raw & 0x40)
+
+
+def bind_garage_doors(scan, rows, models):
+    """Match original SET_GARAGE footprints to the resident door placements."""
+    # A PS2 door can share the inert profile with vegetation. Match its
+    # placement to an entrance plane before choosing the SA entity class.
+    eligible = [p for p in rows if p['tier'] == 'high' and not p['dim']
+                and p['objectData'] >= 0 and p['properties'][0] >= 99999]
+    doors = set()
+    for line in scan.splitlines():
+        if b' op=0145 ' not in line or not line.startswith(b'MAIN '):
+            continue
+        args = line.split()[4:]
+        check(len(args) == 10, 'Invalid SET_GARAGE parameters')
+        x, y, z, ax, ay, bx, by, top = map(float, args[:8])
+        corners = [(x, y), (ax, ay), (ax + bx - x, ay + by - y), (bx, by)]
+        centers = [((a + c) / 2, (b + d) / 2, (z + top) / 2)
+                   for (a, b), (c, d) in zip(corners, corners[1:] + corners[:1])]
+        candidates = [p for p in eligible if any(math.dist(p['position'], c) < 1.5 for c in centers)]
+        check(len(candidates) == 1, 'Missing or ambiguous garage door at ' + str((x, y, z)))
+        door = candidates[0]
+        check(door['name'] in models and not models[door['name']]['flags'] & (TREE | PALM | 0x600),
+              'Incompatible garage door model')
+        doors.add(door['name'])
+    check(doors, 'Missing garage definitions')
+    for name in doors:
+        models[name]['flags'] |= GARAGE_DOOR
+    for p in rows:
+        if p['name'] in doors:
+            p['garageDoor'] = True
 
 
 def definitions(models):

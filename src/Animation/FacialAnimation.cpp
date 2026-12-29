@@ -1,7 +1,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Animation/FacialAnimation.h"
 #include <windows.h>
-namespace vcs
+namespace stories
 {
     void CFacialAnimation::Load(const fs::path& folder, const std::string& name, unsigned frames)
     {
@@ -95,4 +95,4 @@ namespace vcs
         m_LastFraction = fraction;
         m_nApplied++;
     }
-} // namespace vcs
+} // namespace stories

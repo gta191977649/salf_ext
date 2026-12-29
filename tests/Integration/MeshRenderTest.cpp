@@ -22,7 +22,7 @@ namespace
 
 void TestMeshRender(IDirect3DDevice9* device)
 {
-    using namespace vcs;
+    using namespace stories;
     ComPtr<IDirect3DStateBlock9> saved;
     ComPtr<IDirect3DSurface9> target, pixels;
     D3DSURFACE_DESC desc{};

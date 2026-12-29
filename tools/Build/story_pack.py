@@ -14,9 +14,10 @@ from tools.Assets.cutscenes import digest
 DEST = BASE / 'build/sandbox/update/gtavcs'
 
 
-def members():
-    with (DEST / 'anim/cuts.img').open('rb') as img:
-        for sector, size, name in struct.iter_unpack('<II24s', (DEST / 'anim/cuts.dir').read_bytes()):
+def members(cuts=None):
+    cuts = cuts or DEST / 'anim/cuts.img'
+    with cuts.open('rb') as img:
+        for sector, size, name in struct.iter_unpack('<II24s', cuts.with_suffix('.dir').read_bytes()):
             key = name.rstrip(b'\0').decode().lower()
             if key.endswith(('.cut', '.dat')):
                 img.seek(sector * 2048)
@@ -41,7 +42,7 @@ def sample_root(track, timing, offset):
     return np.column_stack([curve[:, 4:], angles]).astype('<f4').tobytes()
 
 
-def pack_scene(scene, cut, camera, slots, rooms, groups, group):
+def pack_scene(scene, cut, camera, slots, rooms, groups, group, *, office=False):
     from check_cutscene_native import roots, read_dff, read_ifp
     offset = [float(v) for v in re.search(r'offset.*', cut)[0].split()[1:]]
     distance, area, radius = min((math.dist(offset, r[1:4]), int(r[0]), r[4]) for r in rooms)
@@ -52,13 +53,13 @@ def pack_scene(scene, cut, camera, slots, rooms, groups, group):
              if ',' in line and not line.startswith('#')]
     length = float(camera.split(';')[2].replace('f', '').strip(', \t\n\r').split(',')[-10])
     frames = int(length * 60 + .5) + 1
-    if scene == 'jera1':
+    if scene == 'jera1' and not office:
         return f'JERA1 vcoffice {area} {frames} {len(pairs)}'
     motion = ROOT / 'motion'
     tracks = roots(motion / f'{scene}.bin')
     anim = read_ifp(motion / f'{scene}.ifp')
     timing = np.arange(frames)*2.
-    block = f'vcsgrp{group}'
+    block = 'vcoffice' if office else f'vcsgrp{group}'
     bank = bytearray()
     poses = bytearray(struct.pack('<4sII', b'ACT2', frames, len(pairs)))
     included = set()
@@ -76,7 +77,7 @@ def pack_scene(scene, cut, camera, slots, rooms, groups, group):
         if len(rows) != len(tags):
             raise ValueError((scene, model, len(rows), len(tags)))
         included.add(clip)
-        bank += struct.pack('<24sIII', (scene + '_' + clip).encode(), len(rows), sum(s.nbytes for s in rows.values()), 1)
+        bank += struct.pack('<24sIII', (clip if office else scene + '_' + clip).encode(), len(rows), sum(s.nbytes for s in rows.values()), 1)
         for tag, s in rows.items():
             bank += struct.pack('<24sIII', f'bone_{tag}'.encode(), 4 if s.shape[1] == 8 else 3,
                                 len(s), tag) + s.tobytes()

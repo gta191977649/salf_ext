@@ -1,18 +1,104 @@
 #include <limits>
 #include "Platform/SA/Addresses.h"
 #include "World/World.h"
+#include "Renderer/Coronas.h"
 #include "Core/FileMgr.h"
-namespace vcs
+namespace stories
 {
-    CWorld::CWorld(CTheScripts& owner)
+    CWorld::CWorld(scm::CTheScripts& owner)
         : m_Scripts(owner), m_Radar(owner), m_EntryExitMgr(*this), m_CutsceneMgr(*this), m_Radio(owner)
     {
         m_Weather.Initialise(m_Scripts.m_Log);
         LoadWorld();
-        m_Zones.Initialise(m_Scripts.m_Log);
         m_PathFind.Initialise(m_Scripts.m_Log);
+        m_Zones.Initialise(m_Scripts.m_Log,m_PathFind.Data());
         m_Buildings.Initialise(m_Scripts.m_Log);
         m_ModelInfo.Initialise(m_Scripts);
+    }
+
+    CWorld::~CWorld()
+    {
+        m_Population.Clear(*this);
+        CCoronas::ReleaseScriptLights(m_apCoronaTextures);
+        RestoreSecurityCamera();
+        RestoreRemoteDetonation();
+        RestoreSteeringDelay();
+        RestoreTimeScale();
+    }
+
+    void CWorld::ReleaseMissionModel(int model, uint64_t owner)
+    {
+        if (auto it = m_MissionModels.find(model); it != m_MissionModels.end())
+        {
+            it->second.erase(owner);
+            if (!it->second.empty())
+                return;
+            m_MissionModels.erase(it);
+        }
+        if (model != 9)
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, model);
+    }
+
+    void CWorld::RestoreSecurityCamera()
+    {
+        if (m_nPreviousCCTV >= 0)
+            *reinterpret_cast<bool*>(sa::addr::CCTV) = m_nPreviousCCTV != 0;
+        m_bSecurityCamera = false;
+        m_nPreviousCCTV = -1;
+        m_nCCTVOwner = 0;
+    }
+
+    void CWorld::RestoreRemoteDetonation()
+    {
+        if (m_nRemoteCar < 0)
+            return;
+        *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonation) = m_bPreviousDisableDetonation;
+        m_nRemoteCar = -1;
+        m_nRemoteOwner = 0;
+    }
+
+    void CWorld::RestoreSteeringDelay()
+    {
+        if (m_nPreviousSteeringDelay >= 0)
+            *reinterpret_cast<int*>(sa::addr::PadState + sa::addr::DrunkDrivingBufferUsed) = m_nPreviousSteeringDelay;
+        m_nPreviousSteeringDelay = -1;
+        m_nSteeringDelayOwner = 0;
+    }
+
+    void CWorld::RestoreTimeScale()
+    {
+        if (m_fPreviousTimeScale >= 0.f)
+            *reinterpret_cast<float*>(sa::addr::TimeScale) = m_fPreviousTimeScale;
+        m_Weather.SetDrunkEffect(0);
+        m_fPreviousTimeScale = -1.f;
+        m_nTimeScaleOwner = 0;
+    }
+
+    bool CWorld::ReadRotation(const u8* entity, const scm::tScriptCommand& d)
+    {
+        const auto& a = d.args;
+        if (!entity)
+            return false;
+        auto matrix = *reinterpret_cast<const u8* const*>(entity + 0x14);
+        auto angle = [](float y, float x) { return (x == 0.f && y == 0.f) ? 0.f : std::atan2(y, x); };
+        auto read = [&](int offset) { return *reinterpret_cast<const float*>(matrix + offset); };
+        // SLUS-21590 0x310EF8 returns Y, X, Z (in this order), in degrees.
+        // A simple SA transform stores only the Z rotation until promoted.
+        float angles[3]{};
+        if (matrix)
+        {
+            angles[0] = angle(-read(8), read(0x28));
+            angles[1] = std::asin(std::clamp(read(0x18), -1.f, 1.f));
+            angles[2] = angle(-read(0x10), read(0x14));
+        }
+        else
+            angles[2] = *reinterpret_cast<const float*>(entity + 0x10);
+        for (int i = 0; i < 3; ++i)
+        {
+            const float degrees = angles[i] * 57.2957795f;
+            a[i + 1].Set(scm::SCRIPT_VAR::FromFloat(degrees < 0.f ? degrees + 360.f : degrees));
+        }
+        return true;
     }
 
     bool CWorld::IsObjectValid(int id)
@@ -55,33 +141,55 @@ namespace vcs
             t.m_nLogic = 0;
             t.m_bDeathArrestExecuted = true;
             t.m_nWake = 0;
-            vm.m_aScriptSpace.at(m_nMissionFlag) = SCRIPT_VAR(0);
+            vm.m_aScriptSpace.at(m_nMissionFlag) = scm::SCRIPT_VAR(0);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_PRINTS);
             m_Scripts.m_Log << "DEATH_ARREST mission=" << t.m_nMissionId << "\n" << std::flush;
             break;
         }
     }
 
-    void CWorld::Process(unsigned dt)
+    void CWorld::Process(unsigned dt, bool restored)
     {
+        if (m_nRemoteCar >= 0 && GetRemoteVehicle() != m_nRemoteCar)
+            RestoreRemoteDetonation();
+        if (m_OnscreenTimer.index >= 0)
+        {
+            auto& value = m_Scripts.m_VM.m_aScriptSpace.at(m_OnscreenTimer.index);
+            value = m_OnscreenTimer.Process(value.AsInt(), dt);
+        }
         if (m_fWorldTimer >= 0.f)
             m_fWorldTimer += dt * .001f;
         if (m_bFreezeClock)
             *reinterpret_cast<u32*>(sa::addr::LastClockTick) =
                 *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds);
         m_Hud.Process(dt, m_bHudHidden || m_CutsceneMgr.m_bPlaying || !m_bHandedOff);
+        m_DollarParticle.Process(dt);
+        for (const auto& [id, light] : m_Markers.Coronas())
+            CCoronas::RegisterScriptLight(reinterpret_cast<uintptr_t>(&light), light.position, light.size,
+                                          m_apCoronaTextures[light.texture], light.flare, light.red, light.green,
+                                          light.blue);
         m_Vehicles.Process(*this, dt);
+        m_Winch.Process(*this);
         m_Objects.ProcessAttachments();
         m_Objects.UpdateScenery(m_nArea, dt, m_Scripts.m_Log);
         m_Peds.ProcessCombat(*this, m_Scripts.m_VM.m_nClock);
         if (m_Player.m_bSpawned && IsPedValid(m_Player.m_nActor))
         {
             const auto position = GetPosition(m_Player.m_nActor);
+            m_FerrisWheel.Process(*this, position, dt);
             m_Zones.Update(*this, position);
+            // Scripts can lock the pad and still request traffic in the active exterior.
+            if (restored && m_bControlReady && !m_nArea && !m_CutsceneMgr.m_bPlaying)
+                m_Population.Process(*this, position, dt);
+            else
+                m_Population.Clear(*this);
             m_Radio.UpdateZone(m_CutsceneMgr.m_bPlaying ? nullptr : &position);
         }
         else
+        {
+            m_Population.Clear(*this);
             m_Radio.UpdateZone(nullptr);
+        }
         if (m_Rubbish.m_bVisible && !m_nArea && !m_CutsceneMgr.m_bPlaying && m_Player.m_bSpawned)
             m_Rubbish.Process(GetPosition(m_Player.m_nActor), dt);
         m_Camera.Process(m_ScriptEngine, m_Scripts.m_VM.m_nClock);
@@ -222,6 +330,66 @@ namespace vcs
         m_Scripts.m_Log << "AREA " << id << " xyz=" << at.x << "," << at.y << "," << at.z << "\n" << std::flush;
     }
 
+    static int FindInteriorBuilding(CVector at)
+    {
+        // Script placements may enter static interiors far from every ENEX.
+        // Look up the installed IPL and collision bounds even while the room
+        // is hidden. Do not allocate a placeable matrix for compact buildings.
+        using namespace sa::addr;
+        const auto pool = *reinterpret_cast<u8**>(BuildingPool);
+        if (!pool)
+            return 0;
+        const int count = *reinterpret_cast<const int*>(pool + 8);
+        const auto slots = *reinterpret_cast<const u8**>(pool + 4);
+        const auto base = *reinterpret_cast<u8**>(pool);
+        Require(count > 0 && count < 500000 && slots && base, "building pool");
+        int area = 0;
+        float nearest = std::numeric_limits<float>::max();
+        for (int i = 0; i < count; ++i)
+        {
+            if (slots[i] & 128)
+                continue;
+            auto item = base + i * BuildingStride;
+            const int id = item[EntityAreaOffset];
+            if (!id || id == 13)
+                continue;
+            const auto matrix = *reinterpret_cast<const u8**>(item + PlaceableMatrix);
+            const auto origin = *reinterpret_cast<const CVector*>(matrix ? matrix + MatrixPosition : item + SimplePosition);
+            if (!CWorld::HasExplicitHeight(origin))
+                continue;
+            const auto bounds = reinterpret_cast<const CVector*(__thiscall*)(void*)>(GetEntityColModel)(item);
+            if (!bounds)
+                continue;
+            const auto delta = at - origin;
+            CVector local;
+            if (matrix)
+            {
+                const auto project = [&](unsigned axis)
+                {
+                    const auto& v = *reinterpret_cast<const CVector*>(matrix + axis);
+                    return v.x * delta.x + v.y * delta.y + v.z * delta.z;
+                };
+                local = {project(0), project(16), project(MatrixUp)};
+            }
+            else
+            {
+                const float heading = *reinterpret_cast<const float*>(item + SimpleHeading);
+                const float c = std::cos(heading), s = std::sin(heading);
+                local = {c * delta.x + s * delta.y, c * delta.y - s * delta.x, delta.z};
+            }
+            if (local.x < bounds[0].x || local.x > bounds[1].x || local.y < bounds[0].y || local.y > bounds[1].y ||
+                local.z < bounds[0].z - .1f || local.z > bounds[1].z + 2.f)
+                continue;
+            const float distance = (local - (bounds[0] + bounds[1]) * .5f).GetLength();
+            if (distance < nearest)
+            {
+                area = id;
+                nearest = distance;
+            }
+        }
+        return area;
+    }
+
     int CWorld::GetActiveArea(CVector at) const
     {
         // A swap may precede a warp from outside the room's bounds. Resolve
@@ -240,6 +408,41 @@ namespace vcs
                 nearest = distance;
                 area = room.area;
             }
+        }
+        if (nearest != std::numeric_limits<float>::max())
+            return area;
+
+        // Static underground interiors have ENEX landings but no building
+        // swap. A script can place actors directly inside or back outside.
+        // Use the span of each area's landings, including its upper floors.
+        const bool deep = at.z < -100.f && at.z > -250.f;
+        if (deep)
+            if (const int id = FindInteriorBuilding(at))
+                return id;
+        for (const auto& gate : m_EntryExitMgr.m_Gates)
+        {
+            if (gate.from || !gate.to || !HasExplicitHeight(gate.land))
+                continue;
+            if (m_nArea == gate.to && !deep)
+                return 0;
+            if (!deep)
+                continue;
+            auto low = gate.land, high = low;
+            for (const auto& other : m_EntryExitMgr.m_Gates)
+            {
+                if (other.from || other.to != gate.to || !HasExplicitHeight(other.land))
+                    continue;
+                low.x = std::min(low.x, other.land.x);
+                low.y = std::min(low.y, other.land.y);
+                low.z = std::min(low.z, other.land.z);
+                high.x = std::max(high.x, other.land.x);
+                high.y = std::max(high.y, other.land.y);
+                high.z = std::max(high.z, other.land.z);
+            }
+            const float pad = gate.width + gate.depth;
+            if (at.x >= low.x - pad && at.x <= high.x + pad && at.y >= low.y - pad && at.y <= high.y + pad &&
+                at.z >= low.z - pad && at.z <= high.z + pad)
+                return gate.to;
         }
         return area;
     }
@@ -309,7 +512,7 @@ namespace vcs
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_WARP_CHAR_FROM_CAR_TO_COORD, h, at.x, at.y, at.z);
                 else
                 {
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN, h, tScriptOutput{0});
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, h, sa::tScriptOutput{0});
                     PlaceVehicle(m_ScriptEngine.GetResult(), at);
                     return;
                 }
@@ -324,10 +527,12 @@ namespace vcs
                                           h, at.x, at.y, at.z);
     }
 
-    void CWorld::PlaceVehicle(int h, CVector at)
+    void CWorld::PlaceVehicle(int h, CVector at, bool useBase)
     {
         if (HasExplicitHeight(at))
-            PlaceDeep(NativeEntity::Vehicle, h, at);
+            PlaceDeep(NativeEntity::Vehicle, h, at, useBase);
+        else if (!useBase)
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_COORDINATES_NO_OFFSET, h, at.x, at.y, at.z);
         else
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_COORDINATES, h, at.x, at.y, at.z);
 
@@ -358,10 +563,71 @@ namespace vcs
         m_bPadPressed = m_bSkipPending && !m_bPadWasDown;
     }
 
+    bool CWorld::AddExplosion(const CVector& position, int type)
+    {
+        // SLUS-21590 002E1140, jump table 004B4180. The two aircraft
+        // effects have distinct blast radii. SA gives both a 25 m blast.
+        if (type < 0 || type > 11)
+            return false;
+        if (type != 6 && type != 7 && type != 9 && type != 11)
+        {
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_EXPLOSION, position.x, position.y, position.z, type);
+            return true;
+        }
+
+        struct tExplosion
+        {
+            int type;
+            CVector position;
+            float radius, propagation;
+            void *creator, *victim;
+            float expiry, damage;
+            uint8_t active, flags[3];
+            float created;
+            uint32_t detonateAt;
+            float power;
+            uint8_t rest[0x7C - 0x38];
+        };
+        static_assert(sizeof(tExplosion) == 0x7C && offsetof(tExplosion, active) == 0x28 &&
+                      offsetof(tExplosion, detonateAt) == 0x30);
+        auto* pool = reinterpret_cast<tExplosion*>(sa::addr::ExplosionArray);
+        auto* end = pool + sa::addr::ExplosionCount;
+        auto* blast = std::find_if(pool, end, [](const auto& e) { return !e.active; });
+        if (blast == end)
+            return false;
+
+        // Ask SA to build the native sound, particles and queryable entry
+        // with deferred damage. Dispatch that damage once, synchronously,
+        // with the PS2 radius and power before returning to the next opcode.
+        using Add = void(__cdecl*)(void*, void*, int, CVector, uint32_t, uint8_t, float, uint8_t);
+        reinterpret_cast<Add>(sa::addr::AddExplosion)(nullptr, nullptr, type, position, 1, 1, -1.0f, 0);
+        if (!blast->active || blast->type != type || !blast->detonateAt)
+            return false;
+        blast->detonateAt = 0;
+        blast->expiry = float(*reinterpret_cast<const uint32_t*>(sa::addr::TimeInMilliseconds)) + 750.0f;
+        blast->propagation = 0.5f;
+        blast->radius = type == 6 ? 6.0f : type == 7 ? 12.0f : type == 9 ? 7.0f : 8.0f;
+        blast->power = type == 6 ? 300.0f : type == 7 ? 500.0f : type == 9 ? 150.0f : 50.0f;
+        using Trigger = void(__cdecl*)(const CVector&, float, float, void*, void*, bool, float);
+        reinterpret_cast<Trigger>(sa::addr::TriggerExplosion)(
+            position, blast->radius, blast->power, nullptr, nullptr, type == 9 || type == 11, blast->damage);
+        return true;
+    }
+
+    int CWorld::GetRemoteVehicle()
+    {
+        auto remote = *reinterpret_cast<void**>(sa::addr::RemoteVehicle);
+        if (remote)
+            for (const auto& [car, owner] : m_Vehicles.m_Cars.Entries())
+                if (reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(car) == remote && IsVehicleValid(car))
+                    return car;
+        return -1;
+    }
+
     CVector CWorld::GetPosition(int h, bool vehicle)
     {
         m_ScriptEngine.ExecuteCommand(vehicle ? sa::COMMAND_GET_CAR_COORDINATES : sa::COMMAND_GET_CHAR_COORDINATES,
-                                      h, tScriptOutput{0}, tScriptOutput{1}, tScriptOutput{2});
+                                      h, sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
         return {m_ScriptEngine.GetFloatResult(0), m_ScriptEngine.GetFloatResult(1),
                 m_ScriptEngine.GetFloatResult(2)};
     }
@@ -385,7 +651,9 @@ namespace vcs
     {
         if (!m_Player.m_bSpawned || (m_bHandedOff && !m_CutsceneMgr.m_bPlaying && !m_bHudHidden))
             return;
-        if (m_CutsceneMgr.m_bPlaying)
+        if (m_Hud.m_Credits.IsActive())
+            m_Hud.m_Credits.Stop();
+        else if (m_CutsceneMgr.m_bPlaying)
             m_CutsceneMgr.SkipCutscene();
         else
         {
@@ -394,4 +662,4 @@ namespace vcs
             // pad edge. Resetting it here exits that loop before GET_PAD_STATE.
         }
     }
-} // namespace vcs
+} // namespace stories

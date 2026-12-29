@@ -26,7 +26,7 @@ The recorded MAINLA, BEACH, and MALL export contained 10,809 instances across fo
 
 Physics records, damage, explosion flags, and debris distinguish buildings, ordinary objects, and breakables. Static objects with mass 99999 have separate records and use the building pool. Some objects reuse matching SA physics. Individual break effects still need verification. LOD matching considers model association, zone, time, and distance. Each parent and child shares an IPL with local row indices. Each file holds at most 3,500 entries. See [map definitions](map-definitions.md).
 
-The source installation is `D:\Game\gtasa_clean`. The sandbox runs `D:\dev\salf_ext\build\sandbox\SALF-VCS.exe`. Its SALF.asi handles limits internally and warns against stacking another adjuster. `WORLD` log entries list building, active object, and dummy pool usage at load time. Separate visible entity, LOD, and SuperLOD peaks describe only the observed views.
+The source installation is `D:\Game\gtasa_clean`. The sandbox runs `D:\dev\salf_ext\build\sandbox\SALF-STORIES.exe`. Its SALF.asi handles limits internally and warns against stacking another adjuster. `WORLD` log entries list building, active object, and dummy pool usage at load time. Separate visible entity, LOD, and SuperLOD peaks describe only the observed views.
 
 ## Test coverage
 

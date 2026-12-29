@@ -1,10 +1,13 @@
 #include "Frontend/LoadingScreen.h"
+#include "Core/Game.h"
 #include "Frontend/Frontend.h"
 #include "Installer/TextureConverter.h"
+#include "Installer/RuntimeFiles.h"
+#include "Installer/MissionPack.h"
 #include "Platform/SA/Addresses.h"
 #include "Debug/Probe.h"
 #include "Debug/DebugLog.h"
-namespace vcs::host::setup
+namespace stories::host::setup
 {
     void CLoadingScreen::ReleaseSplashes()
     {
@@ -59,10 +62,14 @@ namespace vcs::host::setup
         const auto slot = unsigned((uintptr_t(sprite) - sa::addr::SplashSprites) / sizeof(void*));
         // SALF owns the shared startup screen, even when logo cards are skipped.
         const bool vcsActive = selected && packId == vcsPack;
+        // 0530 concerns transitions in an existing VCS world only.
+        if (vcsActive && Current() && !Current()->m_bStopped && Current()->m_pWorld &&
+            Current()->m_pWorld->m_bHandedOff && Current()->m_pWorld->m_nDisableSplashOwner)
+            return;
         void* texture = vcsActive ? GetLoadingScreen().SplashTexture(slot) : nullptr;
         draw(texture ? &texture : sprite, rect, colour);
-        if (probe::enabled && (texture || (!vcsActive && slot == 0)) &&
-            CFileMgr::HasArgument(" -vcs-menu-test") && (*colour >> 24) == 255)
+        if (probe::enabled && (texture || (!vcsActive && slot == 0)) && CFileMgr::HasArgument(" -stories-menu-test") &&
+            (*colour >> 24) == 255)
         {
             static unsigned captured = 0;
             unsigned bit = 1u << (slot + (vcsActive ? 8 : 0));
@@ -161,17 +168,41 @@ namespace vcs::host::setup
         m_nPercent = value;
     }
 
+    void CLoadingScreen::WatchInstallation()
+    {
+        m_VerifiedRoot = m_Root;
+        auto changes = FindFirstChangeNotificationW(m_Root.c_str(), TRUE,
+                                                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                                                        FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE |
+                                                        FILE_NOTIFY_CHANGE_ATTRIBUTES);
+        m_Changes.reset(changes == INVALID_HANDLE_VALUE ? nullptr : changes);
+    }
+
+    bool CLoadingScreen::CanReuseInstallation()
+    {
+        if (m_Changes && m_VerifiedRoot == m_Root && WaitForSingleObject(m_Changes.get(), 0) == WAIT_TIMEOUT)
+        {
+            LogLine("INSTALL session cache hit");
+            return true;
+        }
+        m_Changes.reset();
+        if (!install::VerifiedInstallUnchanged(m_Root))
+            return false;
+        LogLine("INSTALL published receipt unchanged");
+        return true;
+    }
+
     void CLoadingScreen::Begin(bool consent)
     {
         if (m_Phase != Idle)
             return;
         if (!booted)
-            CDebugLog::Enable(CFileMgr::HasArgument(" -vcs-debug"));
+            debug::CDebugLog::Enable(CFileMgr::HasArgument(" -stories-debug"));
         m_bHeld = true;
         m_bNeedsConsent = false;
         m_Cancel = false;
         m_Phase = Working;
-        Update("Checking Vice City Stories", 0);
+        Update("Loading Vice City Stories", 0);
         try
         {
             m_NextMods.clear();
@@ -183,44 +214,43 @@ namespace vcs::host::setup
                 {
                     try
                     {
-                        try
+                        if (consent || !CanReuseInstallation())
                         {
-                            const auto cached = m_Root / "txd/loadsc0.txd";
-                            if (fs::is_regular_file(cached) && fs::file_size(cached) == 1048576 + 168)
+                            m_Changes.reset();
+                            try
                             {
-                                auto data = install::SmallFile(cached);
-                                if (install::Word(data, 0) == 22 && install::Word(data, 140) == 1048576)
+                                const auto cached = m_Root / "txd/loadsc0.txd";
+                                if (fs::is_regular_file(cached) && fs::file_size(cached) == 1048576 + 168)
                                 {
-                                    std::lock_guard guard(m_Lock);
-                                    m_Pixels.assign(data.begin() + 144, data.begin() + 144 + 1048576);
+                                    auto data = install::SmallFile(cached);
+                                    if (install::Word(data, 0) == 22 && install::Word(data, 140) == 1048576)
+                                    {
+                                        std::lock_guard guard(m_Lock);
+                                        m_Pixels.assign(data.begin() + 144, data.begin() + 144 + 1048576);
+                                    }
                                 }
                             }
+                            catch (const std::exception& e)
+                            {
+                                LogLine("INSTALL splash unavailable %s", e.what());
+                            }
+                            install::CGameInstaller core(
+                                m_Root, [this](const auto& name, uint64_t n, uint64_t total)
+                                { Update(name, int(n * 100 / std::max<uint64_t>(total, 1))); },
+                                [this]() { return m_Cancel.load(); });
+                            core.m_Background = [this](Bytes rgba)
+                            {
+                                std::lock_guard guard(m_Lock);
+                                m_Pixels = std::move(rgba);
+                                LogLine("INSTALL splash decoded %u bytes", unsigned(m_Pixels.size()));
+                            };
+                            core.m_Host = m_Root.parent_path().parent_path();
+                            core.m_bConsent = consent;
+                            core.Install();
+                            LogLine("INSTALL core ready written=%u reused=%u", core.m_nWritten, core.m_nReused);
+                            LogLine("INSTALL verified %u IMG members", core.m_nVerifiedMembers);
                         }
-                        catch (const std::exception& e)
-                        {
-                            LogLine("INSTALL splash unavailable %s", e.what());
-                        }
-                        install::CGameInstaller core(
-                            m_Root, [this](const auto& name, uint64_t n, uint64_t total)
-                            { Update(name, int(n * 100 / std::max<uint64_t>(total, 1))); },
-                            [this]() { return m_Cancel.load(); });
-                        core.m_Background = [this](Bytes rgba)
-                        {
-                            std::lock_guard guard(m_Lock);
-                            m_Pixels = std::move(rgba);
-                            LogLine("INSTALL splash decoded %u bytes", unsigned(m_Pixels.size()));
-                        };
-                        core.m_bConsent = consent;
-                        core.Install();
-                        LogLine("INSTALL core ready written=%u reused=%u", core.m_nWritten, core.m_nReused);
-                        for (auto file :
-                             {"data/default.dat", "data/gta_vcs.dat", "data/maps/index.json", "data/object.dat",
-                              "anim/ped.ifp", "models/gta3.img", "models/city.img", "models/baxter.img",
-                              ".install/retarget/jera1/actors.bin", "audio/JERA1.wav", "data/opcodes.txt"})
-                        {
-                            if (!fs::is_regular_file(m_Root / file) || !fs::file_size(m_Root / file))
-                                throw std::runtime_error(std::string("Missing converted file: ") + file);
-                        }
+                        install::PrepareMissionPack(m_Root.parent_path().parent_path() / "userfiles");
                         if (!choices.empty())
                         {
                             Update("Loading VCS mods", 99);
@@ -248,7 +278,7 @@ namespace vcs::host::setup
                     {
                         m_bNeedsConsent = strncmp(e.what(), "Backup required", 15) == 0;
                         if (!m_bNeedsConsent)
-                            CDebugLog::Error(e.what());
+                            debug::CDebugLog::Error(e.what());
                         Update(e.what(), 0);
                         m_Phase = Error;
                     }
@@ -256,7 +286,7 @@ namespace vcs::host::setup
         }
         catch (...)
         {
-            CDebugLog::Error("Unable to start the installer");
+            debug::CDebugLog::Error("Unable to start the installer");
             Update("Unable to start the installer", 0);
             m_Phase = Error;
         }
@@ -267,4 +297,4 @@ namespace vcs::host::setup
         static auto* j = new CLoadingScreen;
         return *j;
     }
-} // namespace vcs::host::setup
+} // namespace stories::host::setup

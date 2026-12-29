@@ -3,7 +3,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
 
-namespace vcs::host::mesh
+namespace stories::host::mesh
 {
     IDirect3DDevice9* Device()
     {
@@ -30,4 +30,4 @@ namespace vcs::host::mesh
                 instance->baseIndex,     instance->numVertices,          instance->startIndex,
                 instance->numPrimitives, instance->material->colour};
     }
-} // namespace vcs::host::mesh
+} // namespace stories::host::mesh

@@ -3,7 +3,7 @@
 #include "Platform/SA/Host.h"
 #include <set>
 
-namespace vcs::host
+namespace stories::host
 {
     namespace
     {

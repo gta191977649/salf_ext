@@ -25,6 +25,15 @@ class OpcodeAudit(unittest.TestCase):
                  b"MAIN m=4 ip=0xa op=02e2 $8=0 8003"]
         self.assertEqual(referenced_models(lines), {7001, 7002, 8001, 8002})
 
+    def test_models_used_for_pickups(self):
+        from tools.Assets.script_assets import referenced_models
+        lines = [b"MAIN m=1 ip=0x1 op=02e2 $7=0 466",
+                 b"MAIN m=1 ip=0x2 op=02e2 $8=0 468",
+                 b"MAIN m=1 ip=0x3 op=013f $7=0 3 1 2 3 $9=0",
+                 b"MAIN m=1 ip=0x4 op=01f9 359 3 5 1 2 3 $10=0",
+                 b"MAIN m=1 ip=0x5 op=01c8 650 1 2 3 $11=0"]
+        self.assertEqual(referenced_models(lines), {466, 468, 359})
+
     def test_models_forwarded_to_table_builders(self):
         from tools.Assets.script_assets import referenced_models
         lines = [b"MAIN m=-1 ip=0x1 op=02e2 @0=0 7413",
@@ -63,6 +72,160 @@ class OpcodeAudit(unittest.TestCase):
             self.assertEqual(found[op][0], "VM")
             self.assertNotIn(op, read_policy())
         self.assertIn("Garages.cpp:", found[0x145][1])
+        for opcode, source in ((0xA3, "Ped"), (0x2EF, "Ped"), (0x2FD, "Camera"), (0x306, "Object"),
+                               (0x4E6, "Ped"), (0x527, "Ped"), (0x531, "Ped"), (0x54F, "Camera")):
+            self.assertIn("Commands" + source + ".cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        self.assertIn("Garages.cpp:", found[0x3FC][1])
+        self.assertNotIn(0x3FC, read_policy())
+        self.assertIn("CommandsPed.cpp:", found[0x2CA][1])
+        self.assertIn("CommandsPed.cpp:", found[0x44C][1])
+        self.assertIn("CommandsCamera.cpp:", found[0x49C][1])
+        for opcode in (0xD2, 0x1B9, 0x20B):
+            self.assertIn("CommandsObject.cpp:", found[opcode][1])
+        for opcode in (0x165, 0x1F1, 0x422, 0x530):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+        for opcode in (0x2CA, 0x44C, 0x49C, 0xD2, 0x1B9, 0x20B, 0x1F1, 0x422, 0x165, 0x530):
+            self.assertNotIn(opcode, read_policy())
+        for opcode, source in ((0x5C, "CommandsMission"), (0xD4, "CommandsWorld"), (0x11E, "CommandsAudio"),
+                               (0x120, "CommandsAudio"),
+                               (0x242, "Garages"), (0x243, "Garages"), (0x275, "CommandsVehicle")):
+            self.assertIn(source + ".cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode, source in (
+            (0x014A, "CommandsWorld"),
+            (0x0217, "CommandsObject"),
+            (0x03A1, "CommandsWorld"),
+            (0x04B8, "CommandsObject"),
+            (0x04BA, "CommandsObject"),
+        ):
+            self.assertIn(source + ".cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x17A, 0x189, 0x18E, 0x43C, 0x4FD,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4C4,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x505,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x395, 0x396,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4B2,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x1E1, 0x1E2, 0x1E3, 0x1E4, 0x1E5, 0x1E6, 0x1E8, 0x1E9,):
+            self.assertIn("TheZones.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x1DD, 0x1DE,):
+            self.assertIn("CommandsAudio.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x397,):
+            self.assertIn("CommandsVehicle.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x50A, 0x50B, 0x50C, 0x50D,):
+            self.assertIn("TheZones.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x564, 0x470, 0x49D,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x409, 0x44E, 0x44F, 0x450, 0x451, 0x452, 0x453, 0x454, 0x455, 0x456, 0x457, 0x458, 0x459, 0x45A, 0x489, 0x48A, 0x48B,):
+            self.assertIn("CommandsAudio.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4DF, 0x555,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4E4,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4C7, 0x4C8, 0x4CA,):
+            self.assertIn("CommandsObject.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x30F,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x39C,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x533,):
+            self.assertIn("CommandsVehicle.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4A6, 0x4A7, 0x4A8, 0x4A9, 0x4AA, 0x4AB, 0x4AD,):
+            self.assertIn("CommandsVehicle.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x52D,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0xDA, 0xDB,):
+            self.assertIn("CommandsAudio.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0xE2,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x146, 0x147, 0x28F,):
+            self.assertIn("Garages.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x277,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x488,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x3FB,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x487,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x558,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4CF, 0x4D0,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x3FA,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4D2,):
+            self.assertIn("CommandsVehicle.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x54B,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x273,):
+            self.assertIn("CommandsVehicle.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x402, 0x4FB, 0x540,):
+            self.assertIn("ScriptCommands.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x523, 0x529, 0x52A,):
+            self.assertIn("CommandsAudio.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x20A, 0x2F0, 0x4F7,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x3A7,):
+            self.assertIn("CommandsVehicle.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x322,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x335,):
+            self.assertIn("CommandsVehicle.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        self.assertIn("CommandsWorld.cpp:", found[0x556][1])
+        self.assertEqual(read_policy()[0x556]["scope"], "Variant")
+        for opcode in (0x478,):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4F8, 0x563,):
+            self.assertIn("CommandsPed.cpp:", found[opcode][1])
+            self.assertNotIn(opcode, read_policy())
+        for opcode in (0x4BC, 0x4E3):
+            self.assertIn("CommandsWorld.cpp:", found[opcode][1])
+            self.assertEqual(read_policy()[opcode]["scope"], "Variant")
         self.assertIn("ScriptCommands.cpp:", found[0x33A][1])
         self.assertIn("CommandsLocate.cpp:", found[0x83][1])
         for op in (0x21D, 0x356, 0x417, 0x418):
@@ -170,7 +333,8 @@ class OpcodeAudit(unittest.TestCase):
         # A bound animation opcode can still fail for an unavailable group
         # or clip. Check all constant animation operands in these segments.
         poses = (BUILD / "sandbox/update/gtavcs/data/vcposes.tsv").read_text().splitlines()
-        groups = {int(row.split()[1]): int(row.split()[0]) for row in poses}
+        groups = {(int(row.split()[0]), int(row.split()[1])) for row in poses}
+        ids = {action for _, action in groups}
         dynamic = set()
         for row in result.stdout.splitlines():
             tokens = row.split()
@@ -186,9 +350,9 @@ class OpcodeAudit(unittest.TestCase):
             if not clip.isdigit():
                 dynamic.add((segment, pc, int(tokens[5]) if grouped else None))
             elif grouped:
-                self.assertEqual(groups.get(int(clip)), int(tokens[5]), row)
+                self.assertIn((int(tokens[5]), int(clip)), groups, row)
             else:
-                self.assertIn(int(clip), groups, row)
+                self.assertIn(int(clip), ids, row)
         # This function uses the original association selected at runtime.
         self.assertEqual(dynamic, {(-1, 0x11BEB, 67)})
         rules = read_policy()
@@ -204,5 +368,5 @@ class OpcodeAudit(unittest.TestCase):
             if row['scope'] == 'Variant':
                 self.assertEqual(bound[op][0], 'HOST')
         for op, severity in ((0x41f, 'INFO'), (0x205, 'WARNING'), (0x24e, 'WARNING'), (0x356, 'WARNING'),
-                             (0x3f0, 'ERROR'), (0x118, 'FATAL'), (0x402, 'FATAL'), (0x1ad, 'FATAL')):
+                             (0x3f0, 'ERROR'), (0x118, 'FATAL'), (0x1ad, 'FATAL')):
             self.assertEqual(rules[op]['severity'], severity)

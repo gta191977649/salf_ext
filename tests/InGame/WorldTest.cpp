@@ -1,14 +1,14 @@
 #include "Platform/SA/Addresses.h"
 #include "Core/Game.h"
-namespace vcs
+namespace stories
 {
     CVector CGame::ReadProbePosition(int id, bool vehicle)
     {
-        CRunningScript scratch;
-        SCRIPT_VAR x, y, z;
-        tScriptCommand q;
+        scm::CRunningScript scratch;
+        scm::SCRIPT_VAR x, y, z;
+        scm::tScriptCommand q;
         q.op = vehicle ? 0x4d : 0x43;
-        q.args = {{SCRIPT_VAR(id)}, {SCRIPT_VAR(), &x}, {SCRIPT_VAR(), &y}, {SCRIPT_VAR(), &z}};
+        q.args = {{scm::SCRIPT_VAR(id)}, {scm::SCRIPT_VAR(), &x}, {scm::SCRIPT_VAR(), &y}, {scm::SCRIPT_VAR(), &z}};
         Require(m_pWorld->ProcessWorldCommands(scratch, q), "VCS position probe");
         return {x.AsFloat(), y.AsFloat(), z.AsFloat()};
     }
@@ -24,20 +24,20 @@ namespace vcs
                 break;
             }
         Require(donor != 0, "depth test vehicle unavailable");
-        b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, donor, tScriptOutput{0});
+        b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, donor, sa::tScriptOutput{0});
         int model = b.m_ScriptEngine.GetResult();
-        b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CAR, model, at.x, at.y, at.z, tScriptOutput{0});
+        b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CAR, model, at.x, at.y, at.z, sa::tScriptOutput{0});
         m_nDepthCar = b.m_ScriptEngine.GetResult();
         Require(m_nDepthCar > 0, "depth vehicle allocation");
         b.m_Vehicles.m_Cars.Register(m_nDepthCar, 0);
         b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_VEHICLE_AREA_VISIBLE, m_nDepthCar, b.m_nArea);
-        CRunningScript scratch;
-        tScriptCommand move;
+        scm::CRunningScript scratch;
+        scm::tScriptCommand move;
         move.op = 0x4e;
-        move.args = {{SCRIPT_VAR(m_nDepthCar)},
-                     {SCRIPT_VAR::FromFloat(at.x)},
-                     {SCRIPT_VAR::FromFloat(at.y)},
-                     {SCRIPT_VAR::FromFloat(at.z)}};
+        move.args = {{scm::SCRIPT_VAR(m_nDepthCar)},
+                     {scm::SCRIPT_VAR::FromFloat(at.x)},
+                     {scm::SCRIPT_VAR::FromFloat(at.y)},
+                     {scm::SCRIPT_VAR::FromFloat(at.z)}};
         Require(b.ProcessWorldCommands(scratch, move), "VCS vehicle placement probe");
     }
 
@@ -48,20 +48,64 @@ namespace vcs
         m_nMaxSuper = std::max(m_nMaxSuper, *reinterpret_cast<int*>(sa::addr::VisibleSuperLodCount));
     }
 
+    static void CheckPlaneSuspension(CWorld& world, std::ostream& log)
+    {
+        // SA calls GetWheelPosn in the aircraft constructor even for ambient
+        // planes. Exercise the active IDE bindings outside mission execution.
+        std::ifstream ide(fs::path(rootDir) / "data/vehicles.ide");
+        auto& engine = world.m_ScriptEngine;
+        const auto at = world.GetPosition(world.m_Player.m_nActor);
+        unsigned tested = 0;
+        for (std::string line; std::getline(ide, line);)
+        {
+            std::replace(line.begin(), line.end(), ',', ' ');
+            std::istringstream row(line);
+            int model;
+            std::string name, txd, type;
+            if (!(row >> model >> name >> txd >> type) || type != "plane" ||
+                !world.m_ModelInfo.m_Vehicles.contains(model))
+                continue;
+            const bool request = !engine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model);
+            if (request)
+            {
+                engine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, model);
+                engine.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
+            }
+            Require(engine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model), "plane stream " + name);
+            log << "PLANE_TEST create " << model << " " << name << "\n" << std::flush;
+            engine.ExecuteCommand(sa::COMMAND_CREATE_CAR, model, at.x, at.y, at.z + 130.f, sa::tScriptOutput{0});
+            const int handle = engine.GetResult();
+            Require(handle > 0 && engine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, handle), "plane allocation");
+            engine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, handle, sa::tScriptOutput{0});
+            const int actual = engine.GetResult();
+            engine.ExecuteCommand(sa::COMMAND_DELETE_CAR, handle);
+            if (request && !world.m_MissionModels.contains(model))
+                engine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, model);
+            Require(actual == model && !engine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, handle),
+                    "plane identity or cleanup " + name);
+            ++tested;
+        }
+        Require(ide.eof() && tested == 4, "US aircraft roster");
+        log << "PLANE_TEST verified=" << tested << "\n" << std::flush;
+    }
+
     void CGame::WorldTest(unsigned ms)
     {
         if (m_bWorldDone)
             return;
         auto& b = *m_pWorld;
         SampleRender();
-        if (CGenericGameStorage::Probe(" -vcs-ide-test"))
+        if (m_bTrafficTest)
+            return TrafficTest(ms);
+        if (CGenericGameStorage::Probe(" -stories-ide-test"))
             return IdeTest(ms);
-        if (CGenericGameStorage::Probe(" -vcs-ped-test"))
+        if (CGenericGameStorage::Probe(" -stories-ped-test"))
             return PedTest(ms);
         if (!m_bWorldStarted)
         {
             m_bWorldStarted = true;
             b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_CONTROL, b.m_Player.m_nPlayer, 0);
+            CheckPlaneSuspension(b, m_Output);
             m_Output << "WORLD_TEST start total=" << b.m_EntryExitMgr.m_Gates.size() << "\n" << std::flush;
         }
         if (ms < m_nDoorDue)
@@ -151,8 +195,8 @@ namespace vcs
             {
                 Require(b.IsVehicleValid(m_nDepthCar), "vehicle lost underground");
                 auto pos = ReadProbePosition(m_nDepthCar, true);
-                b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_COORDINATES, m_nDepthCar, tScriptOutput{0},
-                                                tScriptOutput{1}, tScriptOutput{2});
+                b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_COORDINATES, m_nDepthCar, sa::tScriptOutput{0},
+                                                sa::tScriptOutput{1}, sa::tScriptOutput{2});
                 CVector raw{b.m_ScriptEngine.GetFloatResult(0), b.m_ScriptEngine.GetFloatResult(1),
                             b.m_ScriptEngine.GetFloatResult(2)};
                 m_bCarChecked = (pos - raw).GetLength() < .001f && std::abs(pos.z - g.land.z) < 2.f;
@@ -167,7 +211,7 @@ namespace vcs
             }
             auto floor = b.Ground(p, "door-check");
             b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_COORDINATES, b.m_Player.m_nActor,
-                                            tScriptOutput{0}, tScriptOutput{1}, tScriptOutput{2});
+                                            sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
             auto rawZ = b.m_ScriptEngine.GetFloatResult(2);
             auto d = p - g.land;
             bool ok = m_bCrossed && std::abs(rawZ - p.z) < .001f && b.m_nArea == g.to &&
@@ -185,4 +229,4 @@ namespace vcs
             m_nDoorDue = ms + 10;
         }
     }
-} // namespace vcs
+} // namespace stories

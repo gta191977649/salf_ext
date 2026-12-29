@@ -1,7 +1,7 @@
 #pragma once
 #include "Platform/SA/ScriptEngine.h"
 #include "Renderer/TimeCycle.h"
-namespace vcs
+namespace stories
 {
     // Apply the VCS time cycle to the active SA world.
     extern "C" const char* VcsClimatePath();
@@ -29,14 +29,17 @@ namespace vcs
         Row m_Current{};
         std::optional<CVector> m_ExtraLight;
         unsigned m_nLast = 0;
+        int m_nDrunkLevel = 0;
+        unsigned m_nDrunkStart = 0, m_nDrunkCycle = 0;
+        void SetDrunkEffect(int level);
         int m_nPrevWeather = -1, m_nPrevHour = -1, m_nPrevPalette = -2;
         bool m_bUpdated = false;
         void Initialise(std::ostream& log);
-        void Set(CScriptEngine& sa, int id, bool now);
-        void Restore(CScriptEngine& sa);
+        void Set(sa::CScriptEngine& sa, int id, bool now);
+        void Restore(sa::CScriptEngine& sa);
         static float HourFraction();
-        void Apply(CScriptEngine& sa, std::ostream& log);
+        void Apply(sa::CScriptEngine& sa, std::ostream& log);
         void Directional();
     };
 
-} // namespace vcs
+} // namespace stories

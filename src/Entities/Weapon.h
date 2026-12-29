@@ -1,14 +1,19 @@
 #pragma once
 #include "Platform/SA/ScriptEngine.h"
-namespace vcs
+#include "Core/Vector.h"
+namespace stories
 {
+    class CModelInfo;
     class CWeapon
     {
     public:
+        static bool SetActiveClip(int actor, int rounds);
         static void ApplyModel(int actor, int weapon);
+        static void FireAtEntity(const CModelInfo& models, u8* ped, bool vehicle, int target, CVector at);
+        static int FireRocket(int handle, bool byPed, float force, CVector from, CVector to);
         static int ToNative(int weapon);
         static int DamageType(int weapon);
         static int ToScript(int type, int model = -1);
-        static int Resolve(CScriptEngine& sa, int w);
+        static int Resolve(sa::CScriptEngine& sa, int w);
     };
-} // namespace vcs
+} // namespace stories

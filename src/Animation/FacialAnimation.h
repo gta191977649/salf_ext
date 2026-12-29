@@ -1,6 +1,6 @@
 #pragma once
 #include "Core/Vector.h"
-namespace vcs
+namespace stories
 {
 
     // FAC1 stores the original PS2 weights evaluated in head space at 60 Hz.
@@ -37,4 +37,4 @@ namespace vcs
         void Update(int handle, int model, unsigned index, float fraction);
     };
 
-} // namespace vcs
+} // namespace stories

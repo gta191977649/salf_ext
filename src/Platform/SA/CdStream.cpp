@@ -1,5 +1,5 @@
 #include "Platform/SA/Host.h"
-namespace vcs::host
+namespace stories::host
 {
 
     // The stock reader can finish between the main thread's sector-count test and
@@ -107,4 +107,4 @@ namespace vcs::host
             LogLine("CDSTREAM non-inheritable handle, object name query unavailable");
     }
 
-} // namespace vcs::host
+} // namespace stories::host

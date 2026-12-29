@@ -2,7 +2,8 @@
 #include "Scripts/Script.h"
 #include "Renderer/TimeCycle.h"
 #include <type_traits>
-namespace vcs::save
+#include "Entities/PlayerInfo.h"
+namespace stories::save
 {
     constexpr u32 maxFile = 4 * 1024 * 1024;
     constexpr char tag[] = "SALF.VCS/SLUS21590/1";
@@ -15,7 +16,7 @@ namespace vcs::save
         void Serialise(void* dst, size_t size);
         void SerialiseItem(bool& x);
         void SerialiseItem(std::string& s);
-        void SerialiseItem(SCRIPT_VAR& v);
+        void SerialiseItem(scm::SCRIPT_VAR& v);
         template <class T> void SerialiseItem(T& x)
         {
             static_assert(std::is_arithmetic_v<T>);
@@ -28,7 +29,7 @@ namespace vcs::save
             (SerialiseItem(x), ...);
         }
         u32 GetLength(size_t n, u32 limit);
-        void SerialiseScripts(CScriptVM& vm);
+        void SerialiseScripts(scm::CScriptVM& vm);
     };
     class CPedSaveStructure
     {
@@ -36,7 +37,10 @@ namespace vcs::save
         int area = 0;
         float x = 0, y = 0, z = 0, heading = 0;
         int hp = 100, armour = 0, cash = 0, hour = 0, minute = 0, wanted = 0, selected = 0;
-        int passed = 0;
+        int passed = 0, days = 0;
+        tDrivingStats driving;
+        tEmpireStats empire;
+        u32 largestEmpireEarning = 0, empireEarnings = 0;
         float progress = 0, total = 0;
         std::string entrance, lastMission;
         struct Gun
@@ -53,9 +57,9 @@ namespace vcs::save
     };
     fs::path Path(const fs::path& dir, int slot);
     void Safe(const fs::path& p);
-    Bytes Pack(CPedSaveStructure& player, CScriptVM& vm);
-    CPedSaveStructure Unpack(Bytes bytes, CScriptVM* vm = nullptr);
+    Bytes Pack(CPedSaveStructure& player, scm::CScriptVM& vm);
+    CPedSaveStructure Unpack(Bytes bytes, scm::CScriptVM* vm = nullptr);
     Bytes Read(const fs::path& file);
     void Commit(const fs::path& dir, int slot, const Bytes& bytes, bool replace);
     void Erase(const fs::path& dir, int slot);
-} // namespace vcs::save
+} // namespace stories::save

@@ -1,7 +1,22 @@
 #pragma once
 #include <cstdint>
-namespace vcs
+#include <cstddef>
+namespace stories
 {
+    // SA 1.0 US x86 association fields used by the hierarchy playback API.
+    struct tAssociationState
+    {
+        std::byte header[0xe];
+        std::int16_t group;
+        std::byte nodes[4];
+        void* hierarchy;
+        float amount, delta, time, speed, step;
+        std::uint16_t id, flags;
+    };
+    static_assert(offsetof(tAssociationState, hierarchy) == 0x14);
+    static_assert(offsetof(tAssociationState, delta) == 0x1c);
+    static_assert(offsetof(tAssociationState, flags) == 0x2e);
+
     // The SA velocity callback needs a full-body animation on each ped.
     // A script association that can fade out on either blend or finish must
     // not evict the locomotion layer, even if it is also marked as looped.
@@ -23,4 +38,4 @@ namespace vcs
             return static_cast<std::uint16_t>(flags);
         }
     };
-} // namespace vcs
+} // namespace stories

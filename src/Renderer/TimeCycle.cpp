@@ -1,5 +1,5 @@
 #include "Renderer/TimeCycle.h"
-namespace vcs
+namespace stories
 {
     CVector CTimeCycle::SunDirection(float minutes)
     {
@@ -129,4 +129,4 @@ namespace vcs
         }
         return v;
     }
-} // namespace vcs
+} // namespace stories
