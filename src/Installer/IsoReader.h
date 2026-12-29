@@ -5,6 +5,10 @@
 #include <span>
 #include <windows.h>
 #include <bcrypt.h>
+namespace stories
+{
+    enum class eStory;
+}
 namespace stories::install
 {
     using Size = uint64_t;
@@ -20,12 +24,14 @@ namespace stories::install
     {
         std::ifstream m_File;
         Size m_Length;
+        eStory m_Story;
         tDiscExtent m_Root{};
         Bytes m_GameData;
         static tDiscExtent ReadExtent(View dir, size_t pos);
 
     public:
         explicit CISOReader(const fs::path& path);
+        CISOReader(const fs::path& path, eStory story);
         View GameData();
         void Fetch(Size offset, u8* data, u32 bytes);
         Bytes Read(tDiscExtent ext);

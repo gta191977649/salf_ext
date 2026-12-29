@@ -3,6 +3,7 @@
 #include "Cutscenes/CutsceneData.h"
 // Exercise the same installer as the ASI in a disposable test tree.
 #include "Installer/Installer.h"
+#include "Installer/LcsInstaller.h"
 #include "Installer/RuntimeFiles.h"
 #include "Installer/MissionPack.h"
 #include "Installer/SpeechBank.h"
@@ -14,6 +15,25 @@ using namespace stories;
 int main(int argc, char** argv)
 try
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--audit-lcs-sfx")
+    {
+        const auto root = fs::absolute("build/sandbox/update/gtalcs");
+        install::CISOReader disc(root / install::LcsDiscName, eStory::LCS);
+        const auto audio = install::ConvertLcsSoundBanks(disc, nullptr);
+        std::cout << "LCS audio " << Hash256(audio) << '\n';
+        auto files = install::SmallFile(root / ".install" / install::LcsRevision / "decoder/files.lst");
+        files.insert(files.end(), audio.begin(), audio.end());
+        std::cout << "Combined LCS inventory " << Hash256(files) << '\n';
+        return 0;
+    }
+    if (argc == 2 && (std::string_view(argv[1]) == "--install-lcs" || std::string_view(argv[1]) == "--verify-lcs"))
+    {
+        install::CGameInstaller task(fs::absolute("build/sandbox/update/gtalcs"));
+        install::InstallLcs(task, std::string_view(argv[1]) == "--verify-lcs");
+        std::cout << "Verified LCS assets: " << task.m_nVerifiedMembers << " IMG entries, " << task.m_nWritten
+                  << " written, " << task.m_nReused << " reused, 118 original script segments\n";
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--traffic")
     {
         const auto path = fs::path(argv[2]) / tTrafficData::FileName;

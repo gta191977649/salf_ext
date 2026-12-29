@@ -15,6 +15,17 @@ namespace stories
     class CGame
     {
     public:
+        explicit CGame(eStory story = eStory::VCS, const fs::path& report = {});
+        const tStoryProfile& m_Profile;
+        enum class eSessionType : u8 { SinglePlayer, Multiplayer };
+        eSessionType m_SessionType = eSessionType::SinglePlayer;
+        struct tClockWarning
+        {
+            int hour = 0, minute = 0, warningMinutes = 0;
+            u32 flashTimer = 0;
+        };
+        tClockWarning m_ClockWarning;
+        void LogBuild(const fs::path& script);
         scm::CScriptImage m_Image;
         debug::CDebugMenu m_View;
         CPostEffects m_PostEffects;
@@ -142,7 +153,7 @@ namespace stories
         unsigned m_nTrafficSample=0;
         void TrafficTest(unsigned ms);
         void Input();
-        std::ofstream m_LogFile{fs::path(CFileMgr::Build) / "runtime.log"};
+        std::ofstream m_LogFile;
         debug::CDebugLog::CBuffer m_LogBuffer{m_LogFile.rdbuf()};
         std::ostream m_Output{&m_LogBuffer};
         std::unique_ptr<scm::CTheScripts> m_pScripts;
@@ -153,6 +164,7 @@ namespace stories
         int m_nSavedHour = 0, m_nSavedMinute = 0;
         int m_nSample = 0;
         bool m_bStopped = false;
+        bool m_bCheckedClock = false;
         int m_nOfficeAt = -1;
         unsigned m_nControlFrames = 0;
         int m_nPreviousX = 0, m_nPreviousY = 0;

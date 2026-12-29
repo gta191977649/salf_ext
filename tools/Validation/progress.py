@@ -1,4 +1,4 @@
-"""Offline SALF VCS scorecard. Run through ninja progress."""
+"""Offline SALF.STORIES scorecard for VCS. Run through ninja progress."""
 from datetime import datetime, timezone
 import json
 import os

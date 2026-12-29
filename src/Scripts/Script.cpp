@@ -1,6 +1,5 @@
 #include "Scripts/Script.h"
 #include "Game/VCS/ScriptCommands.h"
-#include "Game/VCS/ScriptSignatures.h"
 namespace stories::scm
 {
     using enum stories::vcs::eScriptCommands;
@@ -81,6 +80,7 @@ namespace stories::scm
     {
         tScriptParam a;
         int ty = a.type = m_Image.Read<u8>(pc++);
+        const bool lcs = m_Image.Profile().story == eStory::LCS;
         if (ty == 1 || ty == 2)
             return a;
         if (ty >= 3 && ty <= 5)
@@ -101,7 +101,7 @@ namespace stories::scm
             a.val = m_Image.Read<int16_t>(pc);
             pc += 2;
         }
-        else if (ty == 10)
+        else if (!lcs && ty == 10)
         {
             for (;;)
             {
@@ -112,20 +112,25 @@ namespace stories::scm
                 a.val.str += ch;
             }
         }
-        else if (ty >= 11)
+        else if (ty >= (lcs ? 10 : 11))
         {
-            bool glob = ty >= 0xcd, arr = ty >= 0xe6 || (ty >= 0x6d && ty < 0xcd);
+            // SLUS-21423 has no variable-length string tag. Its two timers start at
+            // 0x0A, followed by 96 locals, 96 local arrays and 26 global blocks.
+            const int timer = lcs ? 10 : 11;
+            const int global = lcs ? 0xcc : 0xcd;
+            bool glob = ty >= global, arr = ty >= 0xe6 || (ty >= timer + 98 && ty < global);
             int pos;
             if (glob)
-                pos = ((ty - (arr ? 0xe6 : 0xcd)) << 8) | m_Image.Read<u8>(pc++);
+                pos = ((ty - (arr ? 0xe6 : global)) << 8) | m_Image.Read<u8>(pc++);
             else
-                pos = ty < 13 ? 104 + ty - 11 : t.m_nBase + ty - (arr ? 0x6d : 0xd);
+                pos = ty < timer+2 ? 104 + ty - timer : t.m_nBase + ty - (arr ? timer+98 : timer+2);
             if (arr)
             {
                 int which = m_Image.Read<u8>(pc++), count = m_Image.Read<u8>(pc++);
                 int index = GetLocal(t, which + t.m_nBase).AsInt();
                 if (index < 0 || index >= count)
                 {
+                    Require(!lcs, "invalid LCS array index");
                     m_Invalid = {};
                     a.ptr = &m_Invalid;
                     return a;
@@ -135,6 +140,8 @@ namespace stories::scm
             a.index = pos;
             if (glob)
             {
+                if (lcs)
+                    Require(pos >= 2 && u32(pos) < m_Image.m_nModelTable / 4, "invalid LCS global");
                 Require(size_t(pos) < m_aScriptSpace.size(), "invalid global variable");
                 a.ptr = &m_aScriptSpace[pos];
             }
@@ -157,8 +164,10 @@ namespace stories::scm
         d.neg = raw >> 15;
         Require(d.op < m_Image.m_aArity.size() && m_Image.m_aArity[d.op] != -2,
                 "unknown opcode " + std::to_string(d.op));
+        const auto& spec = m_Image.Lookup(d.op);
+        d.operation = spec.operation;
         int n = m_Image.m_aArity[d.op];
-        if (d.op == COMMAND_ARGS_037A || d.op == COMMAND_ARGS_037B)
+        if (spec.form == eOperandForm::Call)
         {
             d.in = m_Image.Read<u8>(p++);
             d.out = m_Image.Read<u8>(p++);
@@ -166,9 +175,17 @@ namespace stories::scm
             n = 1 + d.in + d.out;
         }
         Require(n <= 106, "excessive arguments");
-        if (n == -1)
+        if (spec.form == eOperandForm::Name8)
         {
-            Require(d.op == COMMAND_START_NEW_SCRIPT, "unexpected variable command");
+            auto bytes = m_Image.Read<std::array<char, 8>>(p);
+            auto& name = d.args.emplace_back();
+            name.type = 10;
+            name.val.str.assign(bytes.begin(), std::find(bytes.begin(), bytes.end(), '\0'));
+            p += bytes.size();
+        }
+        else if (n == -1)
+        {
+            Require(spec.form == eOperandForm::Thread, "unexpected variable command");
             while (m_Image.Read<u8>(p) != 0)
             {
                 Require(d.args.size() < 105, "thread arity");
@@ -179,6 +196,19 @@ namespace stories::scm
         else
             for (int i = 0; i < n; ++i)
                 d.args.push_back(ReadParameter(t, p));
+        if (d.operation == eOperation::Assign)
+            Require(d.args.at(0).ptr && d.args[0].ptr != &m_Invalid, "invalid assignment target");
+        if (d.operation == eOperation::GetTime)
+        {
+            Require(d.args.size() == 2, "clock arity");
+            for (const auto& output : d.args)
+                Require(output.ptr && output.ptr != &m_Invalid, "invalid clock output");
+        }
+        if (!m_Image.m_Offsets.empty())
+        {
+            auto end = std::upper_bound(m_Image.m_Offsets.begin(), m_Image.m_Offsets.end(), d.pc);
+            Require(end != m_Image.m_Offsets.end() && p <= *end, "command crosses segment boundary");
+        }
         d.next = p;
         return d;
     }
@@ -217,6 +247,10 @@ namespace stories::scm
 
     CScriptVM::Run CScriptVM::ProcessOneCommand(CRunningScript& t, const tScriptCommand& d)
     {
+        const bool vcsSource = m_Image.Profile().story == eStory::VCS;
+        if (!vcsSource)
+            Require(d.operation != eOperation::Unknown && d.operation != eOperation::VcsOnly &&
+                        d.operation == m_Image.Lookup(d.op).operation, "invalid LCS operation");
         if (m_Before)
             m_Before(t, d);
         ++m_nSteps;
@@ -225,6 +259,67 @@ namespace stories::scm
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };
         t.m_nCurrentIP = d.next;
         auto jump = [&]() { t.m_nCurrentIP = GetBranchTarget(t, a.at(0).AsInt()); };
+        switch (d.operation)
+        {
+        case eOperation::Nop:
+            return Continue;
+        case eOperation::Wait:
+            t.m_nWake = m_nClock + std::max(0, a.at(0).AsInt());
+            return Yield;
+        case eOperation::Assign:
+            a[0].Set(a[1].val);
+            return Continue;
+        case eOperation::EqualInt:
+            test(a[0].AsInt() == a[1].AsInt());
+            return Continue;
+        case eOperation::GoSub:
+            Require(t.m_Stack.size() < 16, "return stack full");
+            t.m_Stack.push_back({d.next, t.m_nBase, {}});
+            jump();
+            return Continue;
+        case eOperation::Return:
+            ReturnFromCall(t);
+            return Continue;
+        case eOperation::LaunchMission:
+        {
+            const auto id = a.at(0).AsInt();
+            Require(id >= 0 && size_t(id)+1 < m_Image.m_Offsets.size(), "invalid LCS mission");
+            const auto table = m_Image.m_nMissionTable;
+            const auto first = 2u + m_Image.Read<uint16_t>(table+8);
+            const auto count = m_Image.Read<uint16_t>(table+10);
+            Require(first+count == m_Image.m_nModelTable/4 && first+count <= m_aScriptSpace.size(),
+                    "invalid LCS mission variable range");
+            m_Image.LoadMission(id);
+            std::fill_n(m_aScriptSpace.begin()+first, count, SCRIPT_VAR{});
+            StartNewScript(m_Image.m_Offsets[id], id);
+            return Yield;
+        }
+        case eOperation::Jump:
+            jump();
+            return Continue;
+        case eOperation::JumpIfFalse:
+            if (!t.m_bCondition)
+                jump();
+            return Continue;
+        case eOperation::GreaterInt:
+            test(a[0].AsInt() > a[1].AsInt());
+            return Continue;
+        case eOperation::GreaterEqualInt:
+            test(a[0].AsInt() >= a[1].AsInt());
+            return Continue;
+        case eOperation::ScriptName:
+            t.m_Name = a[0].val.str;
+            return Continue;
+        default:
+            break;
+        }
+        if (!vcsSource)
+        {
+            if (m_Engine && m_Engine(t, d))
+                return Continue;
+            t.m_nCurrentIP = d.pc;
+            throw std::runtime_error("unsupported LCS command");
+        }
         switch (op)
         {
         case COMMAND_SIN:
@@ -516,6 +611,7 @@ namespace stories::scm
     CTheScripts::CTheScripts(const CScriptImage& im, std::ostream& out, eScriptMode mode)
         : m_VM(im), m_Log(out), m_Mode(mode)
     {
+        Require(im.Profile().story == eStory::VCS || mode == eScriptMode::Strict, "LCS requires strict execution");
         m_Log << (im.m_Segments.empty() ? "scm_sha256=" : "resident_sha256=") << im.m_Checksum
               << " mode=" << (mode == eScriptMode::Gameplay ? "gameplay" :
                                mode == eScriptMode::Strict ? "strict" : "exploration only (unbound engine calls)")
@@ -523,14 +619,15 @@ namespace stories::scm
         m_VM.StartNewScript(0);
         m_VM.m_Before = [this](CRunningScript& t, const tScriptCommand& d)
         {
-            if (t.m_bResidentWorker && CScriptOpcodePolicy::RequiresContinuity(d.op))
+            const bool vcsSource = m_VM.m_Image.Profile().story == eStory::VCS;
+            if (vcsSource && t.m_bResidentWorker && CScriptOpcodePolicy::RequiresContinuity(d.op))
                 t.m_bRequiredForProgress = true;
-            if (d.op == COMMAND_CREATE_PLAYER)
+            if (vcsSource && d.op == COMMAND_CREATE_PLAYER)
                 m_nPlayerRequests++;
-            if (d.op == COMMAND_LOAD_AND_LAUNCH_MISSION_INTERNAL)
+            if (vcsSource && d.op == COMMAND_LOAD_AND_LAUNCH_MISSION_INTERNAL)
                 ++m_MissionRequests[d.args.at(0).AsInt()];
             const bool first = m_Visited.insert(d.pc).second;
-            if (first || m_bFull || d.op == COMMAND_REGISTER_MISSION_PASSED)
+            if (first || m_bFull || (vcsSource && d.op == COMMAND_REGISTER_MISSION_PASSED))
             {
                 m_Last = Describe(t, d);
                 m_Log << m_VM.m_nClock << ' ' << m_Last << "\n";
@@ -540,7 +637,7 @@ namespace stories::scm
         {
             m_Status = eOpcodeStatus::Host;
             m_RejectReason.clear();
-            if (m_Dispatch && m_Dispatch(t, d))
+            if (d.operation != eOperation::Missing && m_Dispatch && m_Dispatch(t, d))
                 return true;
             m_Status = eOpcodeStatus::Missing;
             if (IsGameplay())

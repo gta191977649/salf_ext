@@ -197,8 +197,9 @@ namespace stories::host
         }
         else
             LogLine("PACK text using external handler");
-        if (!RegularDirectory(TEST_ROOT "\\update\\gtavcs"))
-            Stop("missing VCS root");
+        // The title selector must also be available on a standalone LCS installation.
+        if (!RegularDirectory(TEST_ROOT "\\update\\gtavcs") && !RegularDirectory(TEST_ROOT "\\update\\gtalcs"))
+            Stop("missing Stories root");
         for (auto site : {0x53bc95u, 0x53bc9bu, 0x468e66u, 0x468ec9u, 0x6eaf4du, 0x468e24u, 0x468e79u})
             LogLine("PACK site=%x op=%02x arg=%08x", site, *reinterpret_cast<BYTE*>(site),
                     *reinterpret_cast<unsigned*>(site + 1));

@@ -13,26 +13,70 @@ namespace stories::host::setup
     Option originalOption;
     List originalList;
     bool confirming = false, fromPause = false;
-    int vcsRow = -1;
+    int vcsRow = -1, lcsRow = -1;
+    static BYTE diagnosticToken;
+    static constexpr char VcsTitle[] = "Grand Theft Auto: Vice City Stories";
+    static constexpr char VcsPackTitle[] = "Vice City Stories";
+    static constexpr char LcsTitle[] = "Grand Theft Auto: Liberty City Stories";
     unsigned mapProbe = 0;
     bool reloadProbe = false;
     void AppendTitle()
     {
         if (screen != 7)
             return;
-        auto* slot = menu + 0x161;
-        for (int i = 0; i < 10; i++, slot += 261)
+        vcsRow = lcsRow = -1;
+        std::array<bool, 256> used{};
+        bool conflict = false;
+        for (int i = 0; i < 10; ++i)
         {
-            if (slot[0] && slot[0] != vcsPack)
+            auto* slot = menu + 0x161 + 261 * i;
+            if (!slot[0])
                 continue;
-            auto item = reinterpret_cast<unsigned char*>(sa::addr::MenuScreens + 226 * 7 + 10 + (i + 2) * 18);
-            if (item[9] != 9 || memcmp(item + 1, "FEN_MPX", 7))
-                return;
-            slot[0] = vcsPack;
-            memcpy(slot + 1, "Grand Theft Auto: Vice City Stories", 36);
-            item[0] = 11;
-            vcsRow = i + 2;
-            return;
+            used[slot[0]] = true;
+            if (slot[0] == vcsPack)
+            {
+                if (!memcmp(slot + 1, VcsPackTitle, sizeof VcsPackTitle))
+                    memcpy(slot + 1, VcsTitle, sizeof VcsTitle);
+                if (memcmp(slot + 1, VcsTitle, sizeof VcsTitle))
+                    conflict = true;
+                else
+                    vcsRow = i + 2;
+            }
+            if (slot[0] == diagnosticToken && !memcmp(slot + 1, LcsTitle, sizeof LcsTitle))
+                lcsRow = i + 2;
+        }
+        if (conflict)
+            vcsRow = -1;
+        auto append = [&](BYTE id, const char* name)
+        {
+            for (int i = 0; i < 10; ++i)
+            {
+                auto* slot = menu + 0x161 + 261 * i;
+                auto* item = reinterpret_cast<BYTE*>(sa::addr::MenuScreens + 226 * 7 + 10 + (i + 2) * 18);
+                if (slot[0] || item[9] != 9 || memcmp(item + 1, "FEN_MPX", 7))
+                    continue;
+                slot[0] = id;
+                memcpy(slot + 1, name, strlen(name) + 1);
+                item[0] = 11;
+                return i + 2;
+            }
+            return -1;
+        };
+        if (!conflict && vcsRow < 0)
+            vcsRow = append(vcsPack, VcsTitle);
+        if (lcsRow < 0)
+        {
+            // A temporary list token only. Never set packId or launch an MPACK for a diagnostic.
+            diagnosticToken = 99;
+            while (used[diagnosticToken])
+                --diagnosticToken;
+            lcsRow = append(diagnosticToken, LcsTitle);
+        }
+        static bool warned;
+        if ((vcsRow < 0 || lcsRow < 0) && !warned)
+        {
+            warned = true;
+            LogLine("MENU unavailable story row VCS=%d LCS=%d conflict=%d", vcsRow, lcsRow, conflict);
         }
     }
     void __fastcall Titles(void* self, void*, bool title)
@@ -90,6 +134,18 @@ namespace stories::host::setup
     }
     void __fastcall OnOption(void* self, void*, int lr, bool* cancel, int accept)
     {
+        if (screen == 7 && row == lcsRow && row >= 2)
+        {
+            auto* slot = menu + 0x161 + 261 * (row - 2);
+            if (!lr && slot[0] == diagnosticToken && !memcmp(slot + 1, LcsTitle, sizeof LcsTitle))
+            {
+                const bool diagnostic = CFileMgr::HasArgument(" -stories-lcs-test");
+                LogLine("MENU select LCS %s row=%d", diagnostic ? "verification" : "installation", row);
+                confirming = false;
+                GetLoadingScreen().BeginLcs(diagnostic);
+            }
+            return;
+        }
         if (screen == 7 && row == vcsRow && row >= 2 && menu[0x161 + 261 * (row - 2)] == vcsPack)
         {
             LogLine("MENU select VCS screen=%u row=%d accept=%d", screen, row, accept);
@@ -143,7 +199,9 @@ namespace stories::host::setup
                 probe::TestTitleSwitch(*reinterpret_cast<int*>(sa::addr::GameState) != 7);
             return;
         }
-        bool esc = Down(VK_ESCAPE), enter = Down(VK_RETURN);
+        bool esc = Down(VK_ESCAPE), enter = Down(VK_RETURN), f10 = Down(VK_F10);
+        if (j.m_Story == eStory::LCS && CFileMgr::HasArgument(" -stories-lcs-test"))
+            probe::DiagnosticInput(esc, f10);
         if (!enter && !esc)
             j.m_bHeld = false;
         if (phase == Working)
@@ -154,6 +212,41 @@ namespace stories::host::setup
         }
         if (j.m_aThread.joinable())
             j.m_aThread.join();
+        if (j.m_Story == eStory::LCS)
+        {
+            if (phase == Error && j.m_bNeedsConsent && enter && !j.m_bHeld)
+            {
+                j.Release();
+                j.m_Phase = Idle;
+                j.BeginLcs(false, true);
+                return;
+            }
+            if (phase == Complete && !j.m_Cancel && !esc)
+            {
+                try
+                {
+                    j.RunLcsStartup();
+                    j.m_Phase = Results;
+                }
+                catch (const std::exception& e)
+                {
+                    j.Update(e.what(), 0);
+                    j.m_Phase = Error;
+                }
+                j.m_Image.reset();
+                return;
+            }
+            if (phase == Results && f10 && !j.m_bF10)
+                j.m_bOpcodes = !j.m_bOpcodes;
+            j.m_bF10 = f10;
+            if ((phase == Results || phase == Error) && (j.m_bHeld || (!esc && !enter)))
+                return;
+            j.m_Image.reset();
+            j.Release();
+            j.m_Phase = Idle;
+            LogLine("LCS return to menu cancelled=%d", int(j.m_Cancel.load()));
+            return;
+        }
         if (phase == Error && (j.m_bHeld || (!esc && !enter)))
             return;
         j.Release();
@@ -273,7 +366,28 @@ namespace stories::host::setup
                                                                                    h / 448 * size * 1.65f);
             reinterpret_cast<void(__cdecl*)(float, float, const char*)>(sa::addr::PrintString)(w / 2, h * y, text);
         };
-        if (phase != Error)
+        if (phase == Results)
+        {
+            line(.12f, .52f, "Liberty City Stories");
+            line(.22f, .36f, j.m_bOpcodes ? "SCM Opcodes" :
+                              j.m_bDiagnostic ? "Console - strict script verification" : "LCS assets verified");
+            if (j.m_bOpcodes)
+            {
+                float y = .31f;
+                for (const auto& record : j.m_Lines)
+                {
+                    line(y, .27f, record.c_str());
+                    y += .047f;
+                }
+            }
+            else
+            {
+                line(.40f, .34f, j.m_Result.c_str());
+                line(.52f, .30f, "Detailed trace saved in build/reports/lcs");
+            }
+            line(.90f, .32f, "F10 - Console / SCM Opcodes     ESC - Back");
+        }
+        else if (phase != Error)
         {
             auto status = label + "    " + std::to_string(progress) + "%    ESC - Cancel";
             line(.897f, .33f, status.c_str());

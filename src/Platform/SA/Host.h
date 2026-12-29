@@ -14,6 +14,7 @@ namespace stories::host
     inline constexpr BYTE vcsPack = 4;
     void LogLine(const char*, ...);
     void* LoadDictionary(const fs::path& path);
+    bool CheckModel(Bytes& dff, Bytes& txd);
     [[noreturn]] void Stop(const char*);
     bool RegularDirectory(const char*);
     bool DirectsTo(uintptr_t, uintptr_t);

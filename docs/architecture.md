@@ -1,6 +1,6 @@
-# SALF VCS architecture and source guide
+# SALF.STORIES architecture and source guide
 
-The development build targets 32-bit GTA San Andreas 1.0 US, SALF 1.0.0, and the US PS2 release of Vice City Stories (SLUS-21590). Run the game only in the [standalone sandbox](host.md).
+The development build targets 32-bit GTA San Andreas 1.0 US and SALF 1.0.0. One runtime supports the US PS2 releases of Vice City Stories (SLUS-21590) and Liberty City Stories (SLUS-21423). The [LCS installer](lcs-conversion.md) and [strict startup](stories.md) run from the start menu. VCS owns the active world, mission pack and save adapter. Run the game only in the [standalone sandbox](host.md).
 
 ## Development environment
 
@@ -14,7 +14,9 @@ Run commands in PowerShell from `D:\dev\salf_ext`. The launcher checks this path
 | Console | [imgui-console](../vendor/imgui-console) is based on upstream commit `7840945b5a20ea9f4e83f98d1ad3d9379aede3ed` and retains its MIT license. |
 | SA and SALF | `D:\Game\gtasa_clean` supplies the base installation. |
 | VCS disc | The development tools read `D:\ps2_game\Grand Theft Auto - Vice City Stories (USA).iso`. The [in-game installer](pc-assets.md) reads the same filename from `update\gtavcs\` under the active game root. |
-| Command definitions | Sanny Builder's `D:\gta_tools\sanny_builder\data\vcs_psp\VCSSCM.INI` and the `vcs_ps2` mode supply decoding data and command names. |
+| LCS disc | The ASI reads `update\gtalcs\Grand Theft Auto - Liberty City Stories (USA).iso`. The offline script fixture can read the developer archive at `D:\ps2_game\Grand Theft Auto - Liberty City Stories (USA) (1).zip`. |
+| LCS references | `D:\dev\g3DTZ\source` documents the PS2 structures. `D:\dev\reLCS-PS3\src\control` provides script semantics. Confirm the layout and opcode numbers against SLUS-21423. |
+| Command definitions | [media.py](../tools/Assets/media.py) follows Sanny Builder's `vcs_ps2` and `lcs` modes under `D:\gta_tools\sanny_builder\data`, including `vcs_psp\VCSSCM.INI` and `lcs\LCSSCM.INI`. The LCS catalog supplies names and counts. Each supported layout requires an explicit binding. |
 | Conversion dependencies | `D:\dev\MTA-VCS\tools`, `D:\dev\mta_map_tools`, and local SA skeleton references. See [player assets](player.md) and [cutscene data](cutscenes.md). |
 
 ## Build targets
@@ -29,6 +31,8 @@ The root Ninja file compiles each translation unit separately. Clang dependency 
 | `ninja scm` | `build/scm.exe` |
 | `ninja headers` | Compile each registered header independently for syntax checking |
 | `ninja test` | Script, save, installation, and Python tests using local fixtures |
+| `ninja test-stories` | Compare full and segmented images for both releases, then test strict stops and opcode collisions. Requires the VCS pack and LCS script cache. |
+| `ninja install-lcs` and `ninja verify-lcs` | Run the native sandbox installer offline or verify the installed LCS inventory without converting. |
 | `ninja verify-ifp` | Rebuild animations in a temporary directory and compare them with the sandbox |
 | `ninja install` | Check the sandbox and deploy plugins and licenses |
 | `.\run.ps1 -Build -Test -NoLaunch` | Build, deploy, and test without launching the game |
@@ -46,6 +50,11 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | Previous location or feature | Entry points | Responsibilities |
 |---|---|---|
 | plugin/main.cpp | [Main.cpp](../src/Main.cpp), [Game.cpp](../src/Core/Game.cpp) | Host entry points. CGame manages scripts, the world, and debug state for one session. |
+| Game identity | [Story.h](../src/Core/Story.h), [Game/VCS](../src/Game/VCS), [Game/LCS](../src/Game/LCS) | Each game owns its release profile, source opcode enum and format bindings. |
+| Shared dispatch | [ScriptFormat.cpp](../src/Scripts/ScriptFormat.cpp), [CommandsShared.cpp](../src/Scripts/CommandsShared.cpp) | Resolve source commands before reading operands. Route verified operations to one implementation across games. |
+| LCS installation | [LcsInstaller.cpp](../src/Installer/LcsInstaller.cpp), [lcs_package.py](../tools/Installer/lcs_package.py) | The ASI reads the disc, runs the packaged converter, decodes PCM banks, publishes verified files and checks the installation. |
+| LCS startup | [ScriptDiagnostic.cpp](../src/Frontend/ScriptDiagnostic.cpp) | Execute a strict session, check the requested model and dictionary through SA, report unsupported behavior and restore temporary state. |
+| Model references and streaming | [ScriptImage.cpp](../src/Scripts/ScriptImage.cpp), [ModelInfo.cpp](../src/Streaming/ModelInfo.cpp), [ModelStore.cpp](../src/Streaming/ModelStore.cpp) | The shared script image resolves negative operands through the SCM name table. VCS binds those names to SA IDs. The LCS store maps names to disc slots and reads DFF and TXD members by slot. |
 | plugin/host.cpp | [Host.cpp](../src/Platform/SA/Host.cpp), [CdStream.cpp](../src/Platform/SA/CdStream.cpp), [DLCManager.cpp](../src/Platform/SALF/DLCManager.cpp) | Version checks, a private streaming queue, and DLC paths. |
 | scm/vm.hpp, runner.hpp | [ScriptImage.cpp](../src/Scripts/ScriptImage.cpp), [Script.cpp](../src/Scripts/Script.cpp) | CScriptImage reads the mission table, CScriptVM decodes instructions, CRunningScript stores thread state, and CTheScripts schedules execution. |
 | bridge/stage.hpp, mission_ops.inl, world.inl | [ScriptCommands.cpp](../src/Scripts/ScriptCommands.cpp), [World.h](../src/World/World.h) | CWorld coordinates characters, vehicles, objects, weather, cameras, entrances, and cutscenes. Commands*.cpp files group handlers by function. |
@@ -59,11 +68,11 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.h](../src/Debug/Console.h) | F10 and T share one imgui-console command interface. Register each command once in `CDebugMenu::Commands` with shared help, validation and execution. Add argument completion in `CDebugConsole::Complete` and verify both editors. Schedule world changes in `CGame::Input` on the game thread. F10 also hosts the SCM Opcodes tab. |
 | plugin/*test.hpp, cli.cpp | [In-game tests](../tests/InGame), [offline tool](../tools/Build/Scm.cpp) | In-game drivers require test flags. Offline tests live in tests/Unit and tests/Integration. |
 
-The initial split reorganized 37 source files into 51 implementation files and 50 headers. Python tools live in `tools/Assets`, `tools/Build`, and `tools/Validation`. Legacy entry points remain available. Vendored code keeps its upstream layout.
+Python tools live in `tools/Assets`, `tools/Build`, `tools/Installer` and `tools/Validation`. Use `ninja stories`, `Start-Stories.cmd` and `Start-Stories-Debug.cmd`. Vendored code keeps its upstream layout.
 
 ## Script and engine boundaries
 
-1. [VCS commands](../src/Game/VCS/ScriptCommands.h) retain US script IDs. Signature decoding and operand reads are separate from dispatch. The VM preserves byte offsets and reads segments from the original mission table.
+1. [VCS commands](../src/Game/VCS/ScriptCommands.h) and [LCS commands](../src/Game/LCS/ScriptCommands.h) retain US script IDs in `stories::vcs` and `stories::lcs`. The VM in `stories::scm` preserves byte offsets and reads segments from the original mission table. See [shared translation](stories.md#adding-a-command) before adding an opcode.
 2. [SA commands](../src/Platform/SA/ScriptOpcodes.h) have a separate namespace and enum. [CScriptEngine](../src/Platform/SA/ScriptEngine.h) accepts only that enum. Check the SA operands and output variables before adding a handler to the appropriate command file.
 3. [Addresses.h](../src/Platform/SA/Addresses.h) and [Offsets.h](../src/Platform/SALF/Offsets.h) centralize SA addresses and SALF save page offsets. Platform adapters validate individual call sites.
 4. Scripts register vehicles, pedestrians, objects, markers, spheres, and fires under an owner. Restarting a mission allocates a new owner. Nested workers inherit the mission owner. Cleanup releases only that owner's handles. Mission numbers identify traces and tests and do not control handler availability.
@@ -72,8 +81,10 @@ The initial split reorganized 37 source files into 51 implementation files and 5
 
 [TrafficConverter](../src/Installer/TrafficConverter.cpp) resolves the original US resource image
 during installation. [TrafficData](../src/World/TrafficData.cpp) loads the validated, pointer-free
-`data/paths/traffic.dat` without opening an ISO. The live world owns closures, zone edits, streaming
-requests and ambient entities. See [Traffic validation](traffic.md) for the table layout, test modes
+`data/paths/traffic.dat` without opening an ISO. The VCS world owns script closures and zone edits.
+[CPathNetwork](../src/Platform/SA/PathNetwork.cpp) translates the graph into SA sectors.
+[CTraffic](../src/Platform/SA/Traffic.cpp) mounts them in ThePaths and configures SA population
+groups. SA handles ambient entities, steering and pedestrian tasks. See [Traffic validation](traffic.md) for the table layout, test modes
 and outstanding differences from the PS2 simulation.
 
 ## VCS vehicle and weapon configuration

@@ -24,19 +24,11 @@ namespace stories
         {
             CVector here, to;
             std::optional<tFlight> flight;
-            std::vector<CVector> nodes, scriptNodes;
-            size_t next = 0;
             float directDistance = 35.f;
             float speed = 0, cruise = 0;
-            int driver = -1;
-            bool moving = false, cruising = false;
-            bool straight = false;
+            bool moving = false, cruising = false, accurate = false;
             bool useClosedRoads = false;
             int colourSet = -1;
-            bool ownsForwardAction = false;
-            CVector clearancePoint, clearanceAxis;
-            bool avoiding = false;
-            unsigned probeDelay = 0;
             void Rebuild(CWorld& world, int handle);
         };
         std::map<int, tRoute> m_Routes;
@@ -46,6 +38,5 @@ namespace stories
         const char* SpawnForPlayer(CWorld& world, int saModel, int& handle);
         bool StartCruise(CWorld& world, int handle);
         void Process(CWorld& world, unsigned dt);
-        void ProcessRoute(CWorld& world, unsigned dt, int h, tRoute& path, bool ambient);
     };
 } // namespace stories

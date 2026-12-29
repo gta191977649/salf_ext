@@ -118,6 +118,15 @@ namespace stories::install
         std::wstring line;
         for (const auto& arg : {tool, m_Installer.m_Host, disc, m_Work})
             line += L"\"" + fs::absolute(arg).wstring() + L"\" ";
+        RunDiscWorker(tool, m_Work, line, [this] { m_Installer.Report(ReadStatus(m_Work)); });
+    }
+
+    void RunDiscWorker(const fs::path& tool, const fs::path& work, const std::wstring& arguments,
+                       const std::function<void()>& poll)
+    {
+        Safe(tool);
+        Require(fs::is_regular_file(tool), "Missing scripts/StoriesInstaller.exe");
+        auto line = arguments;
         Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -128,8 +137,8 @@ namespace stories::install
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION proc{};
         Require(CreateProcessW(tool.c_str(), line.data(), nullptr, nullptr, FALSE,
-                               CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, m_Work.c_str(), &startup, &proc),
-                "Cannot start VCS disc converter");
+                               CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, work.c_str(), &startup, &proc),
+                "Cannot start Stories installer");
         Handle process(proc.hProcess, CloseHandle), thread(proc.hThread, CloseHandle);
         if (!AssignProcessToJobObject(job.get(), process.get()) || ResumeThread(thread.get()) == DWORD(-1))
         {
@@ -140,10 +149,10 @@ namespace stories::install
         {
             DWORD state;
             while ((state = WaitForSingleObject(process.get(), 250)) == WAIT_TIMEOUT)
-                m_Installer.Report(ReadStatus(m_Work));
+                poll();
             DWORD code = 1;
             if (state != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code) || code)
-                throw std::runtime_error(WorkerError(m_Work));
+                throw std::runtime_error(WorkerError(work));
         }
         catch (...)
         {

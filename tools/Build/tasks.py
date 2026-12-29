@@ -29,7 +29,26 @@ def install_display_setting(path):
 
 
 def install():
+    from tools.Build import sandbox
+    sandbox.paths()
+    # Only migrate known sandbox binaries. Never load two releases together.
+    old = GAME / "SALF-VCS.exe"
+    if old.exists():
+        if sandbox.sha(old.read_bytes()) != sandbox.EXPECTED:
+            raise ValueError("Unexpected legacy sandbox executable")
+        if not (GAME / sandbox.IMAGE).exists():
+            old.rename(GAME / sandbox.IMAGE)
     run(sys.executable, "-B", "-m", "tools.Build.sandbox", "--check-host")
+    sandbox.install_window_class()
+    for old in (old, GAME / "scripts/SALF.VCS.asi", GAME / "scripts/SALF.VCS.Installer.exe"):
+        if old.exists():
+            if old.resolve() != old or not old.is_file():
+                raise ValueError(f"Unexpected sandbox file: {old}")
+            backup = BUILD / "retired" / sandbox.sha(old.read_bytes())
+            backup.mkdir(exist_ok=True, parents=True)
+            if backup.resolve() != backup:
+                raise ValueError("Unexpected backup path")
+            old.replace(backup / old.name)
     install_display_setting(GAME / "scripts/SALF.ini")
     ui = Path("D:/dev/roadwars_godot/platform/godot/third_party/imgui")
     targets = {

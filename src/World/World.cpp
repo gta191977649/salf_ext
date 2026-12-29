@@ -14,11 +14,12 @@ namespace stories
         m_Zones.Initialise(m_Scripts.m_Log,m_PathFind.Data());
         m_Buildings.Initialise(m_Scripts.m_Log);
         m_ModelInfo.Initialise(m_Scripts);
+        m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_Scripts.m_Log);
     }
 
     CWorld::~CWorld()
     {
-        m_Population.Clear(*this);
+        m_Population.Clear();
         CCoronas::ReleaseScriptLights(m_apCoronaTextures);
         RestoreSecurityCamera();
         RestoreRemoteDetonation();
@@ -180,14 +181,14 @@ namespace stories
             m_Zones.Update(*this, position);
             // Scripts can lock the pad and still request traffic in the active exterior.
             if (restored && m_bControlReady && !m_nArea && !m_CutsceneMgr.m_bPlaying)
-                m_Population.Process(*this, position, dt);
+                m_Population.Process(*this, position);
             else
-                m_Population.Clear(*this);
+                m_Population.Clear();
             m_Radio.UpdateZone(m_CutsceneMgr.m_bPlaying ? nullptr : &position);
         }
         else
         {
-            m_Population.Clear(*this);
+            m_Population.Clear();
             m_Radio.UpdateZone(nullptr);
         }
         if (m_Rubbish.m_bVisible && !m_nArea && !m_CutsceneMgr.m_bPlaying && m_Player.m_bSpawned)

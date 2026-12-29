@@ -63,7 +63,7 @@ namespace stories::install
                        const std::function<void(Size, u8*, u32)>& fill);
         fs::path Put(const std::string& file, const Bytes& data);
         fs::path Extract(const std::string& file, const std::string& member, u32 size, const char* hash);
-        void Publish();
+        void Publish(const std::function<void()>& verifyPackage = {});
         void Install();
     };
 } // namespace stories::install

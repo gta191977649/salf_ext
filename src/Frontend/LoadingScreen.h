@@ -1,5 +1,6 @@
 #pragma once
 #include "Platform/SA/Host.h"
+#include "Scripts/ScriptImage.h"
 #include "Renderer/TimeCycle.h"
 #include <atomic>
 #include <memory>
@@ -11,7 +12,8 @@ namespace stories::host::setup
         Working,
         Complete,
         Error,
-        Cancelled
+        Cancelled,
+        Results
     };
     class CLoadingScreen
     {
@@ -28,6 +30,14 @@ namespace stories::host::setup
         std::thread m_aThread;
         install::Overrides m_NextMods;
         bool m_bHeld = false, m_bNeedsConsent = false;
+        eStory m_Story = eStory::VCS;
+        std::unique_ptr<scm::CScriptImage> m_Image;
+        std::vector<std::string> m_Lines;
+        std::string m_Result;
+        bool m_bOpcodes = false, m_bF10 = false;
+        bool m_bDiagnostic = false;
+        void BeginLcs(bool diagnostic, bool consent = false);
+        void RunLcsStartup();
         fs::path m_Root = CFileMgr::Game;
         void Update(std::string message, int value);
         void Begin(bool consent = false);

@@ -46,11 +46,20 @@ def read(path):
     return path.read_text(encoding="utf-8-sig")
 
 
+def descriptors(title='vcs'):
+    output = subprocess.check_output([BUILD / 'scm.exe', '--title', title, 'catalog'], text=True)
+    rows = {}
+    for line in output.splitlines():
+        code, name, arity, route = line.split('\t')
+        rows[int(code, 16)] = (name, int(arity), route)
+    return rows
+
+
 def catalog():
-    raw = read(ROOT / "src/Game/VCS/ScriptSignatures.h").split("operandCounts[] = {")[1].split("}")[0]
-    sizes = {op: n for op, n in enumerate(map(int, re.findall(r"\d+", raw))) if n != 254}
+    rows = descriptors()
+    sizes = {op: n & 255 for op, (_, n, _) in rows.items() if n != -2}
     names = {int(line[:4], 16): line[5:].strip() for line in read(PACK / "data/opcodes.txt").splitlines()}
-    if sizes.keys() != names.keys():
+    if sizes.keys() != names.keys() or any(rows[k][0] != name for k, name in names.items()):
         raise ValueError("Sandbox opcode names do not match the decoder signatures")
     return names, sizes
 
@@ -84,6 +93,11 @@ def handlers():
                 op = enum[binding[1]]
                 layer = "VM" if file == scripts / "Script.cpp" else "HOST"
                 result[op] = (layer, f"{file.relative_to(ROOT).as_posix()}:{ln}", binding[1])
+    # Only unmigrated VCS handlers still need source inspection. Shared bindings come from the VM.
+    for op, (name, _, route) in descriptors().items():
+        if route in ('VM', 'HOST'):
+            location = 'src/Scripts/Script.cpp' if route == 'VM' else 'src/Scripts/CommandsShared.cpp'
+            result[op] = (route, location, name)
     return result, set(enum.values()) - result.keys()
 
 

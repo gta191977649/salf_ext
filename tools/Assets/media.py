@@ -8,21 +8,48 @@ from xml.etree import ElementTree
 from tools.Assets.disc import INI, ROOT, command_table
 
 
-def mode_sources(data):
+def mode_sources(data, mode='vcs_ps2', dependencies=None):
     paths = {}
-    mode = 'vcs_ps2'
     seen = set()
     while mode:
         if mode in seen:
             raise ValueError('Circular Sanny mode inheritance')
         seen.add(mode)
-        node = ElementTree.parse(data / mode / 'mode.xml').getroot()
+        path = data / mode / 'mode.xml'
+        if dependencies is not None:
+            dependencies.add(path)
+        node = ElementTree.parse(path).getroot()
         for key in ('opcodes', 'library'):
             value = node.findtext(key)
             if value:
                 paths.setdefault(key, data / value.replace('\\', '/').removeprefix('@sb:/data/'))
         mode = node.get('extends')
-    return paths['opcodes'], paths['library']
+    return paths['opcodes'], paths.get('library')
+
+
+def story_catalog(dest, data=INI.parent.parent):
+    dependencies = set()
+    lines = ['#pragma once', '#include <cstdint>', 'namespace stories::scm', '{',
+             '    struct tCatalogEntry { unsigned id; const char* name; int8_t arity; };']
+    for mode, symbol in [('vcs_ps2', 'VcsCatalog'), ('lcs', 'LcsCatalog')]:
+        ini, library = mode_sources(data, mode, dependencies)
+        dependencies.add(ini)
+        if mode == 'vcs_ps2':
+            dependencies.add(library)
+        names = command_names(data) if mode == 'vcs_ps2' else {}
+        lines.append('    inline constexpr tCatalogEntry ' + symbol + '[] = {')
+        for op, (arity, text) in sorted(command_table(ini, unique=True).items()):
+            if not 0 <= op < 2048 or not -1 <= arity <= 106:
+                raise ValueError(f'Invalid {mode} definition at {op:04X}')
+            name = names.get(op, text.split()[0].upper() if text else '')
+            if not re.fullmatch('[A-Z_][A-Z_0-9]*', name):
+                name = f'OP_{op:04X}'
+            lines.append(f'        {{0x{op:04X}, "{name}", {arity}}},')
+        lines.append('    };')
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    dest.write_text('\n'.join(lines + ['}', '']), encoding='ascii')
+    dest.with_suffix('.d').write_text((dest.parent.parent / 'OpcodeCatalog.cpp').as_posix() + ': ' + ' '.join(
+        p.as_posix().replace(' ', '\\ ') for p in sorted(dependencies)) + '\n', encoding='utf8')
 
 
 def operator_name(code, expression):
@@ -104,6 +131,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     index(args.dest)
     if args.embed:
+        story_catalog(args.dest / 'generated/StoryCatalog.h')
         code = ['#include "Installer/OpcodeCatalog.h"', 'namespace stories::install', '{']
         for symbol, file in [('OpcodeNames', 'opcodes.txt'), ('OpcodeAliases', 'opcode_aliases.txt')]:
             literal = json.dumps((args.dest / file).read_bytes().decode('ascii'))

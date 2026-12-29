@@ -15,6 +15,7 @@
 #include "Cutscenes/CutsceneClock.h"
 #include "Audio/Audio.h"
 #include "World/PathFind.h"
+#include "Platform/SA/PathNetwork.h"
 #include <iostream>
 #include "Scripts/ScriptResources.h"
 #include "Scripts/ScriptMarkers.h"
@@ -22,6 +23,7 @@
 #include "Animation/AnimMgr.h"
 #include "Platform/SA/AnimInterpolator.h"
 using namespace stories;
+using enum stories::vcs::eScriptCommands;
 
 static void TestAnimBlendInitialisation()
 {
@@ -138,6 +140,65 @@ try
         }
         Require(water == 378 && vehicleLinks == 6354 && pedestrianLinks == 11298 && lights && crossings,
                 "traffic counts");
+        auto network = std::make_unique<sa::CPathNetwork>(roads);
+        unsigned reversed = 0, dropped = 0, isolated = 0, nativeLights = 0, nativeLinks = 0;
+        for (unsigned i = 0; i < traffic.nodes.size(); ++i)
+        {
+            const auto address = network->addresses[i];
+            if (address.area == 0xffff)
+            {
+                Require(i < CPathFind::FirstPed && address.id == 0xffff, "invalid omitted SA node");
+                ++isolated;
+                for (const auto& e : roads.Edges(i))
+                {
+                    Require(!e.lanes && !e.opposite, "omitted usable vehicle node");
+                    ++dropped;
+                }
+                continue;
+            }
+            const auto& area = network->areas[address.area];
+            const auto& node = area.nodes[address.id];
+            const auto p = roads.Position(i);
+            Require(node.address == address && node.x == p.x * 8 && node.y == p.y * 8 &&
+                    node.z == p.z * 8 && node.width == traffic.nodes[i].width &&
+                    (address.id < area.vehicles) == (i < CPathFind::FirstPed) && node.flood &&
+                    bool(node.flags & 128) == roads.Water(i), "SA path location or type");
+            unsigned j = node.first;
+            for (auto& e : roads.Edges(i))
+            {
+                if (i < CPathFind::FirstPed && !(e.lanes | e.opposite))
+                {
+                    ++dropped;
+                    continue;
+                }
+                auto to = network->addresses[e.to];
+                Require(area.links[j] == to && area.lengths[j] == traffic.weights[e.index] &&
+                        area.crossings[j] == (e.crossing | (e.pedestrianSignal << 1)) &&
+                        node.flood == network->areas[to.area].nodes[to.id].flood, "SA link reference");
+                const auto index = area.indices[j++];
+                if (i >= CPathFind::FirstPed)
+                    continue;
+                ++nativeLinks;
+                const auto& nav = network->areas[index >> 10].navigation.at(index & 1023);
+                const auto other = roads.Position(e.to);
+                const bool anchor = address < to;
+                const auto signal = (bool(nav.lanes & 64) == !anchor) ? nav.light : 0;
+                nativeLights += signal != 0;
+                reversed += anchor && i > e.to;
+                Require(nav.anchor == std::min(address, to) && ((nav.lanes >> (anchor ? 3 : 0)) & 7u) == e.lanes &&
+                        signal == e.signal && nav.width == std::max(node.width, traffic.nodes[e.to].width) &&
+                        std::abs(nav.x / 8.f - (p.x + other.x) * .5f) <= .0625f &&
+                        std::abs(nav.y / 8.f - (p.y + other.y) * .5f) <= .0625f &&
+                        ((p.x - other.x) * nav.dx + (p.y - other.y) * nav.dy) * (anchor ? 1 : -1) > 0,
+                        "SA lane, sign, median or signal reversed");
+            }
+            Require(j > unsigned(node.first) && j - node.first == (node.flags & 15), "SA link count");
+        }
+        Require(nativeLinks == 6286 && dropped == 68 && isolated == 35 && reversed == 58 && nativeLights == lights,
+                "missing native lane coverage");
+        std::cout << "PASS SA sectors=64 nodes=" << traffic.nodes.size() - isolated << " isolated=" << isolated
+                  << " vehicleLinks=" << nativeLinks << " zeroLanePairs=" << dropped / 2
+                  << " reoriented=" << reversed << " lights=" << nativeLights << "\n";
         const auto channel = roads.FindWaterNode({-256.875f, 1016.f, 6.f});
         const auto bank = channel - roads.Position(1163);
         Require(std::abs(bank.GetLength() - 10.f) < .001f && bank.y >= 0.f && bank.z == 0.f,
@@ -159,13 +220,6 @@ try
             roads.SwitchRoads(p, p, ped, false);
             Require(!roads.Closed(node) && roads.Generation() == g + 2, "reopen junction");
         }
-        u32 rng = 1;
-        Require(roads.Random(rng) == 16807 && roads.Random(rng) == 282475249, "VCS random stream");
-        Require(roads.Light(1, 9999) == 0 && roads.Light(1, 10000) == 1 && roads.Light(1, 12000) == 2 &&
-                    roads.Light(2, 12000) == 0 && roads.Light(2, 22000) == 1 && roads.Light(2, 24000) == 2 &&
-                    roads.Light(3, 23999) == 2 && roads.Light(3, 24000) == 0 && roads.Light(3, 30768) == 1 &&
-                    roads.Light(1, 32768) == 0,
-                "traffic signal boundaries");
         auto day = traffic.records[0], night = day;
         day[0] = 18;
         day[35] = 5;
@@ -177,18 +231,24 @@ try
                     tTrafficData::PopulationAt(day, night, 19) == night &&
                     tTrafficData::PopulationAt(day, night, 22) == night,
                 "PS2 zone time changes");
-        for (int i = 0; i < 256; ++i)
+        // The native groups accept 23 car and 21 ped slots. Boat ratings
+        // share one SA group, while each land rating has a separate group.
+        unsigned boats = 0;
+        for (unsigned i = 0; i < traffic.sizes.size(); ++i)
         {
-            for (bool boat : {false, true})
+            Require(traffic.sizes[i] <= 23, "SA car group overflow");
+            if (i >= 9)
+                boats += traffic.sizes[i];
+            for (unsigned j = 0; j < traffic.sizes[i]; ++j)
             {
-                int model = roads.ChooseCar(day, boat, rng);
-                Require(model >= 170 && model <= 280 && (traffic.vehicleInfo[model - 170].rating >= 9) == boat,
+                auto model = traffic.vehicles[i][j];
+                Require(model >= 170 && model <= 280 && (traffic.vehicleInfo[model - 170].rating >= 9) == (i >= 9),
                         "invalid land or water group");
-                Require(roads.ChooseDriver(0, model, rng) > 0, "invalid driver");
             }
         }
+        Require(boats > 0 && boats <= 23, "SA boat group overflow");
         std::cout << "PASS traffic water=" << water << " lights=" << lights << " crossings=" << crossings
-                  << " closures, groups, drivers and clock boundaries\n";
+                  << " closures, model groups and clock boundaries\n";
         // The opening truck starts between two nodes. Check the same road
         // in reverse to exercise clipping at the destination as well.
         CVector from{-1435.41f, -314.63f, 14.8f}, to{-1607.32f, -314.54f, 15.22f};
@@ -198,38 +258,33 @@ try
             Require(path.size() == 6 && roads.IsStraightRoute(from, to, path), "road endpoint backtracking");
             std::swap(from, to);
         }
-        for (float direction : {-1.f, 1.f})
-        {
-            auto cruise = roads.FindCruiseRoute(from, {direction, 0, 0}, false);
-            Require(cruise.size() > 2 && (cruise.front().x - from.x) * direction > 0, "wrong cruise lane");
-        }
-        auto cruise = roads.FindCruiseRoute({-956.f, -279.f, 11.f}, {-1.f, 0, 0}, false);
-        Require(cruise.size() > 3 && cruise[1].x < -956.f, "cruise lost road at junction");
-        Require(roads.FindCruiseRoute({9000, 9000, 0}, {1, 0, 0}, false).empty(), "cruise outside graph");
-        // Check both approaches along a divided link. The script still sees
-        // the graph centreline while the vehicle passes the median on its right.
-        std::vector<CVector> steering;
-        CVector north{-823.125f, -646.875f, 10.f}, south{-812.25f, -771.25f, 9.f};
-        for (int direction = 0; direction < 2; ++direction)
-        {
-            const auto nodes = roads.FindRoute(north, south, true, &steering);
-            Require(nodes.size() == 3 && nodes.size() == steering.size() &&
-                    nodes[1].x == -816.25f && nodes[1].y == -717.375f, "script road nodes changed");
-            for (size_t i = 0; i < nodes.size(); ++i)
+        // Sample the actual SA navigation entries, including both directions
+        // of a divided road and a single-lane boulevard with a median.
+        for (auto [a, b] : {std::pair{CVector{-823.125f, -646.875f, 10.f}, CVector{-812.25f, -771.25f, 9.f}},
+                            std::pair{CVector{-99.375f, -914.75f, 9.f}, CVector{-74.875f, -1033.25f, 9.f}}})
+            for (int direction = 0; direction < 2; ++direction)
             {
-                const auto delta = steering[i] - nodes[i];
-                Require((direction ? delta.x : -delta.x) > 5.f && std::abs(delta.GetLength() - 5.25f) < .01f,
-                        "driving on a divided road median");
+                const auto nodes = roads.FindRoute(a, b, true);
+                Require(nodes.size() == 3, "script road nodes changed");
+                const auto from = network->addresses[roads.Nearest(nodes[0], false, false, true)];
+                const auto to = network->addresses[roads.Nearest(nodes[1], false, false, true)];
+                const auto& area = network->areas[from.area];
+                const auto& node = area.nodes[from.id];
+                bool checked = false;
+                for (unsigned j = node.first; j < node.first + (node.flags & 15); ++j)
+                    if (area.links[j] == to)
+                    {
+                        const auto link = area.indices[j];
+                        const auto& nav = network->areas[link >> 10].navigation.at(link & 1023);
+                        const auto dx = (nav.anchor == from ? -1 : 1) * nav.dy * .01f;
+                        const auto centre = dx * (2.5f + nav.width / 16.f);
+                        Require((direction ? centre : -centre) > 2.f && (nav.lanes & 7) && (nav.lanes & 56),
+                                "SA divided road lane orientation");
+                        checked = true;
+                    }
+                Require(checked, "missing SA boulevard link");
+                std::swap(a, b);
             }
-            std::swap(north, south);
-        }
-        const auto boulevard = roads.FindRoute({-99.375f, -914.75f, 9.f}, {-74.875f, -1033.25f, 9.f}, true, &steering);
-        Require(boulevard.size() == 3 && steering.size() == boulevard.size(), "boulevard path");
-        for (size_t i = 0; i < steering.size(); ++i)
-            Require(steering[i].x < boulevard[i].x - 3.f && steering[i].x > boulevard[i].x - 4.f,
-                    "single lane median clearance");
-        Require(roads.FindRoute({9000, 9000, 0}, south, false, &steering).empty() && steering.empty(),
-                "stale steering route");
         // Off-road start with a 55.5 m gap to the first legal lane.
         // A direct line would cross the water south of the lot.
         const CVector lot{-1091.05f, 1225.17f, 8.4f}, street{-907.98f, -1076.06f, 13.69f};

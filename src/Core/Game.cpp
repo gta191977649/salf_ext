@@ -3,9 +3,16 @@
 #include "Debug/Probe.h"
 namespace stories
 {
-    // Identify the loaded build, even when Ninja has already linked a newer copy.
-    static void LogBuild(std::ostream& output)
+    CGame::CGame(eStory story, const fs::path& report)
+        : m_Profile(GetStoryProfile(story)),
+          m_LogFile(report.empty() && story == eStory::VCS ? fs::path(CFileMgr::Build) / "runtime.log" : report)
     {
+    }
+
+    // Identify the loaded build, even when Ninja has already linked a newer copy.
+    void CGame::LogBuild(const fs::path& scriptPath)
+    {
+        auto& output = m_Output;
         try
         {
             wchar_t path[MAX_PATH];
@@ -21,7 +28,7 @@ namespace stories
                 return Hash256(data);
             };
             const auto plugin = digest(path);
-            const auto script = digest(fs::path(rootDir) / "data/main.scm");
+            const auto script = digest(scriptPath);
             output << "BUILD asi=" << plugin << " scm=" << script << "\n";
         }
         catch (const std::exception&)
@@ -127,8 +134,9 @@ namespace stories
                 m_bSmoke = strstr(GetCommandLineA(), " -stories-smoke") && strstr(GetCommandLineA(), " -stories-probe");
                 m_View.m_pLogger = &m_Output;
                 m_View.Initialise(fs::path(rootDir) / "data", CFileMgr::Build);
-                m_Image.Load(fs::path(rootDir) / "data", true);
-                LogBuild(m_Output);
+                Require(m_Profile.story == eStory::VCS, "VCS world requested by another story");
+                m_Image.Load(fs::path(rootDir) / "data", true, m_Profile.story);
+                LogBuild(m_Image.m_Script);
                 m_Output << "PACK MPACK4 VCS4 main=" << m_Image.m_Bytes.size()
                          << " archive=PS2.MAIN.SCM file=data/main.scm\n";
                 m_Image.m_OnSegment = [this](u32 id, u32 offset, u32 size, const std::string& hash)
@@ -153,6 +161,17 @@ namespace stories
                 m_pScripts->m_Observe = [this](auto& t, auto& d, auto status)
                 {
                     m_View.Record(t, d, status, m_pScripts->m_Severity);
+                    if (d.operation == scm::eOperation::Fade && status == scm::eOpcodeStatus::Host &&
+                        CFileMgr::HasArgument(" -stories-verify-commands"))
+                    {
+                        m_Output << "SA fade " << Describe(t, d) << " fading="
+                                 << int(*reinterpret_cast<u8*>(sa::addr::Fading)) << "\n" << std::flush;
+                        if (!m_bCheckedClock)
+                        {
+                            m_bCheckedClock = true;
+                            host::probe::TestScriptCommands(m_Image, m_Output);
+                        }
+                    }
                     if (m_bTestMission)
                         AuditMission(t, d, status);
                 };

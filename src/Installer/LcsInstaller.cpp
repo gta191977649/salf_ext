@@ -1,0 +1,238 @@
+#include "Installer/LcsInstaller.h"
+#include "Installer/DiscConversion.h"
+#include "Installer/RuntimeFiles.h"
+#include "Installer/SoundBank.h"
+#include "Scripts/ScriptImage.h"
+
+namespace stories::install
+{
+    namespace
+    {
+        constexpr char Receipt[] = ".install/lcs.lst";
+
+        struct tOutput
+        {
+            std::string group, hash;
+            u32 size;
+            std::string name;
+        };
+
+        std::vector<tOutput> ReadInventory(const Bytes& bytes)
+        {
+            Require(Hash256(bytes) == "7a5e02427f153c844c7d4058a9106cff6ce8da67a2162539a3ff65410d42ce60",
+                    "LCS inventory does not match this converter");
+            std::istringstream input(std::string(bytes.begin(), bytes.end()));
+            std::string line;
+            Require(std::getline(input, line) && line == LcsRevision, "Outdated LCS installation");
+            std::vector<tOutput> files;
+            std::set<std::string> found;
+            const std::set<std::string> groups{"tables",   "models", "world",   "animation",
+                                               "textures", "audio",  "runtime", "pcm"};
+            while (std::getline(input, line))
+            {
+                std::istringstream row(line);
+                tOutput entry;
+                std::string extra;
+                auto& name = entry.name;
+                Require(row >> entry.group >> entry.hash >> entry.size >> name && !(row >> extra) &&
+                            groups.contains(entry.group) && entry.size && entry.hash.size() == 64 &&
+                            entry.hash.find_first_not_of("0123456789abcdef") == std::string::npos,
+                        "Invalid LCS file record");
+                Require(
+                    name.size() < 120 &&
+                        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_./-") == std::string::npos &&
+                        name.find("..") == std::string::npos && fs::path(name).generic_string() == name &&
+                        (name.starts_with("data/") || name.starts_with("anim/") || name.starts_with("models/") ||
+                         name.starts_with("text/") || name.starts_with("txd/") || name.starts_with("audio/") ||
+                         name == ".install/streams.tsv" || name == ".install/roster.tsv" ||
+                         name == ".install/timecyc.bin") &&
+                        found.insert(name).second,
+                    "Invalid LCS output path");
+                files.push_back(std::move(entry));
+            }
+            for (auto file : {"data/main.scm",      "data/script/missions.sha256",
+                              "data/city.dat",      "models/gta3.img",
+                              "models/gta3.dir",    "data/maps/city.col",
+                              "anim/blocks.tsv",    "anim/cuts.img",
+                              "audio/streams.tsv",  "text/english.gxt",
+                              "txd/fonts.txd",      "data/timecyc.dat",
+                              "data/water.dat",     "data/paths/roads.dat",
+                              "data/paths/ped.dat", "audio/sfx/pcm.tsv",
+                              "data/map.zon",       "data/info.zon",
+                              "data/radar.tsv",     "models/radar.img",
+                              "data/lcworld.dat",   "data/maps/lcworld.ide",
+                              "models/lcworld.img", "txd/loadsc1.txd"})
+                Require(found.contains(file), std::string("Missing LCS asset ") + file);
+            return files;
+        }
+
+        void ShowSplash(CGameInstaller& task, const fs::path& base)
+        {
+            if (!task.m_Background)
+                return;
+            auto path = base / "txd/loadsc1.txd";
+            Safe(base);
+            Safe(path.parent_path());
+            Safe(path);
+            if (!fs::is_regular_file(path) || fs::file_size(path) != 1048744)
+                return;
+            const auto txd = SmallFile(path);
+            if (Hash256(txd) == "55b702c28a37781e1b2ba4d018cd1ccc740c7f796e1bd515834eca4d2f664f7f")
+            {
+                task.m_Background(Bytes(txd.begin() + 144, txd.begin() + 144 + 1048576));
+                task.m_Background = {};
+            }
+        }
+
+        unsigned ValidateAssets(const fs::path& root)
+        {
+            scm::CScriptImage image;
+            image.Load(root / "data", true, eStory::LCS);
+            for (u32 i = 0; i < image.Profile().count; ++i)
+                image.LoadMission(i);
+            unsigned members = CheckArchive(root / "models/gta3.img", true);
+            members += CheckArchive(root / "models/radar.img", false);
+            members += CheckArchive(root / "models/lcworld.img", false);
+            std::ifstream lists(root / "data/city.dat");
+            std::string type, path;
+            std::set<std::string> archives;
+            while (lists >> type >> path)
+            {
+                Require(path.starts_with("UPDATE\\GTALCS\\") && path.find("..") == std::string::npos &&
+                            path.find(':') == std::string::npos,
+                        "Invalid LCS load list");
+                const auto local = root / path.substr(sizeof("UPDATE\\GTALCS\\") - 1);
+                Require(fs::is_regular_file(local), "Missing LCS reference " + path);
+                if (type == "IMG")
+                {
+                    Require(archives.insert(path).second, "Duplicate LCS archive");
+                    members += CheckArchive(local, false);
+                }
+                else
+                    Require(type == "IDE" || type == "IPL", "Invalid LCS directive");
+            }
+            Require(archives.size() == 4, "Incomplete Liberty City archive list");
+            return members;
+        }
+
+        bool Installed(CGameInstaller& task)
+        {
+            const auto receipt = task.m_Root / Receipt;
+            Safe(receipt);
+            if (!fs::is_regular_file(receipt))
+                return false;
+            try
+            {
+                auto files = ReadInventory(SmallFile(receipt));
+                task.m_Total = 0;
+                task.m_Done = 0;
+                for (const auto& file : files)
+                    task.m_Total += file.size;
+                for (const auto& file : files)
+                {
+                    auto path = task.m_Root;
+                    for (const auto& part : fs::path(file.name))
+                    {
+                        path /= part;
+                        Safe(path);
+                    }
+                    task.Report("Checking installed LCS files");
+                    if (!task.IsValid(path, file.size, file.hash))
+                        return false;
+                    task.m_Done += file.size;
+                }
+                task.m_nVerifiedMembers = ValidateAssets(task.m_Root);
+                task.m_nReused = unsigned(files.size());
+                return true;
+            }
+            catch (const Cancelled&)
+            {
+                throw;
+            }
+            catch (const std::runtime_error&)
+            {
+                return false;
+            }
+        }
+    } // namespace
+
+    void InstallLcs(CGameInstaller& task, bool verifyOnly)
+    {
+        const auto root = fs::absolute(task.m_Root);
+        const auto host = root.parent_path().parent_path();
+        Require(root.filename() == "gtalcs" && root.parent_path().filename() == "update", "Bad LCS install root");
+        Safe(host);
+        Safe(root.parent_path());
+        Safe(root);
+        Safe(root / ".install");
+        ShowSplash(task, root);
+        if (Installed(task))
+            return;
+        Require(!verifyOnly, "Missing, outdated or damaged LCS installation");
+        const auto source = root / LcsDiscName;
+        Safe(source);
+        Require(fs::is_regular_file(source), std::string("Place this ISO in update\\gtalcs\n") + LcsDiscName);
+        CISOReader disc(source, eStory::LCS);
+        disc.GameData();
+        const auto& profile = GetStoryProfile(eStory::LCS);
+        Require(Hash256(disc.Read(disc.Find(profile.script))) == profile.digest, "Unexpected LCS MAIN.SCM");
+        const auto tool = host / "scripts/StoriesInstaller.exe";
+        task.m_Work = root / ".install" / LcsRevision;
+        auto decoder = task.m_Work / "decoder";
+        Directories(root.parent_path(), decoder.lexically_relative(root.parent_path()));
+        for (const auto& entry : fs::recursive_directory_iterator(decoder))
+            Safe(entry.path());
+        fs::remove(decoder / "status");
+        task.m_Total = 100;
+        task.m_Done = 0;
+        task.Report("Reading the Liberty City Stories disc");
+        auto args = L"\"" + tool.wstring() + L"\" --lcs-assets \"" + source.wstring() + L"\" \"" +
+                    decoder.wstring() + L"\"";
+        RunDiscWorker(tool, decoder, args,
+                      [&]
+                      {
+                          std::ifstream status(decoder / "status");
+                          unsigned percent;
+                          std::string label;
+                          if (status >> percent && percent <= 78 && std::getline(status >> std::ws, label) &&
+                              label.size() < 80)
+                          {
+                              task.m_Done = percent;
+                              task.Report(label);
+                              if (percent >= 73)
+                                  ShowSplash(task, decoder / "textures");
+                          }
+                          else
+                              task.Report("Reading LCS resources");
+                      });
+
+        ShowSplash(task, decoder / "textures");
+        // Reserve the interval from 78% through 80% for the native PCM conversion.
+        task.m_Total = 50ULL * 256 * 1024 * 1024;
+        task.m_Done = task.m_Total * 78 / 100;
+        auto receipt = SmallFile(decoder / "files.lst");
+        const auto pcm = ConvertLcsSoundBanks(disc, &task);
+        receipt.insert(receipt.end(), pcm.begin(), pcm.end());
+        const auto files = ReadInventory(receipt);
+        task.m_Total = receipt.size();
+        for (const auto& file : files)
+            if (file.group != "pcm")
+                task.m_Total += file.size;
+        task.m_Done = task.m_Total * 4;
+        task.m_Total += task.m_Done;
+        for (const auto& file : files)
+        {
+            if (file.group == "pcm")
+                continue;
+            const auto path = decoder / file.group / file.name;
+            Safe(path);
+            std::ifstream input(path, std::ios::binary);
+            task.Stage(
+                file.name, file.size, file.hash, [&](Size, u8* data, u32 bytes)
+                { Require(bool(input.read(reinterpret_cast<char*>(data), bytes)), "Short LCS decoder output"); });
+        }
+        task.Put(Receipt, receipt);
+        task.Publish([&] { task.m_nVerifiedMembers = ValidateAssets(root); });
+        task.Report("Liberty City Stories assets verified");
+    }
+} // namespace stories::install

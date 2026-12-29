@@ -17,7 +17,7 @@ namespace stories
         };
         struct tLocationCommand
         {
-            eScriptCommands vcs;
+            vcs::eScriptCommands vcs;
             sa::eScriptCommands native;
             eLocation subject, target;
         };
@@ -85,7 +85,7 @@ namespace stories
 
         constexpr auto Lookup = []
         {
-            std::array<const tLocationCommand*, std::size(operandCounts)> table{};
+            std::array<const tLocationCommand*, std::size(vcs::operandCounts)> table{};
             for (auto& command : Commands)
                 table[command.vcs] = &command;
             return table;

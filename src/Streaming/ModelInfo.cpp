@@ -297,19 +297,9 @@ namespace stories
                 m_Models.try_emplace(src, dst);
         }
         auto& im = r.m_VM.m_Image;
-        u32 p = im.m_nModelTable + 12 + im.Read<u32>(im.m_nModelTable + 8) * 2;
-        u32 count = im.Read<u32>(p);
-        Require(p + 4 + 24ULL * count == im.Read<u32>(im.m_nModelTable + 3), "invalid script object table");
-        for (u32 i = 1; i < count; ++i)
+        for (u32 i = 1; i < im.GetModelCount(); ++i)
         {
-            std::string name;
-            for (int j = 0; j < 24; j++)
-            {
-                char c = im.Read<char>(p + 4 + i * 24 + j);
-                if (!c)
-                    break;
-                name += c;
-            }
+            const auto& name = im.GetModelName(-int(i));
             // Special pickup models are selected by SA's pickup logic by their native model ID.
             static const std::map<std::string, int> pickups = {{"INFO", 1239},       {"HEALTH", 1240},
                                                                {"BODYARMOUR", 1242}, {"BRIBE", 1247},

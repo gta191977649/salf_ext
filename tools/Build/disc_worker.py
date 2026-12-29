@@ -21,7 +21,7 @@ def package(output):
                      '--paths', str(CODECS)]
         for path in BUILD_INPUTS:
             arguments.extend(['--add-data', f'{path}{os.pathsep}.'])
-        for name in ('StoriesModel.exe', 'scm.exe'):
+        for name in ('StoriesModel.exe', 'StoriesModelLCS.exe', 'scm.exe'):
             arguments.extend(['--add-binary', str(BUILD / name) + os.pathsep + '.'])
         for module in ('import_vcs_traffic', 'build_vcs_model_converter', 'import_vcs_frontend',
                        'import_cutscene', 'matplotlib', 'tkinter', 'IPython', 'pandas', 'pytest'):

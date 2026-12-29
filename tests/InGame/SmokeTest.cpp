@@ -72,7 +72,7 @@ namespace stories
                     const int subject =
                         op >= 0x304 ? object : ((op >= 0x100 && op <= 0x105) || first == 0x53 ? bike : player);
                     q.args.push_back({scm::SCRIPT_VAR(subject)});
-                    const int arity = operandCounts[op];
+                    const int arity = vcs::operandCounts[op];
                     auto add = [&](float value) { q.args.push_back({scm::SCRIPT_VAR::FromFloat(value)}); };
                     if ((op >= 0x86 && op <= 0x88) || (op >= 0x8f && op <= 0x91) || first == 0x132 ||
                         first == 0x2c1)

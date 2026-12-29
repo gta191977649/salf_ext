@@ -341,7 +341,7 @@ namespace stories
                 if (ped == m_Player.m_nActor || m_Peds.m_Peds.Contains(ped))
                     continue;
                 auto ptr = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(ped);
-                if (!ptr || (ptr[sa::addr::PedCreatedByOffset] != 1 && !m_Population.HasPed(ped)) ||
+                if (!ptr || ptr[sa::addr::PedCreatedByOffset] != 1 ||
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, ped) ||
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
                     continue;
@@ -377,8 +377,7 @@ namespace stories
                     m_Peds.m_nLastRandomPed = ped;
                     ptr[sa::addr::PedCreatedByOffset] = 2;
                 }
-                if (m_Population.HasPed(ped))
-                    m_Peds.m_State[ped].scriptType = m_Population.TakePed(ped);
+                m_Peds.m_State[ped].scriptType = CPopulation::ScriptType(ped);
                 m_Peds.m_Peds.Register(ped, t.m_nOwnerId);
                 break;
             }

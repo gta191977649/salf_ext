@@ -1,6 +1,8 @@
-# Running the SALF VCS test build
+# Running the SALF.STORIES test build
 
-Double-click [Start-Stories.cmd](../Start-Stories.cmd) and choose Vice City Stories in SALF. The launcher starts the standalone sandbox in `build\sandbox`. The installed development copy already contains the converted data.
+Double-click [Start-Stories.cmd](../Start-Stories.cmd) to open the standalone sandbox in `build\sandbox`. Choose **Liberty City Stories - SCM verification** from a fresh New Game menu for the [script-only test](stories.md). Press F10 to switch views and Esc to return. This path does not convert LCS assets.
+
+For the playable VCS demo, choose **Grand Theft Auto: Vice City Stories**. The remaining gameplay instructions apply to the prepared VCS world.
 
 From PowerShell, use the following commands to go directly to VCS.
 

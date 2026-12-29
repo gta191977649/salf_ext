@@ -29,6 +29,7 @@ namespace stories::scm
         bool neg = false;
         int in = 0, out = 0, advance = 0;
         std::vector<tScriptParam> args;
+        eOperation operation = eOperation::Unknown;
     };
     struct tScriptFrame
     {

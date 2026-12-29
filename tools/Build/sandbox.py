@@ -49,15 +49,31 @@ def prepare():
     for key,value in dict(autoPause=0,maximized=0,positionX=-1,positionY=-1,resolutionX=800,resolutionY=600).items():
         s=re.sub('^'+key+r'=-?\d+',key+'='+str(value),s,flags=re.M)
     (LAB/cfg).write_text(s)
+    install_window_class()
+    install_world()
+    from tools.Build import mission_pack
+    mission_pack.install(BUILD,LAB,SOURCE)
+
+
+def install_window_class():
     # WindowedMode looks up the application class by name, not by process.
     wm=Path('scripts/III.VC.SA.WindowedMode.asi')
     raw=(SOURCE/wm).read_bytes()
     key=b'Grand theft auto San Andreas\0'
     check(raw.count(key)==1,'unknown window plugin')
-    (LAB/wm).write_bytes(raw.replace(key,b'SALF STORIES Single Player Lab'.ljust(len(key),b'\0')))
-    install_world()
-    from tools.Build import mission_pack
-    mission_pack.install(BUILD,LAB,SOURCE)
+    name = b'SALF STORIES Lab\0'
+    check(len(name) <= len(key), 'sandbox window class too long')
+    target = raw.replace(key, name.ljust(len(key), b'\0'))
+    dest = LAB / wm
+    if dest.is_file():
+        existing = dest.read_bytes()
+        if existing == target:
+            return
+        legacy = raw.replace(key, b'SALF VCS Single Player Lab'.ljust(len(key), b'\0'))
+        check(existing in (raw, legacy), 'unexpected WindowedMode plugin in sandbox')
+    dest.write_bytes(target)
+
+
 def office_collision(data):
     # PS2 swaps the external barracks and the office. SA may still query an
     # interior COL box when the camera has already returned to area zero.

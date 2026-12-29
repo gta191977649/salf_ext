@@ -1,4 +1,6 @@
-# SALF VCS progress
+# SALF.STORIES VCS progress
+
+All scores and mission evidence in this workbook apply to VCS. [LCS verification reports](stories.md) stay separate under `build/reports/lcs`.
 
 Run `ninja progress` in the project root after each change and after a test session. Close the generated workbook before refreshing if Excel has locked it. The target links the lab binaries as needed, scans the original US script, checks the existing sandbox pack, runs the offline slot tests and refreshes the workbook. It never installs the plugin or starts or stops the game. Run the normal test matrix separately.
 

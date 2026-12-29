@@ -11,7 +11,7 @@ namespace stories::install
         return path;
     }
 
-    static unsigned CheckArchive(const fs::path& path, bool external)
+    unsigned CheckArchive(const fs::path& path, bool external)
     {
         const auto length = fs::file_size(path);
         std::ifstream in(path, std::ios::binary);

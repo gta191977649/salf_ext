@@ -8,7 +8,7 @@ namespace stories::host::setup
     extern bool confirming, fromPause;
     extern unsigned mapProbe;
     extern bool reloadProbe;
-    extern int vcsRow;
+    extern int vcsRow, lcsRow;
     void SnapMenu(unsigned id);
     void Inspect();
     void Hook();

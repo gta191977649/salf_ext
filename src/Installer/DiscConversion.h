@@ -7,6 +7,8 @@ namespace stories::install
     inline constexpr char RuntimeRevision[] = "VCS-SLUS21590-runtime-4";
 
     bool AddRuntimeFiles(const fs::path& root, std::vector<std::string>& files);
+    void RunDiscWorker(const fs::path& tool, const fs::path& work, const std::wstring& arguments,
+                       const std::function<void()>& poll);
 
     class CDiscConversion
     {

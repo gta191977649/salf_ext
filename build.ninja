@@ -31,7 +31,7 @@ rule check_header
   pool = compiler
   description = HEADER $in
 rule verify
-  command = python -B tools/Build/tasks.py $action
+  command = python -B -m tools.Build.tasks $action
   pool = console
 
 # CPU-only PS2 model decoder. No host graphics device or external game assets.
@@ -128,6 +128,17 @@ build build/obj/rw/StoriesEntry.cpp: stories_entry $rwroot/librwgta/tools/storie
 build build/obj/rw/StoriesEntry.o: rw_cxx build/obj/rw/StoriesEntry.cpp
 build build/StoriesModel.exe: link build/obj/rw/StoriesEntry.o build/librw_stories.a
   libs = -Wl,--gc-sections
+# Only the Stories readers depend on the disc layout. Reuse the platform-neutral RW objects.
+build build/obj/rw/lcs/StoriesEntry.o: rw_cxx build/obj/rw/StoriesEntry.cpp
+  extra = -UVCS -DLCS
+build build/obj/rw/lcs/rsl.o: rw_cxx $rwroot/librwgta/tools/storiesconv/rsl.cpp
+  extra = -UVCS -DLCS
+build build/obj/rw/lcs/rslconv.o: rw_cxx $rwroot/librwgta/tools/storiesconv/rslconv.cpp
+  extra = -UVCS -DLCS
+build build/obj/rw/lcs/hash.o: rw_cxx $rwroot/librwgta/tools/storiesconv/hash.cpp
+  extra = -UVCS -DLCS
+build build/StoriesModelLCS.exe: link build/obj/rw/lcs/StoriesEntry.o build/obj/rw/lcs/rsl.o build/obj/rw/lcs/rslconv.o build/obj/rw/lcs/hash.o build/librw_stories.a
+  libs = -Wl,--gc-sections
 rule rw_archive
   command = "$bin/llvm-ar.exe" rcs $out @$out.rsp
   rspfile = $out.rsp
@@ -220,6 +231,12 @@ build build/disc_model_test.exe: link build/obj/tests/Integration/DiscModelTest.
     build/obj/src/Core/General.o $
     build/obj/src/Scripts/Script.o $
     build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Core/Story.o $
+    build/obj/src/Game/VCS/Story.o $
+    build/obj/src/Game/LCS/Story.o $
+    build/obj/src/Game/VCS/ScriptFormat.o $
+    build/obj/src/Game/LCS/ScriptFormat.o $
+    build/obj/src/Scripts/ScriptFormat.o $
     build/obj/src/Scripts/ScriptImage.o $
     build/obj/src/Installer/CutsceneConverter.o $
     build/obj/src/Installer/Installer.o $
@@ -287,6 +304,7 @@ build build/obj/src/Frontend/SavePageInput.o: cxx src/Frontend/SavePageInput.cpp
 build build/obj/src/Frontend/SavePages.o: cxx src/Frontend/SavePages.cpp
 build build/obj/src/Installer/CutsceneConverter.o: cxx src/Installer/CutsceneConverter.cpp
 build build/obj/src/Installer/Installer.o: cxx src/Installer/Installer.cpp
+build build/obj/src/Installer/LcsInstaller.o: cxx src/Installer/LcsInstaller.cpp
 build build/obj/src/Installer/TrafficConverter.o: cxx src/Installer/TrafficConverter.cpp
 build build/obj/src/World/TrafficData.o: cxx src/World/TrafficData.cpp
 build build/obj/src/Installer/ResourceImage.o: cxx src/Installer/ResourceImage.cpp
@@ -302,8 +320,10 @@ build build/obj/src/Installer/MissionPackData.o: cxx build/MissionPackData.cpp
 build build/obj/src/Installer/MissionPack.o: cxx src/Installer/MissionPack.cpp
 rule opcode_catalog
   command = python -B -m tools.Assets.media build --embed build/OpcodeCatalog.cpp
-  description = Embed VCS debug labels
-build build/OpcodeCatalog.cpp build/opcodes.txt build/opcode_aliases.txt: opcode_catalog tools/Assets/media.py tools/Assets/disc.py src/Game/VCS/ScriptCommands.h
+  description = Generate Stories command catalogs
+  depfile = build/generated/StoryCatalog.d
+  deps = gcc
+build build/OpcodeCatalog.cpp build/opcodes.txt build/opcode_aliases.txt build/generated/StoryCatalog.h: opcode_catalog tools/Assets/media.py tools/Assets/disc.py src/Game/VCS/ScriptCommands.h
 build build/obj/src/Installer/OpcodeCatalog.o: cxx build/OpcodeCatalog.cpp
 build build/obj/src/Installer/WaterConverter.o: cxx src/Installer/WaterConverter.cpp
 build build/obj/src/Installer/RuntimeFiles.o: cxx src/Installer/RuntimeFiles.cpp
@@ -378,13 +398,24 @@ build build/obj/src/Scripts/CommandsPed.o: cxx src/Scripts/CommandsPed.cpp
 build build/obj/src/Scripts/CommandsPlayer.o: cxx src/Scripts/CommandsPlayer.cpp
 build build/obj/src/Scripts/CommandsVehicle.o: cxx src/Scripts/CommandsVehicle.cpp
 build build/obj/src/Scripts/CommandsWorld.o: cxx src/Scripts/CommandsWorld.cpp
+build build/obj/src/Core/Story.o: cxx src/Core/Story.cpp
+build build/obj/src/Game/VCS/Story.o: cxx src/Game/VCS/Story.cpp
+build build/obj/src/Game/LCS/Story.o: cxx src/Game/LCS/Story.cpp
+build build/obj/src/Game/VCS/ScriptFormat.o: cxx src/Game/VCS/ScriptFormat.cpp
+build build/obj/src/Game/LCS/ScriptFormat.o: cxx src/Game/LCS/ScriptFormat.cpp
+build build/obj/src/Scripts/ScriptFormat.o: cxx src/Scripts/ScriptFormat.cpp | build/generated/StoryCatalog.h
+  flags = $flags -Ibuild/generated
 build build/obj/src/Scripts/Script.o: cxx src/Scripts/Script.cpp
 build build/obj/src/Scripts/ScriptOpcodePolicy.o: cxx src/Scripts/ScriptOpcodePolicy.cpp | build/generated/ScriptOpcodeRules.h
   flags = $flags -Ibuild/generated
+build build/obj/src/Scripts/CommandsShared.o: cxx src/Scripts/CommandsShared.cpp
+build build/obj/src/Frontend/ScriptDiagnostic.o: cxx src/Frontend/ScriptDiagnostic.cpp
+build build/obj/tests/InGame/ScriptDiagnostic.o: cxx tests/InGame/ScriptDiagnostic.cpp
 build build/obj/src/Scripts/ScriptCommands.o: cxx src/Scripts/ScriptCommands.cpp
 build build/obj/src/Scripts/ScriptImage.o: cxx src/Scripts/ScriptImage.cpp
 build build/obj/src/Scripts/ScriptMarkers.o: cxx src/Scripts/ScriptMarkers.cpp
 build build/obj/src/Streaming/ModelInfo.o: cxx src/Streaming/ModelInfo.cpp
+build build/obj/src/Streaming/ModelStore.o: cxx src/Streaming/ModelStore.cpp
 build build/obj/src/Streaming/Streaming.o: cxx src/Streaming/Streaming.cpp
 build build/obj/src/World/EntryExitMgr.o: cxx src/World/EntryExitMgr.cpp
 build build/obj/src/World/Garages.o: cxx src/World/Garages.cpp
@@ -394,6 +425,8 @@ build build/obj/src/World/Building.o: cxx src/World/Building.cpp
 build build/obj/src/World/FerrisWheel.o: cxx src/World/FerrisWheel.cpp
 build build/obj/src/World/Winch.o: cxx src/World/Winch.cpp
 build build/obj/src/World/PathFind.o: cxx src/World/PathFind.cpp
+build build/obj/src/Platform/SA/PathNetwork.o: cxx src/Platform/SA/PathNetwork.cpp
+build build/obj/src/Platform/SA/Traffic.o: cxx src/Platform/SA/Traffic.cpp
 build build/obj/src/World/Population.o: cxx src/World/Population.cpp
 build build/obj/src/World/TheZones.o: cxx src/World/TheZones.cpp
 build build/obj/src/World/World.o: cxx src/World/World.cpp
@@ -439,6 +472,7 @@ build build/render_test.exe: link build/obj/tests/Unit/RenderTest.o build/obj/te
 build build/obj/tools/Build/Scm.o: cxx tools/Build/Scm.cpp
 
 build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
+    build/obj/src/Installer/LcsInstaller.o $
     build/obj/src/Animation/AnimMgr.o $
     build/obj/src/Core/Vector.o $
     build/obj/src/Audio/Adpcm.o $
@@ -538,10 +572,20 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Scripts/CommandsWorld.o $
     build/obj/src/Scripts/Script.o $
     build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Scripts/CommandsShared.o $
+    build/obj/src/Frontend/ScriptDiagnostic.o $
+    build/obj/tests/InGame/ScriptDiagnostic.o $
     build/obj/src/Scripts/ScriptCommands.o $
+    build/obj/src/Core/Story.o $
+    build/obj/src/Game/VCS/Story.o $
+    build/obj/src/Game/LCS/Story.o $
+    build/obj/src/Game/VCS/ScriptFormat.o $
+    build/obj/src/Game/LCS/ScriptFormat.o $
+    build/obj/src/Scripts/ScriptFormat.o $
     build/obj/src/Scripts/ScriptImage.o $
     build/obj/src/Scripts/ScriptMarkers.o $
     build/obj/src/Streaming/ModelInfo.o $
+    build/obj/src/Streaming/ModelStore.o $
     build/obj/src/Streaming/Streaming.o $
     build/obj/src/World/EntryExitMgr.o $
     build/obj/src/World/Garages.o $
@@ -551,6 +595,8 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/World/FerrisWheel.o $
     build/obj/src/World/Winch.o $
     build/obj/src/World/PathFind.o $
+    build/obj/src/Platform/SA/PathNetwork.o $
+    build/obj/src/Platform/SA/Traffic.o $
     build/obj/src/World/Population.o $
     build/obj/src/World/TheZones.o $
     build/obj/src/World/World.o $
@@ -587,17 +633,48 @@ build build/scm.exe: link build/obj/tools/Build/Scm.o $
     build/obj/src/Core/General.o $
     build/obj/src/Scripts/Script.o $
     build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Core/Story.o $
+    build/obj/src/Game/VCS/Story.o $
+    build/obj/src/Game/LCS/Story.o $
+    build/obj/src/Game/VCS/ScriptFormat.o $
+    build/obj/src/Game/LCS/ScriptFormat.o $
+    build/obj/src/Scripts/ScriptFormat.o $
     build/obj/src/Scripts/ScriptImage.o
   libs = -lbcrypt
 build scm: phony build/scm.exe
 
+build build/obj/tests/Unit/StoryTest.o: cxx tests/Unit/StoryTest.cpp
+build build/story_test.exe: link build/obj/tests/Unit/StoryTest.o $
+    build/obj/src/Core/General.o $
+    build/obj/src/Core/Story.o $
+    build/obj/src/Game/VCS/Story.o $
+    build/obj/src/Game/LCS/Story.o $
+    build/obj/src/Game/VCS/ScriptFormat.o $
+    build/obj/src/Game/LCS/ScriptFormat.o $
+    build/obj/src/Scripts/ScriptFormat.o $
+    build/obj/src/Scripts/Script.o $
+    build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Scripts/ScriptImage.o
+  libs = -lbcrypt
+rule verify_stories
+  command = build\story_test.exe
+  description = Verify original VCS and LCS scripts, segmented reads and strict dispatch
+build test-stories: verify_stories build/story_test.exe
+
 build build/check_assets.exe: link build/obj/tests/Integration/InstallerTest.o $
+    build/obj/src/Installer/LcsInstaller.o $
     build/obj/src/Cutscenes/CutsceneAssets.o $
     build/obj/src/Cutscenes/CutsceneData.o $
     build/obj/src/Core/FileMgr.o $
     build/obj/src/Core/General.o $
     build/obj/src/Scripts/Script.o $
     build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Core/Story.o $
+    build/obj/src/Game/VCS/Story.o $
+    build/obj/src/Game/LCS/Story.o $
+    build/obj/src/Game/VCS/ScriptFormat.o $
+    build/obj/src/Game/LCS/ScriptFormat.o $
+    build/obj/src/Scripts/ScriptFormat.o $
     build/obj/src/Scripts/ScriptImage.o $
     build/obj/src/Installer/CutsceneConverter.o $
     build/obj/src/Installer/Installer.o $
@@ -633,6 +710,7 @@ build build/call_test.exe: link build/obj/tests/Unit/CallTest.o $
     build/obj/src/World/TrafficData.o $
     build/obj/src/Animation/AnimMgr.o $
     build/obj/src/Renderer/EntityLights.o $
+    build/obj/src/Platform/SA/PathNetwork.o $
     build/obj/src/World/PathFind.o $
     build/obj/src/Debug/DebugFeed.o $
     build/obj/src/Debug/DebugLog.o $
@@ -645,6 +723,12 @@ build build/call_test.exe: link build/obj/tests/Unit/CallTest.o $
     build/obj/src/Core/General.o $
     build/obj/src/Scripts/Script.o $
     build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Core/Story.o $
+    build/obj/src/Game/VCS/Story.o $
+    build/obj/src/Game/LCS/Story.o $
+    build/obj/src/Game/VCS/ScriptFormat.o $
+    build/obj/src/Game/LCS/ScriptFormat.o $
+    build/obj/src/Scripts/ScriptFormat.o $
     build/obj/src/Scripts/ScriptImage.o $
     build/obj/src/Cutscenes/CutsceneData.o $
     build/obj/src/Audio/Adpcm.o $
@@ -657,6 +741,12 @@ build build/save_test.exe: link build/obj/tests/Unit/SaveTest.o $
     build/obj/src/Core/General.o $
     build/obj/src/Scripts/Script.o $
     build/obj/src/Scripts/ScriptOpcodePolicy.o $
+    build/obj/src/Core/Story.o $
+    build/obj/src/Game/VCS/Story.o $
+    build/obj/src/Game/LCS/Story.o $
+    build/obj/src/Game/VCS/ScriptFormat.o $
+    build/obj/src/Game/LCS/ScriptFormat.o $
+    build/obj/src/Scripts/ScriptFormat.o $
     build/obj/src/Scripts/ScriptImage.o $
     build/obj/src/SaveGame/PcSave.o
   libs = -lbcrypt
@@ -693,6 +783,7 @@ build build/headers/Frontend/SavePageInput.h.ok: check_header src/Frontend/SaveP
 build build/headers/Frontend/SavePages.h.ok: check_header src/Frontend/SavePages.h
 build build/headers/Installer/CutsceneConverter.h.ok: check_header src/Installer/CutsceneConverter.h
 build build/headers/Installer/Installer.h.ok: check_header src/Installer/Installer.h
+build build/headers/Installer/LcsInstaller.h.ok: check_header src/Installer/LcsInstaller.h
 build build/headers/Installer/TrafficConverter.h.ok: check_header src/Installer/TrafficConverter.h
 build build/headers/World/TrafficData.h.ok: check_header src/World/TrafficData.h
 build build/headers/Installer/ResourceImage.h.ok: check_header src/Installer/ResourceImage.h
@@ -754,6 +845,10 @@ build build/headers/Renderer/TimeCycle.h.ok: check_header src/Renderer/TimeCycle
 build build/headers/Renderer/Weather.h.ok: check_header src/Renderer/Weather.h
 build build/headers/SaveGame/GenericGameStorage.h.ok: check_header src/SaveGame/GenericGameStorage.h
 build build/headers/SaveGame/PcSave.h.ok: check_header src/SaveGame/PcSave.h
+build build/headers/Core/Story.h.ok: check_header src/Core/Story.h
+build build/headers/Scripts/ScriptFormat.h.ok: check_header src/Scripts/ScriptFormat.h
+build build/headers/Game/LCS/ScriptCommands.h.ok: check_header src/Game/LCS/ScriptCommands.h
+build build/headers/Scripts/CommandsShared.h.ok: check_header src/Scripts/CommandsShared.h
 build build/headers/Scripts/Script.h.ok: check_header src/Scripts/Script.h
 build build/headers/Scripts/ScriptOpcodePolicy.h.ok: check_header src/Scripts/ScriptOpcodePolicy.h
 build build/headers/Game/VCS/ScriptCommands.h.ok: check_header src/Game/VCS/ScriptCommands.h
@@ -762,6 +857,7 @@ build build/headers/Scripts/ScriptMarkers.h.ok: check_header src/Scripts/ScriptM
 build build/headers/Scripts/ScriptResources.h.ok: check_header src/Scripts/ScriptResources.h
 build build/headers/Game/VCS/ScriptSignatures.h.ok: check_header src/Game/VCS/ScriptSignatures.h
 build build/headers/Streaming/ModelInfo.h.ok: check_header src/Streaming/ModelInfo.h
+build build/headers/Streaming/ModelStore.h.ok: check_header src/Streaming/ModelStore.h
 build build/headers/Streaming/Streaming.h.ok: check_header src/Streaming/Streaming.h
 build build/headers/World/EntryExitMgr.h.ok: check_header src/World/EntryExitMgr.h
 build build/headers/World/Garages.h.ok: check_header src/World/Garages.h
@@ -771,6 +867,8 @@ build build/headers/World/Building.h.ok: check_header src/World/Building.h
 build build/headers/World/FerrisWheel.h.ok: check_header src/World/FerrisWheel.h
 build build/headers/World/Winch.h.ok: check_header src/World/Winch.h
 build build/headers/World/PathFind.h.ok: check_header src/World/PathFind.h
+build build/headers/Platform/SA/PathNetwork.h.ok: check_header src/Platform/SA/PathNetwork.h
+build build/headers/Platform/SA/Traffic.h.ok: check_header src/Platform/SA/Traffic.h
 build build/headers/World/Population.h.ok: check_header src/World/Population.h
 build build/headers/World/TheZones.h.ok: check_header src/World/TheZones.h
 build build/headers/World/World.h.ok: check_header src/World/World.h
@@ -807,6 +905,7 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Frontend/SavePages.h.ok $
     build/headers/Installer/CutsceneConverter.h.ok $
     build/headers/Installer/Installer.h.ok $
+    build/headers/Installer/LcsInstaller.h.ok $
     build/headers/Installer/TrafficConverter.h.ok $
     build/headers/World/TrafficData.h.ok $
     build/headers/Installer/ResourceImage.h.ok $
@@ -868,6 +967,10 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Renderer/Weather.h.ok $
     build/headers/SaveGame/GenericGameStorage.h.ok $
     build/headers/SaveGame/PcSave.h.ok $
+    build/headers/Core/Story.h.ok $
+    build/headers/Scripts/ScriptFormat.h.ok $
+    build/headers/Game/LCS/ScriptCommands.h.ok $
+    build/headers/Scripts/CommandsShared.h.ok $
     build/headers/Scripts/Script.h.ok $
     build/headers/Scripts/ScriptOpcodePolicy.h.ok $
     build/headers/Game/VCS/ScriptCommands.h.ok $
@@ -876,6 +979,7 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Scripts/ScriptResources.h.ok $
     build/headers/Game/VCS/ScriptSignatures.h.ok $
     build/headers/Streaming/ModelInfo.h.ok $
+    build/headers/Streaming/ModelStore.h.ok $
     build/headers/Streaming/Streaming.h.ok $
     build/headers/World/EntryExitMgr.h.ok $
     build/headers/World/Garages.h.ok $
@@ -885,6 +989,8 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/World/FerrisWheel.h.ok $
     build/headers/World/Winch.h.ok $
     build/headers/World/PathFind.h.ok $
+    build/headers/Platform/SA/PathNetwork.h.ok $
+    build/headers/Platform/SA/Traffic.h.ok $
     build/headers/World/Population.h.ok $
     build/headers/World/TheZones.h.ok $
     build/headers/World/World.h.ok
@@ -939,13 +1045,20 @@ build progress: track_progress stories scm build/save_test.exe build/check_asset
 
 rule disc_worker
   command = python -B -m tools.Build.disc_worker $out
-  description = Bundle VCS disc decoders and SA archive tools
+  description = Bundle Stories disc decoders and SA archive tools
   depfile = $out.d
   deps = gcc
-build build/StoriesInstaller.exe: disc_worker tools/Build/disc_worker.py tools/Installer/install_disc.py build/StoriesModel.exe build/scm.exe
+build build/StoriesInstaller.exe: disc_worker tools/Build/disc_worker.py tools/Installer/install_disc.py build/StoriesModel.exe build/StoriesModelLCS.exe build/scm.exe
 build all: phony stories modloader scm build/StoriesInstaller.exe
 build install: verify all
   action = install
+rule check_lcs_assets
+  command = build/check_assets.exe $options
+  pool = console
+build install-lcs: check_lcs_assets build/check_assets.exe | install
+  options = --install-lcs
+build verify-lcs: check_lcs_assets build/check_assets.exe
+  options = --verify-lcs
 build test: verify scm headers build/StoriesModel.exe build/console_test.exe build/call_test.exe build/save_test.exe build/check_assets.exe build/render_test.exe
   action = test
 default all

@@ -110,7 +110,7 @@ dashboard.showGridLines=false;
 at('A1:I29').format.font=font();
 at('A1:I29').format.verticalAlignment='center';
 [2,30,15,15,15,16,16,22,2].forEach((width,i)=>{at(letter(i)+'1').format.columnWidth=width;});
-line(2,'SALF VCS   |   Project progress',true,14);
+line(2,'SALF.STORIES   |   VCS progress',true,14);
 line(3,'ASI  '+s.version.slice(0,12)+'     /     MAIN.SCM  '+s.version.split(':')[1].slice(0,12)+'     /     Last change  '+s.utc.slice(0,19).replace('T',' ')+' UTC');
 at('B5:H5').values=[['Weighted progress','Story pass','Strict now','Bound ops','Blockers','Fatal gaps','Fresh run']];
 header(at('B5:H5'));

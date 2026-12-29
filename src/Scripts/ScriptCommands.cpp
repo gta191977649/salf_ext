@@ -1,4 +1,5 @@
 #include "World/World.h"
+#include "Scripts/CommandsShared.h"
 #include "Game/VCS/ScriptCommands.h"
 #include "Core/FileMgr.h"
 namespace stories
@@ -6,18 +7,14 @@ namespace stories
     using enum stories::vcs::eScriptCommands;
     bool CWorld::ProcessScriptCommand(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
+        if (scm::ProcessSharedCommand(m_ScriptEngine, m_bPauseDisabled, t, d))
+            return true;
         auto& a = d.args;
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };
         switch (d.op)
         {
-        case COMMAND_DISABLE_ACCESS_TO_PAUSE_MENU:
-            m_bPauseDisabled = a.at(0).AsInt() != 0;
-            break;
         case COMMAND_IS_CURRENT_SCRIPT_A_MISSION:
             test(t.m_nMissionId >= 0);
-            break;
-        case COMMAND_SET_MAX_WANTED_LEVEL:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_MAX_WANTED_LEVEL, a.at(0).AsInt());
             break;
         case COMMAND_CLEAR_WANTED_LEVEL:
             if (!m_Player.m_bSpawned || a.at(0).AsInt() != m_Player.m_nActor)
@@ -47,12 +44,6 @@ namespace stories
         case COMMAND_SET_MUSIC_DOES_FADE:
             // Both handlers store the inverse disable flag.
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_MUSIC_DOES_FADE, a.at(0).AsInt());
-            break;
-        case COMMAND_DO_FADE:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_DO_FADE, a[0].AsInt(), a[1].AsInt());
-            break;
-        case COMMAND_GET_FADING_STATUS:
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_FADING_STATUS));
             break;
         case COMMAND_UNLOCK_THE_COSTUME:
         case COMMAND_LOCK_THE_COSTUME:
@@ -142,7 +133,6 @@ namespace stories
         case COMMAND_FLASH_HUD_OBJECT:
         case COMMAND_MISSION_HAS_FINISHED:
         case COMMAND_GET_MINUTES_TO_TIME_OF_DAY:
-        case COMMAND_GET_TIME_OF_DAY:
         case COMMAND_FORCE_WEATHER:
         case COMMAND_FORCE_WEATHER_NOW:
         case COMMAND_RELEASE_WEATHER:

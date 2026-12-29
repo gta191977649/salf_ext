@@ -1726,7 +1726,7 @@ namespace stories
                         }
                         ignore = old;
                         m_Output << " moving=" << route.moving << " speed=" << route.speed << "/" << route.cruise
-                                 << " avoiding=" << route.avoiding << " node=" << route.next << "/" << route.nodes.size()
+                                 << " cruise=" << route.cruising << " accurate=" << route.accurate
                                  << " dest=" << route.to.x << "," << route.to.y;
                     }
                     m_Output << "\n" << std::flush;

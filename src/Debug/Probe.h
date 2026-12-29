@@ -1,11 +1,19 @@
 #pragma once
 #include "Platform/SA/Callbacks.h"
+#include <iosfwd>
+namespace stories::scm
+{
+    class CScriptImage;
+}
 namespace stories
 {
     class CCutsceneMgr;
 }
 namespace stories::host::probe
 {
+    void TestScriptCommands(const scm::CScriptImage& image, std::ostream& log);
+    void DiagnosticInput(bool& esc, bool& f10);
+    void RepeatDiagnostic();
     void TraceAnimation(const CCutsceneMgr&);
     void TraceWheels(int handle, unsigned ms);
     void TestTrails(unsigned frame);

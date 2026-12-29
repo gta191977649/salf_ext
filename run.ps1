@@ -1,5 +1,12 @@
-param([ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$WorldTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
+param([switch]$LcsTest,[switch]$LcsInstallTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$WorldTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
 $ErrorActionPreference='Stop'
+if ($LcsTest -and $LcsInstallTest) {throw "Select a single LCS test."}
+if ($LcsTest -or $LcsInstallTest) {
+    $allowed = @('LcsTest', 'LcsInstallTest', 'Build', 'Test', 'NoLaunch', 'BackgroundTest', 'DebugConsole', 'Strict', 'MenuTest')
+    if ($PSBoundParameters.Keys | Where-Object { $_ -notin $allowed }) {throw 'Use one LCS test without other conversion or gameplay options.'}
+    $MenuTest = $true
+    $Strict = $true
+}
 if ($FromVCS -and (!$SwitchTest -or $SaveTest)) {throw 'Use FromVCS with SwitchTest and no SaveTest.'}
 if ($SwitchCycles -gt 1 -and !$FromVCS) {throw 'SwitchCycles requires FromVCS.'}
 if ($SwitchTest) {
@@ -48,6 +55,7 @@ Set-Location -LiteralPath $PSScriptRoot
 if ($PSScriptRoot -ne 'D:\dev\salf_ext') {throw "This build is bound to D:\dev\salf_ext"}
 $game=Join-Path $PSScriptRoot 'build\sandbox'
 $exe=Join-Path $game 'SALF-STORIES.exe'
+if (Get-Process -Name SALF-VCS -ErrorAction SilentlyContinue | Where-Object Path -eq (Join-Path $game 'SALF-VCS.exe')) { throw 'Close the previous sandbox first.' }
 if (($Build -or $Prepare -or !$NoLaunch) -and (Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)) {throw 'Close the running lab first.'}
 function Invoke-LabTool {
     param([string]$Program,[string[]]$Arguments)
@@ -76,6 +84,7 @@ try {
     $checkMode = if ($Smoke -or $MissionTest -or $WeatherTest -or $WorldTest -or $Scene -or $ConsoleTest -or $SaveTest -or $AutoVCS -or $MissionTail -or $OfficeAt -ge 0) { '--check' } else { '--check-host' }
     Invoke-LabTool python @('-B','-m','tools.Build.sandbox',$checkMode)
     $plugin=Join-Path $game 'scripts\SALF.STORIES.asi'
+    if (Test-Path -LiteralPath (Join-Path $game 'scripts\SALF.VCS.asi')) {throw 'Use .\run.ps1 -Build to migrate the sandbox.'}
     if (!(Test-Path -LiteralPath $plugin) -or ((Get-FileHash -LiteralPath $plugin).Hash -ne (Get-FileHash -LiteralPath build/SALF.STORIES.asi).Hash)) {throw 'Use .\run.ps1 -Build first.'}
     if (Test-Path build/runtime.log){
         try { Invoke-LabTool python @('-B','-m','tools.Validation.progress_evidence') }
@@ -118,6 +127,9 @@ try {
     if($WidescreenTest){$launch.ArgumentList+=' -stories-wide-test'}
     if($WeatherTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-weather-test').Trim()}
     if($TrailsTest){$launch.ArgumentList+=' -stories-trails-test'}
+    if($LcsInstallTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-install').Trim()}
+    if($LcsTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-test').Trim()}
+    if($VerifyCommands){$launch.ArgumentList=($launch.ArgumentList+' -stories-verify-commands').Trim()}
     if($MenuTest){$launch.ArgumentList=($launch.ArgumentList+" -stories-menu-test").Trim()}
     if($SwitchTest){$launch.ArgumentList+=' -stories-trace-only -stories-switch='+@{SA=0;III=1;VC=2}[$SwitchTest]}
     if($FromVCS){$launch.ArgumentList+=" -stories-from-vcs=$SwitchCycles"}

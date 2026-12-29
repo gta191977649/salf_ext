@@ -438,7 +438,7 @@ namespace stories::install
                      });
     }
 
-    void CGameInstaller::Publish()
+    void CGameInstaller::Publish(const std::function<void()>& verifyPackage)
     {
         Report("Committing verified files");
         auto backup =
@@ -470,6 +470,11 @@ namespace stories::install
                 applied++;
             }
             Report("Verifying published files");
+            if (verifyPackage)
+            {
+                verifyPackage();
+                return;
+            }
             if (!m_Host.empty())
                 m_nVerifiedMembers = ValidateRuntimeFiles(m_Root);
             auto stamp = Receipt(m_Root, m_Cancelled, &m_Expected);

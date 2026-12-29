@@ -3,6 +3,8 @@
 // SALF 1.0.0 module-relative offsets for settings and the native save page.
 namespace stories::salf::offset
 {
+    // Native lane spacing and median scale referenced by the SA car controllers.
+    inline constexpr std::uintptr_t LaneWidth = 0x2BF58C, LaneWidthFactor = 0x32DD78;
     // SALF 1.0.0 mission-pack confirmation and restart dispatcher.
     inline constexpr std::uintptr_t GetTitleManagerCall = 0x179158;
     inline constexpr std::uintptr_t GetTitleManager = 0x70580;

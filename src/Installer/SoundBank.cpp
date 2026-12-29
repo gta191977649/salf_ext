@@ -3,6 +3,75 @@
 
 namespace stories::install
 {
+    Bytes ConvertLcsSoundBanks(CISOReader& disc, CGameInstaller* destination)
+    {
+        std::ostringstream manifest, slots;
+        auto emit = [&](const std::string& path, const Bytes& data)
+        {
+            manifest << "pcm " << Hash256(data) << ' ' << data.size() << ' ' << path << '\n';
+            if (destination)
+                destination->Put(path, data);
+        };
+        slots << "bank\tsample\tfile\tentry\n";
+        unsigned converted = 0, unresolved = 0;
+        for (unsigned bank = 0; bank < 67; ++bank)
+        {
+            const auto stem = "AUDIO/SET" + std::to_string(bank / 10) + "/SFX" + std::to_string(bank) + "_PS.";
+            const auto index = disc.Read(disc.Find(stem + "SDT"));
+            const auto data = disc.Find(stem + "RAW");
+            Bytes vag;
+            Require(index.size() % 12 == 0, "Invalid LCS SDT length");
+            // Bank 2 alone contains more than 5,000 speech entries. Each SA bank holds 400.
+            tSoundBank table{};
+            Bytes pcm(sizeof(table));
+            unsigned part = 0;
+            auto filename = [&] { return "audio/sfx/lcs" + std::to_string(bank) + "_" + std::to_string(part); };
+            auto flush = [&]
+            {
+                if (!table.count)
+                    return;
+                memcpy(pcm.data(), &table, sizeof(table));
+                emit(filename(), pcm);
+                table = {};
+                pcm.resize(sizeof(table));
+                ++part;
+            };
+            for (u32 i = 0; i < index.size(); i += 12)
+            {
+                if (destination && i % (64 * 12) == 0)
+                    destination->Report("Decoding LCS sound bank " + std::to_string(bank));
+                auto offset = Word(index, i), length = Word(index, i + 4), rate = Word(index, i + 8);
+                Require(length && length <= 1024 * 1024 && Size(offset) + length <= data.size,
+                        "Invalid LCS sound range");
+                vag.resize(length);
+                disc.Fetch(data.at + offset, vag.data(), length);
+                if (NameAt(vag, 0, 4) != "VAGp")
+                {
+                    // Headerless PS2 samples have no reliable rate. Keep their original SDT and RAW.
+                    ++unresolved;
+                    continue;
+                }
+                Require(rate && rate <= 65535, "Invalid LCS sound rate");
+                const auto samples = DecodeVag(vag, rate);
+                i32 loop = -1;
+                for (size_t frame = 0; frame < samples.size() / 28; ++frame)
+                    if (vag[49 + frame * 16] == 6)
+                        loop = i32(frame * 28);
+                slots << bank << '\t' << i / 12 << '\t' << filename() << '\t' << table.count << '\n';
+                table.entries[table.count++] = {u32(pcm.size() - sizeof(table)), loop, uint16_t(rate), 0};
+                const auto bytes = reinterpret_cast<const u8*>(samples.data());
+                pcm.insert(pcm.end(), bytes, bytes + samples.size() * sizeof(short));
+                ++converted;
+                if (table.count == std::size(table.entries))
+                    flush();
+            }
+            flush();
+        }
+        Require(converted == 5632 && unresolved == 29, "Unexpected LCS sound inventory");
+        emit("audio/sfx/pcm.tsv", AsBytes(slots.str()));
+        return AsBytes(manifest.str());
+    }
+
     std::pair<Bytes, Bytes> ConvertSoundBank(CISOReader& disc)
     {
         // Keep bank zero's original IDs. Append the vehicle sets and record

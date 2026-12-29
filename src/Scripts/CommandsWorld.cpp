@@ -852,10 +852,8 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_RANDOM_CAR_OF_TYPE_IN_AREA, F(0), F(1), F(2), F(3),
                                           model, sa::tScriptOutput{0});
             int car = m_ScriptEngine.GetResult();
-            // The SA pool marks VCS traffic as script-created. Its native
-            // random-car query cannot promote those cars to mission ownership.
             if (car <= 0 || !m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, car))
-                car = m_Population.FindCar(*this, F(0), F(1), F(2), F(3), model, false, true);
+                car = -1;
             if (car > 0 && !m_Vehicles.m_Cars.Contains(car))
                 m_Vehicles.m_Cars.Register(car, t.m_nOwnerId);
             a[5].Set(car);
@@ -884,12 +882,11 @@ namespace stories
             m_PathFind.SwitchRoads({F(0), F(1), F(2)}, {F(3), F(4), F(5)},
                                    d.op == COMMAND_SWITCH_PED_ROADS_ON || d.op == COMMAND_SWITCH_PED_ROADS_OFF,
                                    d.op == COMMAND_SWITCH_ROADS_OFF || d.op == COMMAND_SWITCH_PED_ROADS_OFF);
+            m_Population.m_Traffic.SyncClosures(m_PathFind, m_Zones.m_bGenerateBoats);
             break;
         case COMMAND_CLEAR_AREA_OF_CARS:
         case COMMAND_CLEAR_AREA_OF_CHARS:
         {
-            m_Population.ClearArea(*this, {F(0), F(1), F(2)}, {F(3), F(4), F(5)},
-                                   d.op == COMMAND_CLEAR_AREA_OF_CARS);
             const auto op = d.op == COMMAND_CLEAR_AREA_OF_CARS ? sa::COMMAND_CLEAR_AREA_OF_CARS
                                                                : sa::COMMAND_CLEAR_AREA_OF_CHARS;
             m_ScriptEngine.ExecuteCommand(op, F(0), F(1), F(2), F(3), F(4), F(5));
@@ -991,19 +988,12 @@ namespace stories
             break;
         }
         case COMMAND_SWITCH_EMERGENCY_SERVICES:
-            m_Population.m_bServices = h != 0;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_EMERGENCY_SERVICES, h);
             break;
         case COMMAND_ADD_HOSPITAL_RESTART:
         case COMMAND_ADD_POLICE_RESTART:
             m_ScriptEngine.ExecuteCommand(d.op == COMMAND_ADD_HOSPITAL_RESTART ? sa::COMMAND_ADD_HOSPITAL_RESTART :
                                           sa::COMMAND_ADD_POLICE_RESTART, F(0), F(1), F(2), F(3), 0);
-            break;
-        case COMMAND_SET_TOTAL_NUMBER_OF_MISSIONS:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TOTAL_NUMBER_OF_MISSIONS, h);
-            break;
-        case COMMAND_SET_PROGRESS_TOTAL:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PROGRESS_TOTAL, h);
             break;
         case COMMAND_GET_PROGRESS_PERCENTAGE:
         case COMMAND_READ_KILL_FRENZY_STATUS:
@@ -1704,7 +1694,6 @@ namespace stories
         case COMMAND_SET_POLICE_IGNORE_PLAYER:
             if (h != m_Player.m_nActor)
                 return false;
-            m_Population.m_bIgnorePolice = I(1) != 0;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_POLICE_IGNORE_PLAYER, m_Player.m_nPlayer, I(1));
             break;
         case COMMAND_SET_CHAR_HEALTH:

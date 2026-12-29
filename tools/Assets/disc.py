@@ -14,14 +14,20 @@ def check(ok, msg):
     if not ok: raise ValueError(msg)
 
 class Disc:
-    def __init__(self,path):
-        self.path=Path(path)
-        self.size=self.path.stat().st_size
+    def __init__(self, path, *, stream=None, size=None):
+        self.path = Path(path)
+        self.stream = stream
+        self.size = self.path.stat().st_size if stream is None else size
         pvd=self.read(16*SECTOR,SECTOR)
         check(pvd[:7]==b'\x01CD001\x01' and pvd[128:130]==b'\0\x08', "Expected 2048-byte ISO9660 sectors")
         self.root=(u32(pvd,158)*SECTOR,u32(pvd,166))
     def read(self,start,size):
         check(start>=0 and 0<=size<=self.size-start,"Extent outside disc")
+        if self.stream is not None:
+            self.stream.seek(start)
+            data = self.stream.read(size)
+            check(len(data) == size, "Truncated archive extent")
+            return data
         with self.path.open("rb") as f:
             f.seek(start)
             d=f.read(size)
@@ -51,7 +57,8 @@ class Disc:
         return extent
     def file(self,path): return self.read(*self.locate(path))
 
-def inspect_scm(raw):
+def inspect_scm(raw, *, title='vcs'):
+    check(title in ('lcs', 'vcs'), 'Invalid story')
     check(len(raw)>32,"Missing SCM header")
     main,largest=struct.unpack_from('<II', raw)
     b=raw[8:]
@@ -66,7 +73,8 @@ def inspect_scm(raw):
     start=jump(table)
     n=u32(b,table+16)
     check(table+20+4*n==start and 7<n<4096 and u32(b,table+12)==largest,'Mission table mismatch')
-    check(b[start:start+8]==b'\x38\x02\x0aMAIN\0','Missing main entry')
+    entry = b'\xa9\x03MAIN\0' if title == 'lcs' else b'\x38\x02\x0aMAIN\0'
+    check(b.startswith(entry, start), 'Missing main entry')
     offsets=list(struct.unpack_from(f'<{n}I',b,table+20))+[len(b)]
     check(offsets[0]==main,'Wrong first mission offset')
     missions=[]
@@ -76,17 +84,24 @@ def inspect_scm(raw):
         def tag(op):
             m=re.search(re.escape(struct.pack('<HB',op,10))+rb'([A-Z0-9_]{1,15})\x00',chunk)
             return m[1].decode() if m else None
-        missions.append(dict(index=i,ip=a,file_offset=a+8,size=z-a,script_name=tag(0x238),
-                             text_key=tag(0x33a),sha256=sha(chunk)))
-    check(missions[4]['script_name']=='INITPLA' and missions[7]['text_key']=='JER_A1','Unexpected launch segments')
+        name = tag(0x238) if title == 'vcs' else None
+        if title == 'lcs' and chunk.startswith(b'\xa9\x03'):
+            name = chunk[2:10].split(b'\0')[0].decode('ascii', errors='replace')
+        missions.append(dict(index=i,ip=a,file_offset=a+8,size=z-a,script_name=name,
+                             text_key=tag(0x33a) if title == 'vcs' else None,sha256=sha(chunk)))
+    if title == 'vcs':
+        check(missions[4]['script_name']=='INITPLA' and missions[7]['text_key']=='JER_A1','Unexpected launch segments')
     return dict(main_ip=start, main_size=main, largest=largest, sha256=sha(raw),
                 size=len(raw), model_table=models,mission_table=table,missions=missions)
 
-def command_table(path):
+def command_table(path, *, unique=False):
     table={}
     for line in Path(path).read_text(encoding="latin1").splitlines():
         m=re.match(r'^([0-9a-fA-F]{4})=(-?\d+),(.*)',line)
-        if m: table[int(m[1],16)]=(int(m[2]),m[3].split(';')[0].strip())
+        if m:
+            op = int(m[1], 16)
+            check(not unique or op not in table, f'Duplicate opcode {op:04X}')
+            table[op] = (int(m[2]), m[3].split(';')[0].strip())
     return table
 
 def prepare(iso=ISO,out=ROOT/'build'/'disc',ini=INI):

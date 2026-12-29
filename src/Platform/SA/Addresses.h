@@ -3,6 +3,31 @@
 // US 1.0 x86. Host.cpp verifies the executable before enabling the adapters.
 namespace stories::sa::addr
 {
+    inline constexpr std::uintptr_t ScenePathRequest = 0x44DE51, RequestModel = 0x4087E0;
+    inline constexpr unsigned PathModelFirst = 0xFC92;
+    inline constexpr std::uintptr_t DriveTo = 0x41CE30, DriveAccurate = 0x41D0E0, DriveStraight = 0x41CFB0;
+    inline constexpr std::uintptr_t JoinRoadSystem = 0x42F5A0;
+    inline constexpr unsigned VehicleDrivingStyle = 0x3B9, VehicleRouteFlags = 0x3DB;
+    inline constexpr std::uintptr_t ThePaths = 0x96F050, LoadPathStream = 0x4529F0, UnloadPathArea = 0x44D0F0;
+    inline constexpr std::uintptr_t UpdatePopCycleCall = 0x53C0DF, UpdatePopCycle = 0x610BF0;
+    inline constexpr std::uintptr_t PedDensity = 0x8D2530, CarDensity = 0x8A5B20;
+    inline constexpr std::uintptr_t CarGroups = 0xC0ED38, CarGroupSizes = 0xC0EC78;
+    inline constexpr std::uintptr_t PedGroups = 0xC0F358, PedGroupSizes = 0xC0ECC0, PedTranslation = 0x8D2540;
+    inline constexpr std::uintptr_t GroupPercentages = 0xC0BC78, PopulationZone = 0xC0BC68;
+    inline constexpr std::uintptr_t ZoneCarLimit = 0xC0E5B8, ZonePedLimit = 0xC0E798;
+    inline constexpr std::uintptr_t CarTargets = 0xC0BC30, PedTargets = 0xC0BC40, DealerTarget = 0xC0E978;
+    inline constexpr std::uintptr_t StreamZoneType = 0x8E4C20, StreamGangCars = 0x8E4BA8, StreamGangs = 0x8E4BAC;
+    inline constexpr std::uintptr_t ReclassifyCars = 0x40AFA0, BoatsNeeded = 0x9654BC, StreamedPedTableOperand = 0x40BDA7;
+    inline constexpr std::uintptr_t LoadedBoats = 0xC0E998;
+    inline constexpr std::uintptr_t DefaultCops = 0x8A5AA0, DefaultMedics = 0x8A5AC4, DefaultFiremen = 0x8A5AE4;
+    inline constexpr unsigned VehicleCreatedBy = 0x4A4, VehicleAutoPilot = 0x390, PedTypeOffset = 0x598;
+    inline constexpr unsigned PedModelType = 0x28, PedModelStats = 0x2C, PedDrivingMask = 0x30;
+    // Operands in the US x87 instructions for lane, steering, spawn and rail calculations.
+    inline constexpr std::uintptr_t LaneWidthSites[] = {
+        0x4228C9, 0x4228DB, 0x4228ED, 0x422903, 0x427D3A, 0x427DB2, 0x4284A8, 0x4284D9,
+        0x42850E, 0x428541, 0x428636, 0x428668, 0x42869D, 0x4286CF, 0x42EA38, 0x42EAB0,
+        0x431137, 0x431167, 0x434AC8, 0x434AF6, 0x434ED5, 0x4353C0, 0x436711, 0x436749};
+    inline constexpr std::uintptr_t WidthFactorSites[] = {0x422897, 0x44DB54};
     inline constexpr std::uintptr_t FindRopeById = 0x556000, RopeArray = 0xB768B8;
     inline constexpr std::uintptr_t InitWinch = 0x6D3B60, UpdateWinch = 0x6D3B80;
     inline constexpr std::uintptr_t RemoveRope = 0x556780, RopePickUp = 0x5569C0, RopeRelease = 0x556030;
@@ -41,6 +66,8 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t StreamClose = 0x7ECE20;
     inline constexpr std::uintptr_t StreamFindChunk = 0x7ED2D0;
     inline constexpr std::uintptr_t ReadTxd = 0x804C30;
+    inline constexpr std::uintptr_t SetCurrentTxd = 0x7F3A70;
+    inline constexpr std::uintptr_t ReadClump = 0x74B420, DestroyClump = 0x74A310;
     inline constexpr std::uintptr_t FindTexture = 0x7F39F0;
     inline constexpr std::uintptr_t DestroyTxd = 0x7F36A0;
     inline constexpr std::uintptr_t AllTextures = 0x7F3730, AllDictionaries = 0x7F3770, TxdPool = 0xC8800C;
@@ -201,6 +228,14 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t DrawAspectRatio = 0xC3EFA4;
     inline constexpr std::uintptr_t Using1stPersonWeaponMode = 0x50BFF0;
     inline constexpr std::uintptr_t TheCamera = 0xB6F028;
+    // US 1.0, CCamera::Fade and CCamera::GetFading. The diagnostic restores these before returning.
+    inline constexpr std::uintptr_t Fading = TheCamera + 0x51;
+    inline constexpr std::uintptr_t FadeDurations = TheCamera + 0xC04, FadeDirection = TheCamera + 0xC30;
+    inline constexpr std::uintptr_t MusicFadeDirection = TheCamera + 0xC3A, FadeStart = TheCamera + 0xC40;
+    inline constexpr std::uintptr_t MissionTotal = 0xB79000 + (148 - 120) * 4, ProgressTotal = 0xB79380 + 4;
+    inline constexpr std::uintptr_t StatMessageCount = 0xB794D0;
+    inline constexpr std::uintptr_t MaximumWantedLevel = 0x8CDEE4, MaximumChaosLevel = 0x8CDEE8;
+    inline constexpr std::uintptr_t ScriptParams = 0xA43C78, CommandsExecuted = 0xA447F4;
     inline constexpr std::uintptr_t TakeCameraControl = 0x50C7C0;
     inline constexpr std::uintptr_t CameraProcess = 0x52B730;
     inline constexpr std::uintptr_t InitialCameraCall = 0x53BCD3;

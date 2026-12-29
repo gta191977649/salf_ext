@@ -22,5 +22,6 @@ namespace stories::install
     static_assert(sizeof(tSoundBank) == 4804);
     std::vector<short> DecodeVag(View vag, u32 rate);
     std::pair<Bytes, Bytes> ConvertSoundBank(CISOReader& disc);
+    Bytes ConvertLcsSoundBanks(CISOReader& disc, CGameInstaller* destination);
     void InstallSoundBank(CGameInstaller& installer);
 } // namespace stories::install

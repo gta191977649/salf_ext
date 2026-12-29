@@ -138,9 +138,27 @@ namespace stories
                 !a[2].ptr || !a[3].ptr || !a[4].ptr)
                 return false;
             const auto& route = m_Vehicles.m_Routes.at(h);
-            const auto target = route.next + unsigned(std::max(0, I(1) - 1));
-            const auto& nodes = route.scriptNodes.empty() ? route.nodes : route.scriptNodes;
-            auto point = !I(1) ? route.here : target < nodes.size() ? nodes[target] : route.to;
+            // Only this VCS script query needs the original centreline. The
+            // physical vehicle follows CAutoPilot's route, including detours.
+            const auto here = GetPosition(h, true);
+            auto point = here;
+            if (I(1) > 0)
+            {
+                const auto& traffic = m_Population.m_Traffic;
+                const auto car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h);
+                if (route.cruising && car)
+                {
+                    const auto& ap = sa::CTraffic::AutoPilot(car);
+                    const auto node = traffic.Node(I(1) == 1 ? ap.current : ap.next);
+                    if (node)
+                        point = {node->x / 8.f, node->y / 8.f, node->z / 8.f};
+                }
+                else
+                {
+                    const auto nodes = m_PathFind.FindRoute(here, route.to, route.useClosedRoads);
+                    point = unsigned(I(1)) <= nodes.size() ? nodes[I(1) - 1] : route.to;
+                }
+            }
             a[2].Set(scm::SCRIPT_VAR::FromFloat(point.x));
             a[3].Set(scm::SCRIPT_VAR::FromFloat(point.y));
             a[4].Set(scm::SCRIPT_VAR::FromFloat(point.z));
@@ -232,7 +250,7 @@ namespace stories
                                               point.z, point.z);
                 car[sa::addr::VehicleCruiseSpeed] = static_cast<u8>(I(4));
                 auto& route = m_Vehicles.m_Routes[h];
-                route.moving = route.ownsForwardAction = false;
+                route.moving = route.cruising = false;
                 if (!route.flight)
                 {
                     route.flight.emplace();
@@ -633,7 +651,7 @@ namespace stories
             if (d.op == COMMAND_GET_DRIVER_OF_CAR && value > 0 && value != m_Player.m_nActor &&
                 !m_Peds.m_Peds.Contains(value))
             {
-                if (const int type = m_Population.DriverType(h, value); type >= 0)
+                if (const int type = CPopulation::ScriptType(value); type >= 0)
                 {
                     m_Peds.m_Peds.Register(value, t.m_nOwnerId);
                     m_Peds.m_State[value].scriptType = type;
@@ -873,7 +891,10 @@ namespace stories
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_CAR, h);
             break;
         case COMMAND_CAR_SET_IDLE:
-            m_Vehicles.m_Routes[h].moving = false;
+            if (!IsVehicleValid(h))
+                return false;
+            m_Vehicles.m_Routes[h].moving = m_Vehicles.m_Routes[h].cruising = false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_MISSION, h, 0);
             break;
         case COMMAND_SET_CAR_TEMP_ACTION:
             if (!IsVehicleValid(h))
@@ -882,7 +903,6 @@ namespace stories
             // actions from REVERSE through SWERVERIGHT retain the VC order.
             if (I(1) < 0 || I(1) > 10)
                 return false;
-            m_Vehicles.m_Routes[h].ownsForwardAction = false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_TEMP_ACTION, h, I(1) + int(I(1) >= 2), I(2));
             break;
         case COMMAND_CAR_GOTO_COORDINATES_ACCURATE:
@@ -894,31 +914,19 @@ namespace stories
             // Reissuing a destination every frame must not reset the
             // current edge or snap the car back towards a passed junction.
             const auto destination = ResolveScriptGround(xyz(1));
-            if (route.moving && !route.cruising && (route.to - destination).GetLength() < .01f)
+            const bool accurate = d.op == COMMAND_CAR_GOTO_COORDINATES_ACCURATE;
+            if (route.moving && !route.cruising && route.accurate == accurate &&
+                (route.to - destination).GetLength() < .01f)
                 break;
             route.cruising = false;
-            // A new VCS driving objective supersedes the previous car mission.
-            // SA's STOP_FOREVER keeps the handbrake on even as our path moves.
-            // The VCS graph supplies the route, so release SA's previous job
-            // before the route controller takes over. Keep temporary actions.
-            if (!m_Vehicles.m_Boats.contains(h))
-            {
-                auto car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h);
-                if (!car)
-                    return false;
-                if (car[sa::addr::VehicleCarMission])
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_MISSION, h, 0);
-            }
+            route.accurate = accurate;
             route.here = GetPosition(h, true);
             route.to = destination;
             // CAR_GOTO_COORDINATES raises a stopped cruise setting to one
             // on a new destination (0x3D0AB8), after the duplicate check.
             route.cruise = std::max(route.cruise, 1.f);
-            route.driver = -1;
             route.moving = true;
             route.Rebuild(*this, h);
-            auto aim = route.straight ? route.to : route.nodes.front();
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, h, (aim - route.here).Heading());
             break;
         }
         case COMMAND_SET_CAR_CRUISE_SPEED:

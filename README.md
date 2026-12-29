@@ -1,16 +1,16 @@
-# SALF VCS
+# San Andreas Legacy Framework (SALF) Extended
 
 ## Overview
 
-SALF VCS is an early technical demo that extends the San Andreas Legacy Framework (SALF) with an SCM virtual machine for *Grand Theft Auto: Vice City Stories* (VCS).
+**SALF.STORIES** extends the San Andreas Legacy Framework with one SCM runtime for *Grand Theft Auto: Vice City Stories* (VCS) and *Grand Theft Auto: Liberty City Stories* (LCS). Select a game in SALF's New Game menu. The virtual machine executes the original US PS2 `MAIN.SCM` bytecode.
 
-The virtual machine runs the original PS2 `MAIN.SCM` bytecode unchanged, so the original scripts drive each mission. The San Andreas engine loads the models, maps, animations, and audio converted from your VCS disc. Some opcodes and missions are still unsupported.
+VCS runs in the San Andreas engine with converted VCS assets. Some opcodes and missions remain unsupported. The [LCS installer](docs/lcs-conversion.md) converts the US PS2 ISO from the New Game menu. LCS currently loads the first original initialization script and its first requested model. World activation and player control are still pending.
 
 ## Build instructions
 
 1. Check out the project at `D:\dev\salf_ext` on Windows. The development launcher requires this path.
 2. Install Ninja 1.10 or later, Python 3, and LLVM-MinGW with the i686 C++20 toolchain. Set `bin` and `gui` in [build.ninja](build.ninja) to the compiler directory and the Dear ImGui source directory.
-3. Build the 32-bit plugins and SCM tool from PowerShell.
+3. Install the [local command definitions and build dependencies](docs/architecture.md#development-environment). Build the 32-bit plugins and SCM tool from PowerShell.
 
 ```powershell
 Set-Location D:\dev\salf_ext
@@ -18,16 +18,22 @@ ninja
 ninja headers
 ```
 
-Ninja writes `SALF.STORIES.asi`, `VCSDisplay.asi`, `vcs.modloader.dll`, and `scm.exe` to `build\`.
+Ninja writes the shared runtime `SALF.STORIES.asi`, display helper `VCSDisplay.asi`, `vcs.modloader.dll`, `StoriesInstaller.exe`, and `scm.exe` to `build\`.
 
-To prepare a playable test build, you also need GTA San Andreas 1.0 US, SALF 1.0.0, a US PS2 VCS disc image (SLUS-21590), and the [local conversion tools](docs/architecture.md#development-environment). The repository does not include the games or all converter dependencies.
+For an LCS installation test, place the SLUS-21423 image in the existing sandbox at `build\sandbox\update\gtalcs\Grand Theft Auto - Liberty City Stories (USA).iso`. The development launcher can select the menu row automatically. Players can select it directly without Python.
 
 ```powershell
-# First build, including asset conversion
+.\run.ps1 -Build -LcsInstallTest
+```
+
+To prepare a playable VCS test build, you also need GTA San Andreas 1.0 US, SALF 1.0.0, a US PS2 VCS disc image (SLUS-21590), and the [local conversion tools](docs/architecture.md#development-environment). The repository does not include the games or all converter dependencies.
+
+```powershell
+# VCS only, including asset conversion
 .\run.ps1 -Prepare -Test -NoLaunch
 
 # Subsequent builds with the sandbox closed
 .\run.ps1 -Build -Test -NoLaunch
 ```
 
-Run [Start-Stories.cmd](Start-Stories.cmd) and select **Vice City Stories** in SALF. See the [test build guide](docs/test-build.md) for launch options and verification.
+Run [Start-Stories.cmd](Start-Stories.cmd) and choose **Grand Theft Auto: Vice City Stories** or **Liberty City Stories - SCM verification** in SALF. See the [test build guide](docs/test-build.md) for launch options.

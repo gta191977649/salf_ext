@@ -390,11 +390,6 @@ namespace stories
             a[2].Set(target - now + (target < now ? 1440 : 0));
             break;
         }
-        case COMMAND_GET_TIME_OF_DAY:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_TIME_OF_DAY, sa::tScriptOutput{0}, sa::tScriptOutput{1});
-            a[0].Set(m_ScriptEngine.GetResult());
-            a[1].Set(m_ScriptEngine.GetResult(1));
-            break;
         case COMMAND_FORCE_WEATHER:
         case COMMAND_FORCE_WEATHER_NOW:
             if (!CWeather::IsValid(h))

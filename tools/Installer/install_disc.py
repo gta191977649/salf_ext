@@ -51,6 +51,18 @@ def install(host, image, work):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == '--lcs-assets':
+        from tools.Installer.lcs_package import convert
+        image, work = (Path(arg).resolve(strict=True) for arg in sys.argv[2:])
+        if work != Path.cwd() or work.name != 'decoder' or work.parent.parent.name != '.install':
+            raise ValueError('Expected the LCS installer workspace')
+        with (work/'worker.log').open('w', encoding='utf8') as log, redirect_stdout(log), redirect_stderr(log):
+            try:
+                convert(image, work, Path(sys._MEIPASS)/'StoriesModelLCS.exe')
+            except Exception:
+                traceback.print_exc(file=log)
+                raise SystemExit(1)
+        raise SystemExit(0)
     game, disc, scratch = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
     if not scratch.name.startswith('disc-') or scratch.parent.parent.name != '.install':
         raise ValueError('Expected an isolated installation workspace')

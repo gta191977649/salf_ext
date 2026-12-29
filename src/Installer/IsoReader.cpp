@@ -1,4 +1,5 @@
 #include "Installer/IsoReader.h"
+#include "Scripts/ScriptImage.h"
 extern "C"
 {
 #include "../../vendor/puff/puff.h"
@@ -9,14 +10,16 @@ namespace stories::install
     {
         if (!m_GameData.empty())
             return m_GameData;
-        auto compressed = Read(Find("PS2/GAME.DTZ"));
-        Require(Hash256(compressed) == "570a7504048e8a0187b04b20fec63fc57c404c74b84e7d3ee19df8daab1a365b",
-                "invalid GAME.DTZ");
-        Bytes game(6591952);
+        const bool lcs = m_Story == eStory::LCS;
+        auto compressed = Read(Find(lcs ? "CHK/PS2/GAME.DTZ" : "PS2/GAME.DTZ"));
+        const auto digest = lcs ? "a9883c45f9d829c1828f34876fe9b197648466f0155528abaa050700da001f4d"
+                                : "570a7504048e8a0187b04b20fec63fc57c404c74b84e7d3ee19df8daab1a365b";
+        Require(Hash256(compressed) == digest, "invalid GAME.DTZ");
+        Bytes game(lcs ? 6001016 : 6591952);
         unsigned long n = game.size(), in = compressed.size() - 6;
         Require(puff(game.data(), &n, compressed.data() + 2, &in) == 0 && in == compressed.size() - 6 &&
                     n == game.size() && NameAt(game, 0, 4) == "GATG" && Word(game, 8) == n,
-                "invalid VCS game data");
+                "invalid game data");
         m_GameData = std::move(game);
         return m_GameData;
     }
@@ -41,7 +44,9 @@ namespace stories::install
         return {Size(Word(dir, pos + 2)) * 2048, Word(dir, pos + 10)};
     }
 
-    CISOReader::CISOReader(const fs::path& path) : m_File(path, std::ios::binary)
+    CISOReader::CISOReader(const fs::path& path) : CISOReader(path, eStory::VCS) {}
+
+    CISOReader::CISOReader(const fs::path& path, eStory story) : m_File(path, std::ios::binary), m_Story(story)
     {
         static_assert(sizeof(std::streamoff) >= 8);
         Require(bool(m_File), "Cannot open ISO\n" + path.filename().string());
@@ -51,6 +56,16 @@ namespace stories::install
                 "Expected ISO9660 PS2 disc");
         m_Root = ReadExtent(header, 156);
         auto cnf = Read(Find("SYSTEM.CNF"));
+        if (story == eStory::LCS)
+        {
+            Require(m_Length == 4010016768ULL &&
+                        NameAt(cnf, 0, cnf.size()).find("SLUS_214.23") != std::string::npos,
+                    "Expected SLUS-21423 USA");
+            Require(Hash256(Read(Find("SLUS_214.23"))) ==
+                        "65bc2ec3d8a1b9f8482fb7e69427f2539e7e7b49d9dd262bf31aa8aa54ec53b2",
+                    "Unsupported SLUS-21423 version");
+            return;
+        }
         Require(NameAt(cnf, 0, cnf.size()).find("SLUS_215.90") != std::string::npos, "Expected SLUS-21590 USA");
         Require(Hash256(Read(Find("SLUS_215.90"))) == exeHash, "Unsupported SLUS-21590 version");
     }
@@ -131,20 +146,18 @@ namespace stories::install
     Bytes MissionDigests(View src)
     {
         // Preserve the eight-byte header. Offsets in the table are relative to the payload.
+        const auto& profile = GetStoryProfile(eStory::VCS);
+        Require(src.size() == profile.size, "truncated SCM");
+        auto layout = scm::ReadLayout(src, profile);
         auto code = src.subspan(8);
-        auto model = Word(code, 3), table = Word(code, model + 3), n = Word(code, table + 16);
-        Require(n == 101 && Word(code, table + 3) == table + 20 + 4 * n, "unsupported mission table");
         Bytes list;
-        for (u32 i = 0; i < n; i++)
+        for (u32 i = 0; i < profile.count; i++)
         {
-            auto begin = Word(code, table + 20 + 4 * i);
-            auto end = i + 1 < n ? Word(code, table + 24 + 4 * i) : code.size();
-            Require(begin < end && end <= code.size() && end - begin <= Word(src, 4), "mission range");
+            auto begin = layout.offsets[i], end = layout.offsets[i + 1];
             auto h = RawDigest(code.subspan(begin, end - begin));
             list.insert(list.end(), h.begin(), h.end());
         }
-        Require(Hash256(list) == "fd350cbc2098cf6620e24e3d9464697d24fcead488c94918605df0ed1c1da8df",
-                "mission table mismatch");
+        Require(Hash256(list) == profile.indexDigest, "mission table mismatch");
         return list;
     }
 

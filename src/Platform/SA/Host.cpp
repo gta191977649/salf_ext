@@ -25,19 +25,42 @@ namespace stories::host
     constexpr uintptr_t savePrefix = 0xC16F18;
     HANDLE file = INVALID_HANDLE_VALUE;
 
-    void* LoadDictionary(const fs::path& path)
+    static void* ReadStream(Bytes& data, int type, uintptr_t reader)
     {
         using namespace sa::addr;
-        auto data = install::SmallFile(path);
         struct { u8* data; unsigned size; } buffer{data.data(), unsigned(data.size())};
         auto stream = reinterpret_cast<void*(__cdecl*)(int, int, void*)>(StreamOpen)(3, 1, &buffer);
         if (!stream)
             return nullptr;
-        void* dictionary = nullptr;
-        if (reinterpret_cast<int(__cdecl*)(void*, int, void*, void*)>(StreamFindChunk)(stream, 22, nullptr, nullptr))
-            dictionary = reinterpret_cast<void*(__cdecl*)(void*)>(ReadTxd)(stream);
+        void* result = nullptr;
+        if (reinterpret_cast<int(__cdecl*)(void*, int, void*, void*)>(StreamFindChunk)(stream, type, nullptr, nullptr))
+            result = reinterpret_cast<void*(__cdecl*)(void*)>(reader)(stream);
         reinterpret_cast<int(__cdecl*)(void*, void*)>(StreamClose)(stream, nullptr);
-        return dictionary;
+        return result;
+    }
+
+    void* LoadDictionary(const fs::path& path)
+    {
+        auto data = install::SmallFile(path);
+        return ReadStream(data, 22, sa::addr::ReadTxd);
+    }
+
+    bool CheckModel(Bytes& dff, Bytes& txd)
+    {
+        using namespace sa::addr;
+        auto current = reinterpret_cast<void*(__cdecl*)()>(CurrentTxd);
+        auto select = reinterpret_cast<void*(__cdecl*)(void*)>(SetCurrentTxd);
+        void* previous = current();
+        auto dictionary = ReadStream(txd, 22, ReadTxd);
+        if (!dictionary)
+            return false;
+        select(dictionary);
+        auto clump = ReadStream(dff, 16, ReadClump);
+        select(previous);
+        if (clump)
+            reinterpret_cast<int(__cdecl*)(void*)>(DestroyClump)(clump);
+        reinterpret_cast<int(__cdecl*)(void*)>(DestroyTxd)(dictionary);
+        return clump && current() == previous;
     }
 
     void LogLine(const char* format, ...)
@@ -388,7 +411,7 @@ namespace stories::host
         if (!samples)
         {
             firstThread = tid;
-            HWND w = FindWindowA("SALF STORIES Single Player Lab", nullptr);
+            HWND w = FindWindowA("SALF STORIES Lab", nullptr);
             DWORD pid = 0;
             if (w && poll && GetWindowThreadProcessId(w, &pid) == tid && pid == GetCurrentProcessId() &&
                 SetWindowSubclass(w, Directional, 1, 0))
@@ -452,13 +475,18 @@ namespace stories::host
         if (frames == 16 && strstr(GetCommandLineA(), " -stories-menu-test"))
         {
             setup::Inspect();
-            if (setup::screen == 7 && setup::vcsRow >= 2)
+            const bool lcs = CFileMgr::HasArgument(" -stories-lcs-test") ||
+                             CFileMgr::HasArgument(" -stories-lcs-install");
+            const int target = lcs ? setup::lcsRow : setup::vcsRow;
+            if (setup::screen == 7 && target >= 2)
             {
-                setup::row = setup::vcsRow;
+                setup::row = target;
                 bool cancel = false;
                 setup::OnOption(setup::menu, nullptr, 0, &cancel, 1);
             }
         }
+        if (frames > 16 && CFileMgr::HasArgument(" -stories-lcs-test"))
+            probe::RepeatDiagnostic();
         if (frames == 5 || frames == 10 || frames % 180 == 0)
             LogLine("FRONTEND n=%u state=%d menu=%u exit=%u", frames, *reinterpret_cast<int*>(sa::addr::GameState),
                     *reinterpret_cast<BYTE*>(sa::addr::MenuActive), *reinterpret_cast<BYTE*>(0xba67a5));
@@ -590,7 +618,7 @@ namespace stories::host
         auto& appClass = *reinterpret_cast<const char**>(0x8d6224);
         if (!Matches(0x7468e0, "\xa1\x24\x62\x8d\x00") || strcmp(appClass, "Grand theft auto San Andreas"))
             Stop("unexpected application identity");
-        appClass = "SALF STORIES Single Player Lab";
+        appClass = "SALF STORIES Lab";
         if (CFileMgr::HasArgument(" -stories-background-test"))
             MuteTestAudio();
         PrivateStreamQueue();

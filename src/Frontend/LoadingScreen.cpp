@@ -4,6 +4,8 @@
 #include "Installer/TextureConverter.h"
 #include "Installer/RuntimeFiles.h"
 #include "Installer/MissionPack.h"
+#include "Installer/DiscConversion.h"
+#include "Installer/LcsInstaller.h"
 #include "Platform/SA/Addresses.h"
 #include "Debug/Probe.h"
 #include "Debug/DebugLog.h"
@@ -192,10 +194,89 @@ namespace stories::host::setup
         return true;
     }
 
+    void CLoadingScreen::BeginLcs(bool diagnostic, bool consent)
+    {
+        if (m_Phase != Idle)
+            return;
+        m_Story = eStory::LCS;
+        m_bDiagnostic = diagnostic;
+        m_bHeld = true;
+        m_bNeedsConsent = m_bOpcodes = m_bF10 = false;
+        m_Cancel = false;
+        m_Lines.clear();
+        m_Result.clear();
+        m_Image.reset();
+        if (booted || selected || *reinterpret_cast<int*>(sa::addr::GameState) != 7)
+        {
+            Update("Select LCS from the main menu", 0);
+            m_Phase = Error;
+            return;
+        }
+        Update("Checking Liberty City Stories", 0);
+        m_Phase = Working;
+        // Only one request can own the loading screen. Join it before accepting any other title.
+        try
+        {
+            m_aThread = std::thread([this, consent]
+            {
+                try
+                {
+                    const fs::path root(CFileMgr::LcsGame);
+                    auto cache = root / "data";
+                    auto image = std::make_unique<scm::CScriptImage>();
+                    if (m_bDiagnostic)
+                    {
+                        if (!fs::is_regular_file(cache / "main.scm"))
+                            cache = fs::path(CFileMgr::Build) / "disc/lcs";
+                    }
+                    else
+                    {
+                        install::CGameInstaller installer(
+                            root, [this](const auto& label, uint64_t done, uint64_t total)
+                            { Update(label, int(done * 98 / std::max<uint64_t>(1, total))); },
+                            [this] { return m_Cancel.load(); });
+                        installer.m_bConsent = consent;
+                        installer.m_Background = [this](Bytes pixels)
+                        {
+                            std::lock_guard guard(m_Lock);
+                            m_Pixels = std::move(pixels);
+                            LogLine("LCS SPLASH loadsc1 pixels=%u", unsigned(m_Pixels.size()));
+                        };
+                        install::InstallLcs(installer);
+                        LogLine("LCS INSTALL verified=%u written=%u reused=%u root=%s", installer.m_nVerifiedMembers,
+                                installer.m_nWritten, installer.m_nReused, CFileMgr::LcsGame);
+                    }
+                    Update("Validating LCS script", 99);
+                    image->Load(cache, !m_bDiagnostic, eStory::LCS);
+                    m_Image = std::move(image);
+                    m_Phase = m_Cancel ? Cancelled : Complete;
+                }
+                catch (const install::Cancelled&)
+                {
+                    m_Phase = Cancelled;
+                }
+                catch (const std::exception& e)
+                {
+                    m_bNeedsConsent = strncmp(e.what(), "Backup required", 15) == 0;
+                    LogLine("LCS INSTALL error %s", e.what());
+                    Update(e.what(), 0);
+                    m_Phase = Error;
+                }
+            });
+        }
+        catch (const std::exception& e)
+        {
+            Update(e.what(), 0);
+            m_Phase = Error;
+        }
+    }
+
     void CLoadingScreen::Begin(bool consent)
     {
         if (m_Phase != Idle)
             return;
+        m_Story = eStory::VCS;
+        m_bDiagnostic = false;
         if (!booted)
             debug::CDebugLog::Enable(CFileMgr::HasArgument(" -stories-debug"));
         m_bHeld = true;
