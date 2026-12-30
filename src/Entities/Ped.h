@@ -29,7 +29,8 @@ namespace stories
             int leader = -1, followTask = -1;
             uint64_t nextFollow = 0, duckUntil = 0, chatUntil = 0;
             int vehicleTarget = -1, destroyVehicle = -1, speechProfile = -1;
-            bool onlyRearSeat = false;
+            int destroyObject = -1;
+            bool onlyRearSeat = false, onlyFrontSeat = false;
             int scriptType = -1, driveByTarget = -1;
             int driveByCar = -1, driveByClip = -1;
             bool canBeShotInVehicle = true;
@@ -40,6 +41,7 @@ namespace stories
             uint64_t nextScan = 0, driveByBurstEnd = 0, driveByResume = 0;
             CVector minArea{}, maxArea{}, destination{};
             bool seekingCoordinate = false;
+            int pathTask = 0;
             float guardRadius = -1.f;
             bool guarding = false, guardPending = false;
             std::int8_t pathSearchRadius = 0;
@@ -87,6 +89,7 @@ namespace stories
         bool IsGrabbed(CWorld& world, int victim) const;
         void ProcessGrab(CWorld& world, uint64_t now);
         void ProcessCombat(CWorld& world, uint64_t now);
+        void ProcessObjectAttack(CWorld& world, int ped, tScriptState& state);
         void ProcessPassenger(CWorld& world, int ped, tScriptState& state, uint64_t now);
         bool SetTypeThreats(int type, u32 threats);
         CScriptHandles m_Peds;

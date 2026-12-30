@@ -42,7 +42,8 @@ namespace stories::sa
             Bytes Encode() const;
         };
         std::array<tArea, 64> areas;
-        std::array<tAddress, 8387> addresses;
+        std::vector<tAddress> addresses;
+        std::vector<uint16_t> bridgeLinks;
         explicit CPathNetwork(const CPathFind& graph);
         static unsigned Area(int16_t x, int16_t y);
     };

@@ -689,6 +689,7 @@ namespace stories::install
     void CGameInstaller::Install()
     {
         Directories(m_Root, fs::path(".install") / revision);
+        MigrateVehicleTables(*this, false);
         Report("Verifying installed files");
         const bool full = !m_Host.empty();
         const bool installed = fs::is_regular_file(m_Root / RuntimeIndex);

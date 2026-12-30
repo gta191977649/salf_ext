@@ -113,8 +113,12 @@ namespace stories
         return m_bCaptured;
     }
 
-    bool CCarFXRenderer::Render(IDirect3DDevice9* device, const tMesh& mesh, const CTimeCycle::Row& time)
+    bool CCarFXRenderer::Render(IDirect3DDevice9* device, const tMesh& mesh, const CTimeCycle::Row& time,
+                                const tGraphicsOptions& graphics)
     {
+        const auto pipe = graphics.m_Vehicles;
+        if (pipe == eVehiclePipe::SaPC)
+            return false;
         if (!Open(device))
             return false;
         tVehicleLight light{};
@@ -134,7 +138,8 @@ namespace stories
         GetLights(device, light);
         const float weight = m_bCaptured ? ReflectionAlpha(mesh.reflection) : 0.f;
         pixel.flags[1] = weight;
-        return Draw(mesh, transform, &light.material, 11, pixel, eAlphaMode::Native,
+        pixel.flags[2] = pipe == eVehiclePipe::LCS ? 1.f : 0.f;
+        return Draw(mesh, transform, &light.material, 11, pixel, graphics.m_Buildings,
                     weight > 0.f ? m_Reflection.Get() : nullptr);
     }
 } // namespace stories

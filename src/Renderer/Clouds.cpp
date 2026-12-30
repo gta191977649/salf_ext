@@ -6,7 +6,8 @@ namespace stories
 {
     namespace
     {
-        // SLUS-21590 ELF offsets 0x387180 and 0x387210, transposed from the three axis tables.
+        // SLUS-21590 ELF offsets 0x387180 and 0x387210. SLUS-21423 uses the
+        // same layout at 0x38DB20 and 0x38DBB0, with the mask at 0x16BC80.
         constexpr CVector low[] = {{1.f, 0.f, 0.f},     {0.7f, -0.7f, 1.f},  {0.f, -1.f, 0.5f},
                                    {-0.7f, -0.7f, 0.f}, {-1.f, 0.f, 1.f},    {-0.7f, 0.7f, 0.3f},
                                    {0.f, 1.f, 0.9f},    {0.7f, 0.7f, 0.4f},  {0.8f, 0.4f, 1.3f},

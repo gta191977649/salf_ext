@@ -1,3 +1,5 @@
+#include "Core/GameResources.h"
+#include "Installer/SpeechBank.h"
 #include "Animation/AnimBlendAssociation.h"
 #include "Platform/SA/Addresses.h"
 #include "Cutscenes/CutsceneManager.h"
@@ -15,17 +17,88 @@ namespace stories
                u32(u8(a[4].AsInt())) << 24;
     }
 
+    // SA US 1.0 CMessages::Process compares now with created + duration
+    // BEFORE this frame's Stories scheduler. Keep only our own jump-queue
+    // entry alive until the next VM tick, then let SA advance it normally.
+    struct tBrief
+    {
+        const char* text;
+        u32 flagsAndPadding, duration, created;
+        std::byte fields[0x20];
+    };
+    static_assert(sizeof(tBrief) == 0x30 && offsetof(tBrief, duration) == 8);
+
+    void CCutsceneMgr::HoldFrameBrief(const char* text, unsigned duration)
+    {
+        m_pFrameBrief = nullptr;
+        if (!scm::CScriptVM::IsFrameBrief(duration))
+            return;
+        auto& first = *reinterpret_cast<tBrief*>(sa::addr::BriefMessages);
+        if (first.text == text && first.duration == duration)
+        {
+            m_pFrameBrief = text;
+            first.duration = UINT32_MAX - first.created;
+        }
+    }
+
+    void CCutsceneMgr::ReleaseFrameBrief()
+    {
+        if (!m_pFrameBrief)
+            return;
+        auto& first = *reinterpret_cast<tBrief*>(sa::addr::BriefMessages);
+        if (first.text == m_pFrameBrief && first.created + first.duration == UINT32_MAX)
+            first.duration = 0;
+        m_pFrameBrief = nullptr;
+    }
+
+    const char* CCutsceneMgr::RetainText(const std::string& text)
+    {
+        // Store only distinct GXT strings, never formatted per-frame values.
+        return m_QueuedText.insert(text).first->c_str();
+    }
+
+    void CCutsceneMgr::ShowBigMessage(unsigned style, const std::string& text, unsigned duration,
+                                      std::optional<int> number, int secondNumber)
+    {
+        const char* message = RetainText(text);
+        if (number)
+            reinterpret_cast<void(__cdecl*)(const char*, unsigned, int, int, int, int, int, int, int)>(
+                sa::addr::AddBigMessageWithNumber)(message, duration, style, *number, secondNumber, -1, -1, -1, -1);
+        else
+            reinterpret_cast<void(__cdecl*)(const char*, unsigned, int)>(sa::addr::AddBigMessage)(message, duration,
+                                                                                                  style);
+    }
+
+    void CCutsceneMgr::FlushExtraMessage()
+    {
+        // Stories has an eighth channel. Its message survives CLEAR_SMALL_PRINTS
+        // between the reason and the title. SA has only seven big-message slots.
+        const auto owner = std::exchange(m_FailureTitleOwner, std::nullopt);
+        if (!m_ExtraMessage)
+            return;
+        auto extra = std::move(*m_ExtraMessage);
+        m_ExtraMessage.reset();
+        if (owner != extra.owner)
+        {
+            // Standalone announcements such as race countdowns.
+            ShowBigMessage(BigStyles - 1, extra.text, extra.duration, extra.number, extra.secondNumber);
+            return;
+        }
+        const char* reason = RetainText(extra.text);
+        if (extra.number)
+            reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, int, int, int, int, int, int,
+                                            bool)>(sa::addr::AddMessageJumpQWithNumber)(
+                reason, extra.duration, 1, *extra.number, extra.secondNumber, -1, -1, -1, -1, false);
+        else
+            reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(
+                sa::addr::AddMessageJump)(reason, extra.duration, 1, false);
+    }
+
     static void ReserveNextBrief()
     {
         // SLUS-21590 0x3B0450 keeps the current caption, moves slots 1..6
         // back one cell and discards the last. The SA queue at 0x69E3D0
         // scans for the first unused text pointer and timestamps the entry.
-        struct tBrief
-        {
-            const char* text;
-            std::byte fields[0x2c];
-        };
-        static_assert(sizeof(tBrief) == 0x30);
         auto queue = reinterpret_cast<tBrief*>(sa::addr::BriefMessages);
         if (!queue[0].text)
             return;
@@ -229,7 +302,7 @@ namespace stories
         case scm::eOperation::PlayEndOfGameTune:
             try
             {
-                m_EndGameTune.Load(fs::path(rootDir) / "audio/THEME.wav");
+                m_EndGameTune.Load(ResourcePath("AUDIO") / "THEME.wav");
                 m_EndGameTune.Play(0, true);
             }
             catch (const std::runtime_error& e)
@@ -261,7 +334,11 @@ namespace stories
                 return false;
             try
             {
-                m_PassedTune.Load(fs::path(rootDir) / "audio/MISCOM2.wav");
+                if (m_World.IsVcs())
+                    m_PassedTune.Load(ResourcePath("AUDIO") / "MISCOM2.wav");
+                else
+                    m_PassedTune.LoadStereo(install::DecodeStereoStream(
+                        install::SmallFile(ResourcePath("AUDIO") / "music" / "miscom.vb")), 32000);
                 m_PassedTune.Play();
             }
             catch (const std::runtime_error& e)
@@ -269,34 +346,93 @@ namespace stories
                 m_PassedTune.Close();
                 if (!m_World.m_Scripts.IsGameplay())
                     throw;
-                m_World.m_Scripts.m_RejectReason = std::string("MISCOM2.wav ") + e.what();
+                m_World.m_Scripts.m_RejectReason = std::string("Mission passed stream ") + e.what();
                 return false;
             }
-            m_World.m_Scripts.m_Log << "MISSION_TUNE start MISCOM2 duration=" << m_PassedTune.GetLength()
+            m_World.m_Scripts.m_Log << "MISSION_TUNE start " << (m_World.IsVcs() ? "MISCOM2" : "MISCOM") << " duration=" << m_PassedTune.GetLength()
                                     << " mission=" << t.m_nMissionId << "\n"
                                     << std::flush;
             break;
         case scm::eOperation::ClearBigMessages:
-            reinterpret_cast<void(__cdecl*)(bool)>(sa::addr::ClearMessages)(false);
+            m_ExtraMessage.reset();
+            m_FailureTitleOwner.reset();
+            // SA clears the head and promotes the next queued message. A
+            // CLEAR_BIG_MESSAGES must also remove pending PRINT_BIG_Q entries.
+            for (unsigned style = 0; style < BigStyles; ++style)
+                for (unsigned slot = 0; slot < 4; ++slot)
+                    reinterpret_cast<void(__cdecl*)(int)>(sa::addr::ClearThisPrintBigNow)(style);
             break;
         case scm::eOperation::PrintBig:
+        case scm::eOperation::PrintBigQ:
         case scm::eOperation::PrintWithNumberBig:
+        case scm::eOperation::PrintWith2NumbersBig:
         {
             // Contact threads can display a title before the mission segment starts.
-            auto it = m_GameText.find(a[0].val.str);
-            if (it == m_GameText.end())
+            const auto it = m_Messages.find(a[0].val.str);
+            const unsigned style = unsigned(a.back().AsInt()) - 1;
+            if (it == m_Messages.end() || style > BigStyles)
                 return false;
-            int style = std::clamp(a.back().AsInt() - 1, 0, 6);
-            if (d.operation == scm::eOperation::PrintBig)
-                reinterpret_cast<void(__cdecl*)(const char*, unsigned, int)>(sa::addr::AddBigMessage)(
-                    it->second.c_str(), a[1].AsInt(), style);
+            unsigned duration = unsigned(a[a.size() - 2].AsInt());
+            // SLUS 0x3AF648 and 0x3B0630 override these three style durations.
+            if (m_World.IsVcs() && (style < 2 || style == 6))
+                duration = 4900;
+            std::optional<int> number;
+            if (a.size() >= 4)
+                number = a[1].AsInt();
+            const int secondNumber = a.size() == 5 ? a[2].AsInt() : -1;
+            if (d.operation == scm::eOperation::PrintBigQ)
+            {
+                // The standalone eighth channel shares the last native queue.
+                reinterpret_cast<void(__cdecl*)(const char*, unsigned, int)>(sa::addr::AddBigMessageQ)(
+                    RetainText(it->second), duration, std::min(style, BigStyles - 1));
+            }
+            else if (style == BigStyles)
+                m_ExtraMessage = tExtraMessage{t.m_nOwnerId, it->second, duration, number, secondNumber};
             else
-                reinterpret_cast<void(__cdecl*)(const char*, unsigned, int, int, int, int, int, int, int)>(
-                    sa::addr::AddBigMessageWithNumber)(it->second.c_str(), a[2].AsInt(), style, a[1].AsInt(), -1,
-                                                       -1, -1, -1, -1);
-            m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << it->second << "\n" << std::flush;
+            {
+                // Both Stories GXT banks use the uncoloured generic failure label.
+                // Preserve the localized wording and use SA's CFont red token.
+                const bool failure = it->first == "M_FAIL";
+                if (failure)
+                    m_FailureTitleOwner = t.m_nOwnerId;
+                ShowBigMessage(style, failure ? "~r~" + m_GameText.at(it->first) : it->second, duration, number,
+                               secondNumber);
+            }
+            m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << m_GameText.at(it->first) << "\n"
+                                    << std::flush;
             break;
         }
+        case scm::eOperation::GetLengthOfTextEntry:
+        {
+            if (!a[1].ptr || a[1].ptr == &m_World.m_Scripts.m_VM.m_Invalid)
+                return false;
+            // SLUS 0x3DD6B4 stops at the first zero, including a missing key's empty string.
+            const auto it = m_TextLengths.find(a[0].val.str);
+            a[1].Set(it == m_TextLengths.end() ? 0 : it->second);
+            break;
+        }
+        case scm::eOperation::PrintStringInStringNow:
+        {
+            const auto base = m_Messages.find(a[0].val.str);
+            const auto insert = m_Messages.find(a[1].val.str);
+            if (base == m_Messages.end() || insert == m_Messages.end())
+                return false;
+            // Both US builds consume ~a~. SA's temporary buffer holds 400
+            // bytes, and the native substitution scans the combined length.
+            if (base->second.size() + insert->second.size() >= 400)
+                return false;
+            const auto token = base->second.find("~a~");
+            if (token == std::string::npos || base->second.find("~a~", token + 3) != std::string::npos)
+                return false;
+            const char* text = RetainText(base->second);
+            const auto duration = unsigned(a[2].AsInt());
+            reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, const char*, bool)>(
+                sa::addr::AddMessageJumpQWithString)(text, duration, a[3].AsInt(), RetainText(insert->second), false);
+            HoldFrameBrief(text, duration);
+            m_World.m_Scripts.m_Log << "MESSAGE " << base->first << " insert=" << insert->first << "\n";
+            break;
+        }
+        case scm::eOperation::ClearThisBigPrint:
         case scm::eOperation::ClearThisPrint:
         {
             // SLUS 0x3DC160 clears by localized text. When neither GXT table
@@ -306,7 +442,19 @@ namespace stories
             const auto& key = a[0].val.str;
             const auto it = m_Messages.find(key);
             const char* text = it == m_Messages.end() ? "" : it->second.c_str();
-            reinterpret_cast<void(__cdecl*)(const char*)>(sa::addr::ClearThisPrint)(text);
+            if (d.operation == scm::eOperation::ClearThisBigPrint)
+            {
+                if (m_ExtraMessage && m_ExtraMessage->text == text)
+                    m_ExtraMessage.reset();
+                if (it != m_Messages.end() && it->first == "M_FAIL")
+                {
+                    m_FailureTitleOwner.reset();
+                    text = RetainText("~r~" + m_GameText.at(it->first));
+                }
+                reinterpret_cast<void(__cdecl*)(const char*)>(sa::addr::ClearThisBigPrint)(text);
+            }
+            else
+                reinterpret_cast<void(__cdecl*)(const char*)>(sa::addr::ClearThisPrint)(text);
             break;
         }
         case scm::eOperation::Print:
@@ -318,13 +466,15 @@ namespace stories
             if (d.operation == scm::eOperation::PrintSoon)
                 ReserveNextBrief();
             reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(
-                sa::addr::AddMessageQueue)(it->second.c_str(), a.at(1).AsInt(), a.at(2).AsInt(), false);
+                sa::addr::AddMessageQueue)(RetainText(it->second), a.at(1).AsInt(), a.at(2).AsInt(), false);
             break;
         }
         case scm::eOperation::PrintWith3Numbers:
         case scm::eOperation::PrintWith4Numbers:
         case scm::eOperation::PrintWith6Numbers:
         case scm::eOperation::PrintWithNumber:
+        case scm::eOperation::PrintWithNumberNowNoBrief:
+        case scm::eOperation::PrintWith2NumbersNowNoBrief:
         case scm::eOperation::PrintWithNumberNow:
         case scm::eOperation::PrintWithNumberSoon:
         case scm::eOperation::Text2numbers:
@@ -339,20 +489,26 @@ namespace stories
                 return false;
             using PrintNumbers =
                 void(__cdecl*)(const char*, unsigned, unsigned short, int, int, int, int, int, int, bool);
-            const auto print =
-                reinterpret_cast<PrintNumbers>(d.operation == scm::eOperation::PrintWith2NumbersNow ||
-                                                       d.operation == scm::eOperation::PrintWithNumberNow
-                                                   ? sa::addr::AddMessageJumpQWithNumber
-                                                   : sa::addr::AddMessageWithNumberQ);
+            const bool noBrief = d.operation == scm::eOperation::PrintWithNumberNowNoBrief ||
+                                 d.operation == scm::eOperation::PrintWith2NumbersNowNoBrief;
+            const bool immediate = noBrief || d.operation == scm::eOperation::PrintWith2NumbersNow ||
+                                   d.operation == scm::eOperation::PrintWithNumberNow;
+            const auto print = reinterpret_cast<PrintNumbers>(immediate ? sa::addr::AddMessageJumpQWithNumber
+                                                                        : sa::addr::AddMessageWithNumberQ);
             if (d.operation == scm::eOperation::PrintWithNumberSoon)
                 ReserveNextBrief();
             const size_t count = a.size() - 3;
-            print(line->second.c_str(), a[count + 1].AsInt(), a[count + 2].AsInt(), a[1].AsInt(),
+            const auto duration = unsigned(a[count + 1].AsInt());
+            const char* text = RetainText(line->second);
+            print(text, duration, a[count + 2].AsInt(), a[1].AsInt(),
                   count >= 2 ? a[2].AsInt() : -1, count >= 3 ? a[3].AsInt() : -1, count >= 4 ? a[4].AsInt() : -1,
-                  count >= 5 ? a[5].AsInt() : -1, count >= 6 ? a[6].AsInt() : -1, false);
+                  count >= 5 ? a[5].AsInt() : -1, count >= 6 ? a[6].AsInt() : -1, !m_World.IsVcs() && !noBrief);
+            if (immediate)
+                HoldFrameBrief(text, duration);
             m_World.m_Scripts.m_Log << "MESSAGE " << key << " " << line->second << "\n" << std::flush;
             break;
         }
+        case scm::eOperation::PrintNowNoBrief:
         case scm::eOperation::PrintNow:
         case scm::eOperation::PrintHelp:
         case scm::eOperation::PrintHelpForeverVersionC:
@@ -381,7 +537,14 @@ namespace stories
                 m_PermanentHelp = permanent ? it->second : "";
             }
             else
-                Print(it->second, a[1].AsInt(), static_cast<unsigned short>(a[2].AsInt()));
+            {
+                const auto duration = unsigned(a[1].AsInt());
+                const bool brief = !m_World.IsVcs() && d.operation == scm::eOperation::PrintNow;
+                const char* text = RetainText(it->second);
+                reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(
+                    sa::addr::AddMessageJump)(text, duration, static_cast<unsigned short>(a[2].AsInt()), brief);
+                HoldFrameBrief(text, duration);
+            }
             m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << it->second << "\n" << std::flush;
             break;
         }
@@ -602,6 +765,7 @@ namespace stories
                 m_World.m_Scripts.m_Log << "WARNING PS2 mission audio lookup missed " << key
                                         << ", using disc default " << sound << "\n";
             Require(n >= 0 && n < 5, "bad voice slot");
+            m_VoicePositions.erase(n);
             m_Names[n] = key;
             if (d.operation == scm::eOperation::UnknownAudioCommand6363)
             {
@@ -619,6 +783,16 @@ namespace stories
         case scm::eOperation::HasMissionAudioLoaded:
             test(m_Slots.contains(h) && m_Slots[h].m_Device);
             break;
+        case scm::eOperation::SetMissionAudioPosition:
+        {
+            // SLUS 0x1C6C30 accepts five zero-based slots. LCS uses 1 through 4.
+            const int slot = m_World.IsVcs() ? u8(h) : h;
+            const CVector position{a[1].AsFloat(), a[2].AsFloat(), a[3].AsFloat()};
+            if (slot < int(!m_World.IsVcs()) || slot > 4 || !std::isfinite(position.GetLength()))
+                return false;
+            m_VoicePositions[slot] = position;
+            break;
+        }
         case scm::eOperation::PlayMissionAudio:
             if (!m_Names.contains(h))
                 return false;
@@ -627,6 +801,22 @@ namespace stories
                 m_Slots[h].Close();
                 LoadVoice(h, ResolveMissionSound(m_Names.at(h)));
                 m_EndedSlots.erase(h);
+            }
+            if (auto it = m_VoicePositions.find(h); it != m_VoicePositions.end())
+            {
+                // Attenuate this slot's own mono PCM, without changing the system mixer.
+                const float distance = (m_World.GetPosition(m_World.m_Player.m_nActor) - it->second).GetLength();
+                const float gain = std::clamp((40.f - distance) / 35.f, 0.f, 1.f);
+                auto& voice = m_Slots[h];
+                if (voice.m_bPlayed || voice.m_Format.wBitsPerSample != 16)
+                    return false;
+                for (size_t i = 0; i + sizeof(short) <= voice.m_Bytes.size(); i += sizeof(short))
+                {
+                    short sample;
+                    std::memcpy(&sample, voice.m_Bytes.data() + i, sizeof(sample));
+                    sample = short(float(sample) * gain);
+                    std::memcpy(voice.m_Bytes.data() + i, &sample, sizeof(sample));
+                }
             }
             m_Slots[h].Play();
             if (m_Lines.contains(m_Names[h]) && !m_Lines.at(m_Names[h]).empty())
@@ -650,6 +840,7 @@ namespace stories
             {
                 m_Slots[h].Close();
                 m_Names.erase(h);
+                m_VoicePositions.erase(h);
             }
             break;
         case scm::eOperation::GetMissionAudioSlotUnknown5634:

@@ -81,7 +81,7 @@ namespace stories
 
     public:
         ~CTheZones();
-        void Initialise(const fs::path& root);
+        void Initialise();
         void UpdateLevel(CVector p)
         {
             m_nLevel = Level(p);

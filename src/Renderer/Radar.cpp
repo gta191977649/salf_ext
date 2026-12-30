@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Renderer/Radar.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
@@ -17,17 +18,15 @@ namespace stories
         Legend menuLegend;
         Print menuPrint;
 
-        // SA keeps its HUD geometry, waypoint and runway. Use VCS player and compass artwork.
+        // SA keeps its HUD geometry, waypoint and runway. Borrow the active title's radar artwork.
         // Contacts use SA contact slots, shops use location slots. The numbers refer to
         // the US 1.0 HUD, not to PS2 sprite IDs or LG_ text keys.
-        constexpr std::array<int, 55> slots{
-            0, 2, 3, 4, 6, 7, 35, 31, 63, 22, 11, 45, 52,
-            9, 10, 14, 17, 19, 20, 23, 29, 30, 32, 33, 36, 39, 48, 49, 50,
-            27, 54, 55, 58, 59, 60, 8, 12, 13, 15, 16, 18, 21, 24, 43, 44, 46,
-            5, 51, 53, 28, 37, 25, 26, 40, 42
-        };
+        constexpr std::array<int, 55> slots{0,  2,  3,  4,  6,  7,  35, 31, 63, 22, 11, 45, 52, 9,
+                                            10, 14, 17, 19, 20, 23, 29, 30, 32, 33, 36, 39, 48, 49,
+                                            50, 27, 54, 55, 58, 59, 60, 8,  12, 13, 15, 16, 18, 21,
+                                            24, 43, 44, 46, 5,  51, 53, 28, 37, 25, 26, 40, 42};
 
-        // Borrow textures for a single SA draw call. No SA sprite owns the VCS dictionary.
+        // Borrow textures for a single SA draw call. No SA sprite owns the Stories dictionary.
         void DrawMapBlips(Draw draw)
         {
             if (!active || !host::booted)
@@ -38,8 +37,8 @@ namespace stories
             if (!seen)
             {
                 seen = true;
-                active->m_Scripts.m_Log << "RADAR draw=" << (map ? "map" : "hud")
-                                        << " table=" << sprites << "\n" << std::flush;
+                active->m_Scripts.m_Log << "RADAR draw=" << (map ? "map" : "hud") << " table=" << sprites << "\n"
+                                        << std::flush;
             }
             void* saved[64]{};
             for (auto& icon : active->m_Icons)
@@ -86,15 +85,14 @@ namespace stories
             else
                 menuPrint(x, y, original);
         }
-    }
+    } // namespace
 
     void CRadar::Install()
     {
         using namespace sa::addr;
         int32_t delta;
         memcpy(&delta, reinterpret_cast<void*>(HudBlipsJump + 1), sizeof(delta));
-        if (*reinterpret_cast<u8*>(HudBlipsJump) != 0xe9 ||
-            HudBlipsJump + 5 + delta != DrawBlips)
+        if (*reinterpret_cast<u8*>(HudBlipsJump) != 0xe9 || HudBlipsJump + 5 + delta != DrawBlips)
         {
             host::LogLine("RADAR incompatible draw sites");
             return;
@@ -113,8 +111,9 @@ namespace stories
     CRadar::CRadar(scm::CTheScripts& scripts) : m_Scripts(scripts)
     {
         using namespace sa::addr;
-        if (!hooks || scripts.m_VM.m_Image.Profile().story!=eStory::VCS)
+        if (!hooks)
             return;
+        const bool lcs = scripts.m_VM.m_Image.Profile().story == eStory::LCS;
         // SALF relocates the actual CSprite2d array. The original SA address is
         // no longer used. Both LEA instructions must reference the same table.
         void** legend = nullptr;
@@ -125,9 +124,13 @@ namespace stories
         memcpy(&legend, reinterpret_cast<void*>(RadarLegendOperand), sizeof(legend));
         if (!m_pSprites || m_pSprites != legend)
             return;
-        std::ifstream table(fs::path(rootDir) / "data/radar.tsv");
-        auto path = fs::path(rootDir) / "models/vcsicons.txd";
-        if (auto it = host::activeMods.find("vcsicons.txd"); it != host::activeMods.end())
+        const auto& manifest = CGameResources::Active().m_Manifest;
+        // Existing LCS manifests use RADAR for the original LVZ tile inventory.
+        const auto* index = manifest.Find(lcs ? "RADAR_ICONS" : "RADAR");
+        const auto* icons = manifest.Find("ICONS");
+        std::ifstream table(index ? fs::path(index->absolute) : manifest.m_Root / "data/lcsicons.tsv");
+        auto path = icons ? fs::path(icons->absolute) : manifest.m_Root / "models/lcsicons.txd";
+        if (auto it = host::activeMods.find(lcs ? "lcsicons.txd" : "vcsicons.txd"); it != host::activeMods.end())
             path = fs::path(CFileMgr::Lab) / it->second;
         if (!table || !fs::is_regular_file(path))
             return;
@@ -143,8 +146,8 @@ namespace stories
             icon.slot = slots[id];
             icon.legend = label;
             if (m_pDictionary)
-                icon.texture = reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(
-                    m_pDictionary, name.c_str());
+                icon.texture = reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(m_pDictionary,
+                                                                                                  name.c_str());
             if (icon.texture)
                 ++loaded;
         }

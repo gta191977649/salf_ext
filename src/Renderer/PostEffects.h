@@ -1,12 +1,13 @@
 #pragma once
 #include "Renderer/TimeCycle.h"
+#include "Renderer/GraphicsSettings.h"
 #include <windows.h>
 #include <d3d9.h>
 #include <wrl/client.h>
 
 namespace stories
 {
-    // One set of default-pool resources per VCS session, released before D3D9 Reset.
+    // One set of default-pool resources per Stories session, released before D3D9 Reset.
     class CPostEffects
     {
     public:
@@ -19,7 +20,7 @@ namespace stories
         static bool DrawSecurityCamera(IDirect3DDevice9* device, unsigned timeMs);
         bool GradeDisplay(IDirect3DDevice9* device);
         bool Render(IDirect3DDevice9* device, const CTimeCycle::Row& colours, unsigned timeMs, int area,
-                    bool cutscene, bool trails = true);
+                    bool cutscene, const tGraphicsOptions& graphics = {});
         unsigned FramesRendered() const;
 
     private:
@@ -53,6 +54,7 @@ namespace stories
         bool Draw(IDirect3DSurface9* target, ePass pass, const tRaster& source, const tRaster* copy = nullptr,
                   const tRaster* previous = nullptr);
         bool Radiosity(int limit, int intensity);
-        bool BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& colours, bool trails, bool history);
+        bool BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& colours,
+                         const tGraphicsOptions& graphics, bool history);
     };
 } // namespace stories

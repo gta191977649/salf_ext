@@ -101,16 +101,30 @@ namespace stories::host::setup
             }
         }
     }
+    static void CancelStart()
+    {
+        confirming = false;
+        auto& loading = GetLoadingScreen();
+        loading.m_Candidate.reset();
+        loading.m_Image.reset();
+        loading.m_NextMods.clear();
+        CGenericGameStorage::ms_PendingLoad.clear();
+    }
+
     void Start()
     {
         confirming = false;
         // SA retains the current IPLs on an in-game restart, but opens SCR.SCM again.
-        const bool reuseWorld = booted && selected && worldOpened && packId == vcsPack;
-        if (!reuseWorld && *reinterpret_cast<int*>(sa::addr::GameState) != 7 && !RequestVcsWorld())
+        auto& loading = GetLoadingScreen();
+        const bool lcs = loading.m_Story == eStory::LCS;
+        const bool reuseWorld =
+            !lcs && booted && selected && worldOpened && packId == vcsPack && CGameResources::Current() &&
+            loading.m_Candidate && activeMods == loading.m_NextMods &&
+            CGameResources::Active().m_Manifest.m_Signature == loading.m_Candidate->m_Manifest.m_Signature;
+        if (!reuseWorld && *reinterpret_cast<int*>(sa::addr::GameState) != 7 && !RequestStoryWorld())
         {
             LogLine("MENU SALF refused world switch, keeping current game");
-            CGenericGameStorage::ms_PendingLoad.clear();
-            GetLoadingScreen().m_NextMods.clear();
+            CancelStart();
             reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 7);
             return;
         }
@@ -121,15 +135,17 @@ namespace stories::host::setup
         }
         scrOpened = false;
         worldOpened = reuseWorld;
-        activeMods = std::move(GetLoadingScreen().m_NextMods);
-        selected = true;
-        packId = vcsPack;
+        CGameResources::Activate(std::move(loading.m_Candidate));
+        activeMods = std::move(loading.m_NextMods);
+        lcsSelected = lcs;
+        selected = !lcs;
+        packId = lcs ? lcsPack : vcsPack;
         if (!CGenericGameStorage::ms_PendingLoad.empty())
         {
             screen = 7;
             row = 1;
         }
-        LogLine("FRONTEND select MPACK%u Vice City Stories", packId);
+        LogLine("FRONTEND select MPACK%u %s", packId, lcs ? "Liberty City Stories" : VcsPackTitle);
         reinterpret_cast<MenuCallback>(sa::addr::DoSettingsBeforeStartingAGame)(menu);
     }
     void __fastcall OnOption(void* self, void*, int lr, bool* cancel, int accept)
@@ -142,7 +158,10 @@ namespace stories::host::setup
                 const bool diagnostic = CFileMgr::HasArgument(" -stories-lcs-test");
                 LogLine("MENU select LCS %s row=%d", diagnostic ? "verification" : "installation", row);
                 confirming = false;
-                GetLoadingScreen().Begin(eStory::LCS);
+                fromPause = *reinterpret_cast<int*>(sa::addr::GameState) != 7;
+                const bool repair = !diagnostic && CFileMgr::HasArgument(" -stories-lcs-install") &&
+                                    CFileMgr::HasArgument(" -stories-backup-and-repair");
+                GetLoadingScreen().Begin(eStory::LCS, repair);
             }
             return;
         }
@@ -156,12 +175,15 @@ namespace stories::host::setup
             }
             return;
         }
-        if (confirming && screen == 6 && row == 2)
+        if (confirming && screen == 6 && !lr)
         {
-            Start();
-            return;
+            if (row == 2)
+            {
+                Start();
+                return;
+            }
+            CancelStart();
         }
-        confirming = false;
         originalOption(self, lr, cancel, accept);
     }
     bool Down(int key)
@@ -192,8 +214,8 @@ namespace stories::host::setup
                 reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 5);
                 mapProbe = 2;
             }
-            if (screen != 6)
-                confirming = false;
+            if (confirming && screen != 6)
+                CancelStart();
             AppendTitle();
             if (probe::enabled && menu[0x5c])
                 probe::TestTitleSwitch(*reinterpret_cast<int*>(sa::addr::GameState) != 7);
@@ -212,58 +234,34 @@ namespace stories::host::setup
         }
         if (j.m_aThread.joinable())
             j.m_aThread.join();
-        if (j.m_Story == eStory::LCS)
+        const bool lcs = j.m_Story == eStory::LCS;
+        if (phase == Results && f10 && !j.m_bF10)
+            j.m_bOpcodes = !j.m_bOpcodes;
+        j.m_bF10 = f10;
+        if ((phase == Results || phase == Error) && (j.m_bHeld || (!esc && !enter)))
+            return;
+        if (phase == Complete && !j.m_Cancel && !esc && lcs)
         {
-            if (phase == Error && j.m_bNeedsConsent && enter && !j.m_bHeld)
+            try
             {
-                j.Release();
-                j.m_Phase = Idle;
-                j.Begin(j.m_Story, true);
-                return;
-            }
-            if (phase == Complete && !j.m_Cancel && !esc)
-            {
-                try
+                if (j.m_bDiagnostic || j.m_bAudit)
                 {
-                    if (!j.m_bDiagnostic && (!CFileMgr::HasArgument(" -stories-lcs-install") ||
-                                             CFileMgr::HasArgument(" -stories-lcs-story")))
-                    {
-                        for (int i = 0; i < 10; ++i)
-                            Require(menu[0x161 + 261 * i] != lcsPack, "Mission pack slot 5 is already occupied");
-                        j.WatchInstallation();
-                        j.Release();
-                        j.m_Phase = Idle;
-                        scrOpened = worldOpened = false;
-                        packId = lcsPack;
-                        lcsSelected = true;
-                        LogLine("FRONTEND select MPACK%u Liberty City Stories", packId);
-                        reinterpret_cast<MenuCallback>(sa::addr::DoSettingsBeforeStartingAGame)(menu);
-                        return;
-                    }
                     j.RunLcsStartup();
+                    j.m_Image.reset();
                     j.m_Phase = Results;
+                    return;
                 }
-                catch (const std::exception& e)
-                {
-                    j.Update(e.what(), 0);
-                    j.m_Phase = Error;
-                }
+                for (int i = 0; i < 10; ++i)
+                    Require(menu[0x161 + 261 * i] != lcsPack, "Mission pack slot 5 is already occupied");
+            }
+            catch (const std::exception& e)
+            {
+                j.Update(e.what(), 0);
+                j.m_Phase = Error;
                 j.m_Image.reset();
                 return;
             }
-            if (phase == Results && f10 && !j.m_bF10)
-                j.m_bOpcodes = !j.m_bOpcodes;
-            j.m_bF10 = f10;
-            if ((phase == Results || phase == Error) && (j.m_bHeld || (!esc && !enter)))
-                return;
-            j.m_Image.reset();
-            j.Release();
-            j.m_Phase = Idle;
-            LogLine("LCS return to menu cancelled=%d", int(j.m_Cancel.load()));
-            return;
         }
-        if (phase == Error && (j.m_bHeld || (!esc && !enter)))
-            return;
         j.Release();
         j.m_Phase = Idle;
         if (phase == Error && j.m_bNeedsConsent && enter)
@@ -271,7 +269,7 @@ namespace stories::host::setup
             j.Begin(j.m_Story, true);
             return;
         }
-        if (phase == Complete)
+        if (phase == Complete && !j.m_Cancel && !esc)
         {
             // Keep the directory watch on the persistent frontend thread.
             j.WatchInstallation();
@@ -279,14 +277,17 @@ namespace stories::host::setup
             {
                 confirming = true;
                 reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 6);
-                LogLine("MENU confirm VCS screen=%u", screen);
+                LogLine("MENU confirm %s screen=%u", lcs ? "LCS" : "VCS", screen);
             }
             else
                 Start();
             return;
         }
-        CGenericGameStorage::ms_PendingLoad.clear();
-        LogLine("INSTALL return to menu");
+        CancelStart();
+        if (lcs)
+            LogLine("LCS return to menu cancelled=%d", int(j.m_Cancel.load()));
+        else
+            LogLine("INSTALL return to menu");
     }
     void __fastcall FrontendProcess(void* self)
     {
@@ -326,7 +327,7 @@ namespace stories::host::setup
             else
                 original(self);
             if (probe::enabled && (screen == 27 || screen == 33) && probe::requested >= 660000 &&
-                probe::requested <= 660003)
+                probe::requested <= 660005)
                 SnapMenu(probe::requested);
             if (mapProbe >= 2 && original == pauseDraw && probe::enabled)
             {

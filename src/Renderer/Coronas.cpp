@@ -1,34 +1,54 @@
 #include "Renderer/Coronas.h"
 #include <algorithm>
+#include <cstring>
 #include "Platform/SA/Addresses.h"
 
 namespace stories
 {
+    std::span<tRegisteredCorona> CCoronas::Registered()
+    {
+        using namespace sa::addr;
+        // Read the bounds used by CCoronas::Update. SALF replaces the
+        // original fixed array with a relocated pool and an end pointer.
+        uintptr_t base = RegisteredCoronas, end = base + 64 * sizeof(tRegisteredCorona);
+        if (*reinterpret_cast<const u8*>(CoronaPoolStartOperand - 1) == 0xBE &&
+            std::memcmp(reinterpret_cast<const void*>(CoronaPoolEndCompare), "\x3B\x35", 2) == 0)
+        {
+            std::memcpy(&base, reinterpret_cast<const void*>(CoronaPoolStartOperand), sizeof(base));
+            const uintptr_t* limit;
+            std::memcpy(&limit, reinterpret_cast<const void*>(CoronaPoolEndCompare + 2), sizeof(limit));
+            end = *limit;
+        }
+        if (!base || end < base || (end - base) % sizeof(tRegisteredCorona) ||
+            (end - base) / sizeof(tRegisteredCorona) > 65536)
+            return {};
+        return {reinterpret_cast<tRegisteredCorona*>(base), (end - base) / sizeof(tRegisteredCorona)};
+    }
+
     void CCoronas::ReleaseScriptLights(std::span<void* const> textures)
     {
         // Fading SA coronas can outlive the VCS texture dictionary on a game switch.
-        for (size_t i = 0; i < 64; ++i)
+        for (auto& light : Registered())
         {
-            auto address = sa::addr::RegisteredCoronas + i * 0x3C;
-            auto& texture = *reinterpret_cast<void**>(address + 0x10);
-            if (texture && std::find(textures.begin(), textures.end(), texture) != textures.end())
+            if (light.texture && std::find(textures.begin(), textures.end(), light.texture) != textures.end())
             {
-                *reinterpret_cast<u32*>(address + 0xC) = 0;
-                texture = nullptr;
+                light.id = 0;
+                light.texture = nullptr;
             }
         }
     }
 
     bool CCoronas::RegisterScriptLight(u32 id, CVector position, float size, void* image, u8 flare,
-                                        u8 red, u8 green, u8 blue, u8 alpha, float farClip)
+                                        u8 red, u8 green, u8 blue, u8 alpha, float farClip, void* vehicle)
     {
         if (!image || flare > 2 || !std::isfinite(size))
             return false;
         using Register = void(__cdecl*)(u32, void*, u8, u8, u8, u8, const CVector&, float, float, void*,
                                          u8, u8, u8, u8, float, bool, float, bool, float, bool, bool);
         reinterpret_cast<Register>(sa::addr::RegisterCorona)(
-            id, nullptr, red, green, blue, alpha, position, std::abs(size), farClip, image, flare, 0, 1, 0,
-            0.f, false, 1.5f, false, 15.f, false, false);
+            id, vehicle, red, green, blue, alpha, position, std::abs(size), farClip, image, flare,
+            vehicle ? 1 : 0, vehicle ? 0 : 1, vehicle ? 1 : 0, 0.f, false, vehicle ? 0.f : 1.5f,
+            false, 15.f, false, false);
         return true;
     }
 
@@ -98,8 +118,15 @@ namespace stories
         *reinterpret_cast<float*>(sa::addr::SunScreenY) = 1000000.f;
     }
 
-    tSunRadii CCoronas::SunRadii(const CTimeCycle::Row& time, float altitude)
+    tSunRadii CCoronas::SunRadii(const CTimeCycle::Row& time, float altitude, eStory sky, u8 jitter)
     {
+        if (sky == eStory::LCS)
+        {
+            // SLUS-21423 0x259B70 and 0x259778. Negative sizes are fixed radii.
+            const float radius = time[27] > 0.f ? time[27] * time[28] : -time[27];
+            return {altitude > -.2f ? radius * (10.f + .005f * jitter) : 0.f,
+                    altitude > 0.f ? radius * 25.f : 0.f};
+        }
         // VCS applies the decoded sprite size once at registration, after the ID multiplier.
         const float size = time[27] <= 32.f ? time[27] * time[28] : std::min(time[27] / 10.f, 7.f);
         return {altitude > -.2f ? size * 10.64f : 0.f, altitude > 0.f ? size * 20.f : 0.f};
@@ -127,13 +154,13 @@ namespace stories
         return {SunScale(width, field, fov, 1.f), SunScale(height * aspect, field, fov, 1.f)};
     }
 
-    void CCoronas::RenderSun(const CTimeCycle::Row& time, tSunIntensity intensity, void* raster)
+    void CCoronas::RenderSun(const CTimeCycle::Row& time, tSunIntensity intensity, void* raster, eStory sky, u8 jitter)
     {
         using namespace sa::addr;
         HideSun();
         const auto index = *reinterpret_cast<const u32*>(CurrentStoredValue) & 15u;
         const auto direction = reinterpret_cast<const CVector*>(VectorToSun)[index];
-        const auto radii = SunRadii(time, direction.z);
+        const auto radii = SunRadii(time, direction.z, sky, jitter);
         const float above = 1.f - std::clamp(*reinterpret_cast<const float*>(UnderWaterness), 0.f, 1.f);
         CVector screen;
         float unused;

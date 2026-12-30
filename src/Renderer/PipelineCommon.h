@@ -1,4 +1,5 @@
 #pragma once
+#include "Renderer/GraphicsSettings.h"
 #include "Renderer/TimeCycle.h"
 #include <windows.h>
 #include <d3d9.h>
@@ -21,11 +22,6 @@ namespace stories
         void Close();
 
     protected:
-        enum class eAlphaMode
-        {
-            Native,
-            DualPass
-        };
         using tVector = std::array<float, 4>;
         struct tTransform
         {
@@ -41,7 +37,7 @@ namespace stories
         bool Open(IDirect3DDevice9* device, const DWORD* vs, const DWORD* ps);
         bool Prepare(const tMesh& mesh, tTransform& transform, tPixel& pixel);
         bool Draw(const tMesh& mesh, const tTransform& transform, const tVector* constants, unsigned count,
-                  const tPixel& pixel, eAlphaMode alphaMode, IDirect3DTexture9* reflection = nullptr);
+                  const tPixel& pixel, eVisualStyle pipeline, IDirect3DTexture9* reflection = nullptr);
 
     private:
         Microsoft::WRL::ComPtr<IDirect3DVertexShader9> m_VertexShader;

@@ -86,7 +86,8 @@ namespace stories
     void CPed::tScriptState::ClearMovement()
     {
         seekingCoordinate = guarding = guardPending = false;
-        destroyVehicle = -1;
+        pathTask = 0;
+        destroyVehicle = destroyObject = -1;
         guardRadius = -1.f;
         pedFlags[0] &= ~(1ull << 40);
     }
@@ -121,6 +122,7 @@ namespace stories
         {
             pedFlags[0] |= 1ull << 40;
             seekingCoordinate = false;
+            pathTask = 0;
         }
     }
 
@@ -243,11 +245,13 @@ namespace stories
             if (task && actor[PedActiveWeaponSlot] < 13)
             {
                 auto weapon = actor + PedWeapons + actor[PedActiveWeaponSlot] * WeaponSize;
-                auto config = world.m_ModelInfo.m_Weapons.find(*reinterpret_cast<const int*>(weapon));
+                const int source = world.m_ModelInfo.WeaponSource(ped, *reinterpret_cast<const int*>(weapon),
+                                                                   actor[PedActiveWeaponSlot]);
+                auto config = world.m_ModelInfo.m_SourceWeapons.find(source);
                 const int clip = *reinterpret_cast<const int*>(weapon + WeaponClip);
                 const bool shot = state.driveByClip > clip && clip >= 0;
                 state.driveByClip = clip;
-                if (shot && clip == 0 && config != world.m_ModelInfo.m_Weapons.end() &&
+                if (shot && clip == 0 && config != world.m_ModelInfo.m_SourceWeapons.end() &&
                     *reinterpret_cast<const u32*>(weapon + WeaponState) == WeaponReloading)
                     *reinterpret_cast<u32*>(weapon + WeaponNextShot) =
                         *reinterpret_cast<const u32*>(TimeInMilliseconds) + config->second.reload;
@@ -275,7 +279,7 @@ namespace stories
                         task[DriveByShots] = 0;
                     }
                     auto anim = *reinterpret_cast<u8**>(task + DriveByAnim);
-                    if (anim && config != world.m_ModelInfo.m_Weapons.end() &&
+                    if (anim && config != world.m_ModelInfo.m_SourceWeapons.end() &&
                         *reinterpret_cast<int16_t*>(anim + AnimAssocId) == *reinterpret_cast<int*>(task + DriveByAnimId))
                     {
                         const float loop = *reinterpret_cast<const float*>(DriveByLoopEnd) -
@@ -304,8 +308,8 @@ namespace stories
         int targetCar = -1;
         engine.ExecuteCommand(sa::COMMAND_GET_CURRENT_CHAR_WEAPON, ped, sa::tScriptOutput{0});
         const auto weapon = engine.GetResult();
-        const auto profile = world.m_ModelInfo.m_Weapons.find(weapon);
-        const float radius = profile == world.m_ModelInfo.m_Weapons.end() ? 60.f : profile->second.range;
+        const auto profile = world.m_ModelInfo.m_SourceWeapons.find(world.m_ModelInfo.WeaponSource(ped, weapon));
+        const float radius = profile == world.m_ModelInfo.m_SourceWeapons.end() ? 60.f : profile->second.range;
         float range = radius, best = std::numeric_limits<float>::max();
         if (state.pedFlags[2] & (1ull << 3))
             for (const auto& [other, info] : m_State)
@@ -608,7 +612,7 @@ namespace stories
             state.nextAttack = now + (state.attackInterval > 0 ? CombatDuration(state.attackInterval) : 500);
             state.burstEnd = 0;
         }
-        CWeapon::FireAtEntity(world.m_ModelInfo, ped, vehicle, target, at);
+        CWeapon::FireAtEntity(world.m_ModelInfo, actor, ped, vehicle, target, at);
         return true;
     }
 
@@ -726,6 +730,28 @@ namespace stories
         }
     }
 
+    void CPed::ProcessObjectAttack(CWorld& world, int ped, tScriptState& state)
+    {
+        auto& engine = world.m_ScriptEngine;
+        if (!world.IsPedValid(ped) || engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, ped) ||
+            !world.m_Objects.Exists(engine, state.destroyObject))
+        {
+            state.destroyObject = -1;
+            return;
+        }
+        // Use the native shooting task. SA resolves aiming, collisions and
+        // damage. Re-issuing a task while it is active would restart aiming.
+        engine.ExecuteCommand(sa::COMMAND_GET_SCRIPT_TASK_STATUS, ped, int(sa::COMMAND_TASK_SHOOT_AT_COORD),
+                              sa::tScriptOutput{0});
+        if (engine.GetResult() != 7)
+            return;
+        engine.ExecuteCommand(sa::COMMAND_GET_OBJECT_COORDINATES, state.destroyObject, sa::tScriptOutput{0},
+                              sa::tScriptOutput{1}, sa::tScriptOutput{2});
+        engine.ExecuteCommand(sa::COMMAND_TASK_SHOOT_AT_COORD, ped, engine.GetFloatResult(0),
+                              engine.GetFloatResult(1), engine.GetFloatResult(2),
+                              state.burstDuration > 0 ? state.burstDuration : 1000);
+    }
+
     void CPed::ProcessCombat(CWorld& world, uint64_t now)
     {
         ProcessGrab(world, now);
@@ -762,6 +788,8 @@ namespace stories
         }
         for (auto& [ped, state] : m_State)
         {
+            if (state.destroyObject >= 0)
+                ProcessObjectAttack(world, ped, state);
             if (state.footprintBudget)
                 state.ProcessFootprints(reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(ped), now);
             if (state.streamedMoveGroup >= 0)

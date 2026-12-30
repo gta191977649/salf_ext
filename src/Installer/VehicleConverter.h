@@ -4,9 +4,13 @@ namespace stories::install
 {
     // Keep the PS2 positions available when a roster is installed after the disc is removed.
     inline constexpr char VehicleSource[] = ".install/source/vehicles.bin";
-    inline constexpr char WeaponConfig[] = "data/vcs/weapon.dat";
-    inline constexpr char VehicleConfig[] = "data/vcs/vehicles.ide";
-    inline constexpr char HandlingConfig[] = "data/vcs/handling.cfg";
+    inline constexpr char WeaponConfig[] = "data/weapon.dat";
+    inline constexpr char VehicleConfig[] = "data/vehicles.tsv";
+    inline constexpr char HandlingConfig[] = ".install/source/handling.ps2";
+    inline constexpr char VehiclePhysics[] = ".install/source/dynamics.tsv";
+    void FinalizeVehiclePackage(const fs::path& work, bool lcs, const std::function<void()>& poll);
+    Bytes ConvertVehiclePhysics(CISOReader& disc, bool lcs);
+    void MigrateVehicleTables(CGameInstaller& installer, bool lcs);
     void InstallVehicles(CGameInstaller& installer);
     void StageLegacyVehicles(CGameInstaller& installer);
 } // namespace stories::install

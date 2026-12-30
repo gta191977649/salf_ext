@@ -5,13 +5,14 @@
 #include "Platform/SALF/Settings.h"
 #include "Renderer/Coronas.h"
 #include "Core/Game.h"
+#include "Debug/Probe.h"
 namespace stories
 {
     bool swimTest = false;
     short testForkAxis = 0;
     extern "C" void VcsMissionPad()
     {
-        if (const auto& game = Current(); game && game->m_bTestMission)
+        if (const auto& game = Current(); game && (game->m_bTestMission || game->m_bTestLiberty))
             game->ApplyCampaignPad();
         if ((!swimTest && !testForkAxis) || *reinterpret_cast<unsigned short*>(sa::addr::ControlsDisabled) ||
             *reinterpret_cast<bool*>(sa::addr::MenuActive))
@@ -71,14 +72,6 @@ namespace stories
                           offsetof(tBulletInfo, position) == 0x10);
             void(__cdecl* originalSunAndMoon)();
 
-            struct tRegisteredCorona
-            {
-                CVector position;
-                u32 id;
-                u8 fields[32];
-                u8 faded;
-                u8 flags[11];
-            };
             static_assert(sizeof(tRegisteredCorona) == 0x3C && offsetof(tRegisteredCorona, id) == 0xC &&
                           offsetof(tRegisteredCorona, faded) == 0x30);
             using UpdateCoronaFn = void(__thiscall*)(tRegisteredCorona*);
@@ -88,7 +81,7 @@ namespace stories
             void __fastcall OnUpdateCorona(tRegisteredCorona* corona, void*)
             {
                 originalUpdateCorona(corona);
-                if ((corona->id != 1 && corona->id != 2) || !booted || !selected)
+                if ((corona->id != 1 && corona->id != 2) || !booted || (!selected && !lcsSelected))
                     return;
                 if (auto& game = Current(); game && !game->m_bStopped)
                 {
@@ -109,14 +102,16 @@ namespace stories
 
             void __cdecl OnRenderClouds()
             {
+                if (probe::nativeReference)
+                    return originalRenderClouds();
                 auto& game = Current();
-                if (!booted || !selected || !game || game->m_bStopped || !game->m_pWorld ||
-                    game->m_pWorld->m_nArea != 0 || SkipEffects() ||
+                if (!booted || (!selected && !lcsSelected) || !game || game->m_bStopped || !game->m_pWorld ||
+                    !game->m_pWorld->CanSeeOutside() || SkipEffects() ||
                     *reinterpret_cast<const float*>(sa::addr::UnderWaterness) >= 1.f)
                     return originalRenderClouds();
                 const auto& weather = game->m_pWorld->m_Weather;
                 const auto& clouds = game->m_Clouds;
-                if (!weather.m_bUpdated ||
+                if (weather.m_Graphics.m_Timecycle == eTimecycleSource::SA || !weather.m_bUpdated ||
                     std::ranges::find(clouds.m_apRasters, nullptr) != clouds.m_apRasters.end())
                     return originalRenderClouds();
 
@@ -130,7 +125,7 @@ namespace stories
                 auto coverage = [](int id) { return float(id != 0 && id != 4 && id != 7); };
                 clouds.Render(weather.m_Current,
                               std::lerp(coverage(weather.m_State.old), coverage(weather.m_State.next),
-                                        CWeather::HourFraction()));
+                                        weather.Transition()));
             }
 
             bool __cdecl OnBulletSight(const CVector& from, const CVector& to, void* point, u8** entity,
@@ -187,32 +182,90 @@ namespace stories
                 }
             };
 
+            void ApplyGraphics(CGame& game)
+            {
+                auto& weather = game.m_pWorld->m_Weather;
+                const auto& profile = salf::Graphics(weather.m_Story);
+                const auto next = profile.Resolve(bool(weather.m_Foreign));
+                auto& current = weather.m_Graphics;
+                const bool native = profile.Style() == eVisualStyle::SaPC;
+                if (weather.m_bUpdated && current == next && weather.m_bNativePreset == native)
+                    return;
+                SetBuildingDayNight(next.m_Buildings == eVisualStyle::SaPC,
+                                    next.m_Timecycle == eTimecycleSource::SA);
+                if (current.m_Timecycle != next.m_Timecycle)
+                {
+                    // The host and Stories share IDs 1 and 2. Discard only their
+                    // texture and visibility history, keeping the live SA pool intact.
+                    for (auto& corona : CCoronas::Registered())
+                        if (corona.id == 1 || corona.id == 2)
+                        {
+                            corona.texture = nullptr;
+                            corona.faded = 0;
+                        }
+                    *reinterpret_cast<bool*>(sa::addr::SunBlockedByClouds) = false;
+                    game.m_SunIntensity = {};
+                    CCoronas::HideSun();
+                }
+                weather.m_bNativePreset = native;
+                if (current.m_Vehicles != next.m_Vehicles || current.m_Timecycle != next.m_Timecycle ||
+                    current.m_Buildings != next.m_Buildings)
+                    CloseVehicleRender();
+                if (!next.m_bBlur || current.m_bBlur != next.m_bBlur || current.m_Filter != next.m_Filter ||
+                    current.m_Buildings != next.m_Buildings || current.m_Timecycle != next.m_Timecycle ||
+                    current.m_Vehicles != next.m_Vehicles)
+                    game.m_PostEffects.ClearHistory();
+                game.m_bPostEffectsFailed = false;
+                current = next;
+                LogLine("GRAPHICS game=%s style=%s pipeline=%s vehicles=%s timecycle=%s fallback=%d trails=%d "
+                        "blur=%d filter=%s correction=%d",
+                        weather.m_Story == eStory::LCS ? "LCS" : "VCS", profile.Value(eGraphicsRow::Style),
+                        profile.Value(eGraphicsRow::Buildings), profile.Value(eGraphicsRow::Vehicles),
+                        profile.Value(eGraphicsRow::Timecycle), profile.Options().m_Timecycle != next.m_Timecycle,
+                        next.m_bTrails, next.m_bBlur, profile.Value(eGraphicsRow::Filter), next.m_bCorrection);
+            }
+
             void __cdecl OnSunAndMoon()
             {
-                const auto& game = Current();
-                if (!booted || !selected || !game || game->m_bStopped || !game->m_pWorld)
+                if (probe::nativeReference)
                     return originalSunAndMoon();
+                const auto& game = Current();
+                if (!booted || (!selected && !lcsSelected) || !game || game->m_bStopped || !game->m_pWorld)
+                    return originalSunAndMoon();
+                if (!*reinterpret_cast<const bool*>(sa::addr::MenuActive))
+                    ApplyGraphics(*game);
                 game->m_SunIntensity = {};
                 const auto& weather = game->m_pWorld->m_Weather;
-                if (game->m_pWorld->m_nArea != 0 || SkipEffects() || weather.m_fExtraBlend > 0.f ||
+                if (weather.m_Graphics.m_Timecycle == eTimecycleSource::SA)
+                    return originalSunAndMoon();
+                if (!game->m_pWorld->CanSeeOutside() || SkipEffects() || weather.m_fExtraBlend > 0.f ||
                     !weather.m_bUpdated || *reinterpret_cast<const float*>(sa::addr::UnderWaterness) >= 1.f)
                 {
                     *reinterpret_cast<bool*>(sa::addr::SunBlockedByClouds) = false;
                     return CCoronas::HideSun();
                 }
 
-                // SA updates visibility before the lighting callback writes the VCS sun vector.
+                // SA updates visibility before the lighting callback writes the solar vector.
                 const auto hour = *reinterpret_cast<const u8*>(sa::addr::ClockHours) % 24;
                 const float f = CWeather::HourFraction();
-                // The SA weather update may already have replaced the previous VCS wind.
-                const float wind =
-                    std::lerp(weather.m_aWind[weather.m_State.old], weather.m_aWind[weather.m_State.next], f);
-                game->m_Clouds.Update(wind, *reinterpret_cast<const float*>(sa::addr::CameraHeading),
+                // Both games integrate cloud motion from the active weather, independently of the sky colours.
+                const float blend = weather.Transition();
+                game->m_Clouds.Update(weather.Wind(), *reinterpret_cast<const float*>(sa::addr::CameraHeading),
                                       *reinterpret_cast<const float*>(sa::addr::TimeStep));
-                const auto direction = CTimeCycle::SunDirection((hour + f) * 60.f);
+                const auto sky = weather.Sky();
+                const auto direction = CTimeCycle::SunDirection((hour + f) * 60.f, sky);
                 const auto position = CCoronas::CameraPosition() + direction * 150.f;
-                const auto time = weather.Sample(hour, f);
-                const auto radii = CCoronas::SunRadii(time, direction.z);
+                const auto time = weather.Sample(hour, f, 0.f, weather.VisualTable(), blend);
+                if (sky == eStory::LCS && direction.z > -.2f)
+                {
+                    // SLUS-21423 0x34FCE0. Keep the visual seed separate from gameplay.
+                    auto& seed = game->m_nSunSeed;
+                    seed = (seed % 127773) * 16807 - (seed / 127773) * 2836;
+                    if (seed < 1)
+                        seed += 2147483647;
+                    game->m_nSunJitter = u8(seed);
+                }
+                const auto radii = CCoronas::SunRadii(time, direction.z, sky, game->m_nSunJitter);
                 // Null textures keep SA's fade, LOS and cloud checks without drawing an SA disk.
                 using RegisterFn = void(__cdecl*)(u32, void*, u8, u8, u8, u8, const CVector&, float, float, void*,
                                                   u8, u8, u8, u8, float, bool, float, bool, float, bool, bool);
@@ -230,23 +283,25 @@ namespace stories
 
             void __cdecl OnRenderCoronas()
             {
+                if (probe::nativeReference)
+                    return originalRenderCoronas();
                 // The native entity pass owns each DFF light's size, colour and far clip.
                 auto& game = Current();
                 if (booted && game && !game->m_bStopped && game->m_pWorld)
                 {
-                    if (!game->m_pWorld->m_nArea)
-                        game->m_pWorld->m_Ferry.Render();
                     game->m_pWorld->m_CutsceneMgr.RenderObjects();
                 }
                 originalRenderCoronas();
                 if (booted && selected && game && !game->m_bStopped && game->m_pWorld)
                     game->m_pWorld->m_DollarParticle.Render();
-                if (booted && selected && game && !game->m_bStopped && game->m_pWorld &&
-                    game->m_pWorld->m_nArea == 0)
+                if (booted && (selected || lcsSelected) && game && !game->m_bStopped && game->m_pWorld &&
+                    game->m_pWorld->CanSeeOutside())
                 {
                     auto& weather = game->m_pWorld->m_Weather;
-                    if (weather.m_bUpdated && !SkipEffects() && weather.m_fExtraBlend <= 0.f)
-                        CCoronas::RenderSun(weather.m_Current, game->m_SunIntensity, game->m_pSunRaster);
+                    if (weather.m_Graphics.m_Timecycle != eTimecycleSource::SA && weather.m_bUpdated &&
+                        !SkipEffects() && weather.m_fExtraBlend <= 0.f)
+                        CCoronas::RenderSun(weather.m_Current, game->m_SunIntensity, game->m_pSunRaster,
+                                            weather.Sky(), game->m_nSunJitter);
                 }
             }
 
@@ -262,8 +317,16 @@ namespace stories
                 auto& world = *game.m_pWorld;
                 auto* device = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
                 auto& row = world.m_Weather.m_Current;
+                auto graphics = world.m_Weather.m_Graphics;
+                if (graphics.m_Filter == eColourFilter::SaPC)
+                {
+                    // The native pass already consumed SA's two individually modulated colours.
+                    if (!graphics.m_bBlur && !graphics.m_bTrails)
+                        return false;
+                    graphics.m_Filter = eColourFilter::Off;
+                }
                 if (!post.Render(device, row, GetTickCount(), world.m_nArea, world.m_CutsceneMgr.m_bPlaying,
-                                 salf::TrailsEnabled()))
+                                 graphics))
                 {
                     post.Close();
                     game.m_bPostEffectsFailed = true;
@@ -279,15 +342,24 @@ namespace stories
 
             void __cdecl OnColourFilter(u32 first, u32 second)
             {
+                if (probe::nativeReference)
+                    return originalColourFilter(first, second);
                 CaptureVehicleReflection();
                 auto& game = Current();
-                if (booted && selected && game)
+                if (booted && (selected || lcsSelected) && game)
                 {
-                    game->m_bPostEffectsDrawn = RenderPostEffects(*game);
+                    if (game->m_pWorld && !game->m_bStopped &&
+                        game->m_pWorld->m_Weather.m_Graphics.m_Filter == eColourFilter::SaPC)
+                    {
+                        originalColourFilter(first, second);
+                        game->m_bNativeColourDrawn = true;
+                    }
+                    game->m_bPostEffectsDrawn = game->m_pWorld && !game->m_pWorld->m_Weather.m_bNativePreset &&
+                                               RenderPostEffects(*game);
                     if (game->m_pWorld && game->m_pWorld->m_bSecurityCamera && !game->m_bStopped &&
                         !*reinterpret_cast<const bool*>(sa::addr::MenuActive))
                     {
-                        if (!game->m_bPostEffectsDrawn)
+                        if (!game->m_bPostEffectsDrawn && !game->m_bNativeColourDrawn)
                             originalColourFilter(first, second);
                         auto* device = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
                         if (!CPostEffects::DrawSecurityCamera(
@@ -295,11 +367,11 @@ namespace stories
                             LogLine("WARNING VCS security camera rendering failed");
                         return;
                     }
-                    if (game->m_bPostEffectsDrawn)
+                    if (game->m_bPostEffectsDrawn || game->m_bNativeColourDrawn)
                         return;
                 }
                 originalColourFilter(first, second);
-                if (!selected && salf::IsSanAndreas() && salf::TrailsEnabled() && !SkipEffects())
+                if (!selected && !lcsSelected && salf::IsSanAndreas() && salf::TrailsEnabled() && !SkipEffects())
                 {
                     auto* device = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
                     if (saTrails.RenderTrails(device, GetTickCount(),
@@ -310,23 +382,31 @@ namespace stories
                 saTrails.Close();
             }
 
-            bool HasVcsColourPass()
+            bool HasStoriesColourPass()
             {
                 const auto& game = Current();
-                return booted && selected && game && game->m_bPostEffectsDrawn;
+                return booted && (selected || lcsSelected) && game && game->m_bPostEffectsDrawn;
             }
 
             void __cdecl OnRadiosity(int limit, int filters, int passes, int intensity)
             {
-                if (!HasVcsColourPass())
-                    originalRadiosity(limit, filters, passes, intensity);
+                if (probe::nativeReference)
+                    return originalRadiosity(limit, filters, passes, intensity);
+                // Ordinary glow has its own switch, even if SA bypasses the filter
+                // or the custom color pass fails. The separate darkness call is native.
+                const auto& game = Current();
+                if (booted && (selected || lcsSelected) && game && game->m_pWorld && !game->m_bStopped &&
+                    game->m_pWorld->m_Weather.m_bUpdated && !game->m_pWorld->m_Weather.m_bNativePreset &&
+                    !SkipEffects() && (!game->m_pWorld->m_Weather.m_Graphics.m_bTrails || game->m_bPostEffectsDrawn))
+                    return;
+                originalRadiosity(limit, filters, passes, intensity);
             }
 
             // SA captured its front buffer before OnColourFilter. Its underwater distortion
-            // would draw that old image over the VCS output at the immersion threshold.
+            // would draw that old image over the Stories output at the immersion threshold.
             void __cdecl OnHeatHaze(float intensity, bool alphaMask)
             {
-                if (HasVcsColourPass() &&
+                if (HasStoriesColourPass() &&
                     *reinterpret_cast<const float*>(sa::addr::UnderWaterness) >=
                         *reinterpret_cast<const float*>(sa::addr::WaterFXStartUnderWaterness))
                     return;
@@ -336,7 +416,7 @@ namespace stories
             void __cdecl OnUnderWaterRipple(u32 colour, float x, float y, float strength, float speed,
                                             float frequency)
             {
-                if (!HasVcsColourPass())
+                if (!HasStoriesColourPass())
                     originalRipple(colour, x, y, strength, speed, frequency);
             }
 
@@ -348,7 +428,7 @@ namespace stories
                 if (auto& game = Current())
                 {
                     game->m_PostEffects.Close();
-                    game->m_bPostEffectsFailed = game->m_bPostEffectsDrawn = false;
+                    game->m_bNativeColourDrawn = game->m_bPostEffectsFailed = game->m_bPostEffectsDrawn = false;
                 }
                 originalReleaseRasters();
             }
@@ -360,6 +440,7 @@ namespace stories
             originalBulletSight =
                 reinterpret_cast<BulletSightFn>(OriginalCall(BulletSightCall, ProcessLineOfSight));
             Branch(BulletSightCall, uintptr_t(&OnBulletSight), 0xE8);
+            CHud::InstallMissionTimers();
             tHudDraw<CHud::Weapon, void*, int, int, float>::Install(DrawWeaponCall, DrawWeaponIcon);
             tHudDraw<CHud::Ammo, void*, int, int, float>::Install(DrawPlayerAmmoCall, DrawAmmo);
             tHudDraw<CHud::Clock, float, float, const char*>::Install(DrawClockCall, PrintString);
@@ -401,20 +482,13 @@ namespace stories
         {
             if (!s->m_bPostEffectsDrawn)
                 s->m_PostEffects.ClearHistory();
-            s->m_bPostEffectsDrawn = false;
+            s->m_bNativeColourDrawn = s->m_bPostEffectsDrawn = false;
         }
         if (!s || !s->m_pWorld || s->m_bStopped || *reinterpret_cast<const bool*>(sa::addr::MenuActive))
             return;
         auto& b = *s->m_pWorld;
-        if (!b.IsVcs())
-        {
-            if (!after && b.m_Weather.m_bExtraOn && b.m_Weather.m_ExtraLight)
-            {
-                const auto index = *reinterpret_cast<const u32*>(sa::addr::CurrentStoredValue) & 15u;
-                reinterpret_cast<CVector*>(sa::addr::VectorToSun)[index] = *b.m_Weather.m_ExtraLight;
-            }
-            return;
-        }
+        if (!after)
+            host::ApplyGraphics(*s);
         try
         {
             if (after)
@@ -431,13 +505,15 @@ namespace stories
     extern "C" void VcsSessionEnd(bool reuseWorld)
     {
         debug::CDebugLog::Enable(false);
-        host::CloseVehicleRender();
+        host::CloseVehicleRender(!reuseWorld);
         host::CloseBuildingRender();
+        host::SetBuildingDayNight(false);
         swimTest = false;
         testForkAxis = 0;
         auto& s = Current();
         if (!s)
             return;
+        s->m_View.m_Trainer.Shutdown();
         if (s->m_pWorld)
         {
             auto& b = *s->m_pWorld;
@@ -451,17 +527,6 @@ namespace stories
                 b.RestoreShells();
             }
             b.m_Radio.Stop();
-        }
-        auto& v = s->m_View;
-        if (v.m_pCtx)
-        {
-            auto prev = ImGui::GetCurrentContext();
-            ImGui::SetCurrentContext(v.m_pCtx);
-            v.m_Ui.reset();
-            if (v.m_bReady)
-                ImGui_ImplDX9_Shutdown();
-            ImGui::DestroyContext(v.m_pCtx);
-            ImGui::SetCurrentContext(prev == v.m_pCtx ? nullptr : prev);
         }
         s.reset();
     }
@@ -501,8 +566,7 @@ namespace stories
         if (!s.m_pWorld || s.m_bStopped)
             return;
         auto& b = *s.m_pWorld;
-        // Consume the preceding MPACK tick before SA updates C3dMarkers. A
-        // script highlight lasts one tick, including when a fade hides it.
+        // Resubmit the last script frame before each SA C3dMarkers update.
         const auto& cylinders = b.m_Markers.Collect(b.m_nArea);
         if (!b.m_bHandedOff || b.m_CutsceneMgr.m_bPlaying)
             return;
@@ -521,6 +585,17 @@ namespace stories
                         sa::addr::FindGroundZFor3DCoord)(pos.x, pos.y, 1000.f, &found, nullptr);
                     if (!found)
                         continue;
+                }
+                if (marker.ring)
+                {
+                    using Place = void*(__cdecl*)(u32, uint16_t, CVector&, float, u8, u8, u8, u8, uint16_t,
+                                                  float, int16_t, CVector, bool);
+                    constexpr uint16_t torus = 4;
+                    const auto& c = marker.colour;
+                    reinterpret_cast<Place>(sa::addr::PlaceMarker)(marker.id, torus, pos, marker.radius, c[0],
+                                                                   c[1], c[2], 100, 1, 1.f, 0, marker.direction,
+                                                                   false);
+                    continue;
                 }
                 if (marker.checkpoint)
                 {
@@ -599,26 +674,27 @@ namespace stories
     extern "C" void VcsDraw(IDirect3DDevice9* d)
     {
         // ShowRaster also runs for native titles and while changing worlds.
-        if (!host::booted || (!host::selected && !host::lcsSelected) || !Current())
-            return;
+        if (!host::booted || !Current())
+            return debug::CDebugMenu::DrawFrame(d, nullptr);
         auto& s = *Current();
-        if (salf::YCbCrCorrectionEnabled() && !s.m_bStopped && s.m_pWorld && s.m_pWorld->m_Weather.m_bUpdated &&
+        if (!s.m_bStopped && s.m_pWorld && s.m_pWorld->m_Weather.m_bUpdated &&
+            s.m_pWorld->m_Weather.m_Graphics.m_bCorrection &&
             !*reinterpret_cast<const bool*>(sa::addr::MenuActive))
         {
             const bool graded = s.m_PostEffects.GradeDisplay(d);
             if (s.m_PostEffects.FramesRendered() == 1)
-                host::LogLine("DISPLAY VCS YCbCrCorrection applied=%d", graded);
+                host::LogLine("DISPLAY Stories YCbCrCorrection applied=%d", graded);
         }
-        s.m_View.Draw(d);
+        debug::CDebugMenu::DrawFrame(d, &s.m_View);
     }
 
-    // Replace just the radio label at SA's own HUD draw site. Match CFont settings.
+    // Draw Stories script text at the host HUD draw site.
     extern "C" void VcsStation()
     {
         auto& s = GetGame();
         if (!s.m_pWorld || *reinterpret_cast<bool*>(sa::addr::MenuActive))
             return;
-        if (!s.m_bStopped && !s.m_pWorld->m_CutsceneMgr.m_bPlaying)
+        if (s.m_pWorld->IsVcs() && !s.m_bStopped && !s.m_pWorld->m_CutsceneMgr.m_bPlaying)
         {
             s.m_pWorld->m_Hud.DrawBinoculars();
             s.m_pWorld->m_Hud.DrawCredits();
@@ -626,30 +702,10 @@ namespace stories
         }
         if (!s.m_bStopped && !s.m_pWorld->m_bHudHidden && !s.m_pWorld->m_CutsceneMgr.m_bPlaying)
         {
-            s.m_pWorld->m_Hud.DrawPager();
+            if (s.m_pWorld->IsVcs())
+                s.m_pWorld->m_Hud.DrawPager();
             s.m_pWorld->m_Hud.DrawScriptText(*s.m_pWorld);
         }
-        else
-            s.m_pWorld->m_DisplayText.clear();
-        auto text = s.m_pWorld->m_Radio.Notice();
-        if (!text)
-            return;
-        float w = float(*reinterpret_cast<int*>(sa::addr::ScreenWidth)),
-              h = float(*reinterpret_cast<int*>(sa::addr::ScreenHeight));
-        auto flag = [](uintptr_t fn, int n) { reinterpret_cast<void(__cdecl*)(int)>(fn)(n); };
-        flag(sa::addr::SetFontStyle, 2);
-        flag(sa::addr::SetJustify, 0);
-        reinterpret_cast<void(__cdecl*)(int, int)>(sa::addr::SetBackground)(0, 0);
-        reinterpret_cast<void(__cdecl*)(float, float)>(sa::addr::SetFontScale)(w / 640 * .6f, h / 448 * .9f);
-        flag(sa::addr::SetProportional, 1);
-        flag(sa::addr::SetOrientation, 0);
-        flag(sa::addr::SetRightJustifyWrap, 0);
-        flag(sa::addr::SetEdge, 1);
-        flag(sa::addr::SetDropColor, 0xff000000);
-        flag(sa::addr::SetFontColor, 0xff53cfef);
-        reinterpret_cast<void(__cdecl*)(float, float, const char*)>(sa::addr::PrintString)(w / 2, h * 22 / 448,
-                                                                                           text);
-        reinterpret_cast<void(__cdecl*)()>(sa::addr::DrawFonts)();
     }
 
 } // namespace stories

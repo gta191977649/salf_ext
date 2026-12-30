@@ -24,6 +24,10 @@ namespace stories::salf
         void(__thiscall* cleanup)(void*);
         constexpr char configPath[] = VCS_LAB_ROOT "\\scripts\\SALF.ini";
         bool yCbCrCorrection = false;
+        constexpr char graphicsPath[] = VCS_LAB_ROOT "\\scripts\\SALF.STORIES.ini";
+        constexpr char stagingPath[] = VCS_LAB_ROOT "\\scripts\\SALF.STORIES.ini.tmp";
+        CGraphicsSettings liberty(eStory::LCS), vice(eStory::VCS);
+        bool dirty = false;
 
         int(__cdecl* displaySetting)(bool);
 
@@ -45,8 +49,39 @@ namespace stories::salf
         {
             cleanup(config);
             PreserveYCbCrCorrection();
+            SaveGraphics();
         }
     } // namespace
+
+    const CGraphicsSettings& Graphics(eStory game)
+    {
+        return game == eStory::LCS ? liberty : vice;
+    }
+
+    bool CycleGraphics(eStory game, eGraphicsRow row, int delta)
+    {
+        auto& settings = game == eStory::LCS ? liberty : vice;
+        if (!settings.Cycle(row, delta))
+            return false;
+        dirty = true;
+        return true;
+    }
+
+    void SaveGraphics()
+    {
+        if (!dirty)
+            return;
+        std::ofstream file(stagingPath);
+        liberty.Write(file);
+        vice.Write(file);
+        file.close();
+        if (!file || !MoveFileExA(stagingPath, graphicsPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        {
+            host::LogLine("GRAPHICS failed to save %s", graphicsPath);
+            return;
+        }
+        dirty = false;
+    }
 
     bool BindSettings(uintptr_t base)
     {
@@ -58,6 +93,13 @@ namespace stories::salf
             !(*exported)->currentGame || !(*exported)->setSetting)
             return false;
         api = *exported;
+        std::ifstream profiles(graphicsPath);
+        liberty.Read(profiles);
+        profiles.clear();
+        profiles.seekg(0);
+        vice.Read(profiles);
+        host::LogLine("GRAPHICS LCS=%s VCS=%s", liberty.Value(eGraphicsRow::Style),
+                      vice.Value(eGraphicsRow::Style));
         getTrails = reinterpret_cast<decltype(getTrails)>(base + offset::GetTrails);
         if (auto display = GetModuleHandleA("VCSDisplay.asi"))
             displaySetting =
@@ -75,11 +117,6 @@ namespace stories::salf
         return true;
     }
 
-    bool YCbCrCorrectionEnabled()
-    {
-        return yCbCrCorrection;
-    }
-
     bool TrailsEnabled()
     {
         return !api || getTrails() != 0;
@@ -94,19 +131,5 @@ namespace stories::salf
     bool IsSanAndreas()
     {
         return api && api->currentGame() == 0;
-    }
-
-    bool CanSaveYCbCrCorrection()
-    {
-        return displaySetting && cleanup;
-    }
-
-    bool SetYCbCrCorrection(bool enabled)
-    {
-        // The native settings input handler marks the page dirty and saves on exit.
-        if (!CanSaveYCbCrCorrection())
-            return false;
-        yCbCrCorrection = enabled;
-        return true;
     }
 } // namespace stories::salf

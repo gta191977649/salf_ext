@@ -25,6 +25,28 @@ namespace stories
             // SLUS 0x4062E8 collects two operands but only reads the first.
             m_Hud.m_nBinocularOwner = h ? t.m_nOwnerId : 0;
             break;
+        case scm::eOperation::GetDebugCameraPosition:
+        case scm::eOperation::GetDebugCameraPointAt:
+        {
+            // 0x333D80 reads the camera source. 0x333DD0 adds the front vector
+            // once. Use the live CCam, since SA has no separate PS2 debug view.
+            const auto index = *reinterpret_cast<const u8*>(sa::addr::ActiveCam);
+            if (index >= 3 || a.size() != 3)
+                return false;
+            for (const auto& output : a)
+                if (!output.ptr || output.ptr == &m_Scripts.m_VM.m_Invalid)
+                    return false;
+            const auto offset = index * sa::addr::CamSize;
+            auto point = *reinterpret_cast<const CVector*>(sa::addr::CamSource + offset);
+            if (d.operation == scm::eOperation::GetDebugCameraPointAt)
+                point = point + *reinterpret_cast<const CVector*>(sa::addr::CamFront + offset);
+            if (!std::isfinite(point.GetLength()))
+                return false;
+            a[0].Set(scm::SCRIPT_VAR::FromFloat(point.x));
+            a[1].Set(scm::SCRIPT_VAR::FromFloat(point.y));
+            a[2].Set(scm::SCRIPT_VAR::FromFloat(point.z));
+            break;
+        }
         case scm::eOperation::GetCameraVehicleZoomBase:
         case scm::eOperation::SetCameraVehicleZoomBase:
         {

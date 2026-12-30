@@ -91,7 +91,8 @@ namespace stories
 
     void CGame::PedTest(unsigned ms)
     {
-        constexpr int models[] = {14, 15, 27};
+        const auto& info = m_pWorld->m_ModelInfo;
+        const int models[] = {info.GetModelId(11), info.GetModelId(135), info.GetModelId(17)};
         if (m_nPedIndex == std::size(models))
             return TestCrowd(ms, models[std::size(models) - 1]);
         auto& world = *m_pWorld;

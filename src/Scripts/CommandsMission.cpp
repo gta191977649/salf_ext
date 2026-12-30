@@ -1,5 +1,6 @@
 #include "Platform/SA/Addresses.h"
 #include "World/World.h"
+#include <bit>
 namespace stories
 {
     bool CWorld::ProcessMissionCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
@@ -8,10 +9,21 @@ namespace stories
         int h = a.empty() ? 0 : a[0].AsInt();
         auto I = [&](int i) { return a.at(i).AsInt(); };
         auto F = [&](int i) { return a.at(i).AsFloat(); };
+        auto applyColour = [&](int id)
+        {
+            const auto& style = m_Markers.BlipStyle(id);
+            if (!style.colour)
+                return;
+            constexpr int darkBlue = 2; // CFont ~b~
+            const auto blue = reinterpret_cast<u32(__thiscall*)(void*, int)>(sa::addr::GetIntColour)(
+                reinterpret_cast<void*>(sa::addr::HudColours), darkBlue);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_COLOUR, id,
+                                          std::bit_cast<int>(style.Resolve(IsVcs(), blue)));
+        };
         switch (d.operation)
         {
         case scm::eOperation::IsScoreGreater:
-            if (h != m_Player.m_nActor)
+            if (!IsScriptPlayer(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_SCORE, m_Player.m_nPlayer, sa::tScriptOutput{0});
             t.UpdateCompareFlag(m_ScriptEngine.GetResult() > I(1), d.neg);
@@ -33,7 +45,7 @@ namespace stories
             if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
                 return false;
             const auto slot = m_Radar.Resolve(I(3), t, d);
-            // A contact's world cylinder has a separate SCM lifetime (0248/0249).
+            // VCS uses separate spheres (0248/0249). LCS 02AC owns both the blip and cylinder.
             auto op = d.operation == scm::eOperation::AddShortRangeSpriteBlipForContactPoint
                           ? sa::COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_CONTACT_POINT
                       : d.operation == scm::eOperation::AddShortRangeSpriteBlipForCoord
@@ -44,10 +56,18 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(op, point.x, point.y, point.z, slot, sa::tScriptOutput{0});
             int id = m_ScriptEngine.GetResult();
             Require(id != -1, "SA radar trace allocation");
-            if (d.operation == scm::eOperation::AddSpriteBlipForContactPoint ||
-                d.operation == scm::eOperation::AddShortRangeSpriteBlipForContactPoint)
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, id, 2);
-            m_Markers.AddBlip(id, t.m_nOwnerId, nullptr, m_nArea, &point);
+            if (!IsVcs() && d.operation == scm::eOperation::AddSpriteBlipForContactPoint)
+            {
+                m_Markers.AddLcsPoint(id, t.m_nOwnerId, point, m_nArea, CScriptMarkers::eLcsPoint::Contact);
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, id, m_Markers.SetDisplay(id, 3));
+            }
+            else
+            {
+                m_Markers.AddBlip(id, t.m_nOwnerId, nullptr, m_nArea, &point);
+                if (d.operation == scm::eOperation::AddSpriteBlipForContactPoint ||
+                    d.operation == scm::eOperation::AddShortRangeSpriteBlipForContactPoint)
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, id, 2);
+            }
             a[4].Set(id);
             if (m_Radar.m_Created.emplace(d.pc, id & 0xffff).second)
                 m_Scripts.m_Log << "RADAR sprite=" << I(3) << " slot=" << slot << " handle=" << id
@@ -110,6 +130,8 @@ namespace stories
             a.back().Set(id);
             if (id != -1 && d.operation == scm::eOperation::AddBlipForChar)
                 m_Markers.AddPedBlip(id, t.m_nOwnerId, h);
+            else if (id != -1 && !IsVcs() && d.operation == scm::eOperation::AddBlipForCoord)
+                m_Markers.AddLcsPoint(id, t.m_nOwnerId, dest, m_nArea, CScriptMarkers::eLcsPoint::Coordinate);
             else if (id != -1)
                 m_Markers.AddBlip(id, t.m_nOwnerId,
                                   d.operation == scm::eOperation::AddBlipForCoord && t.m_bMissionScoped ? &dest
@@ -119,6 +141,11 @@ namespace stories
                                           d.operation == scm::eOperation::AddBlipForCoordOld
                                       ? &dest
                                       : nullptr);
+            if (id != -1 && d.operation == scm::eOperation::AddBlipForCoordOld)
+            {
+                m_Markers.BlipStyle(id).colour = I(3);
+                applyColour(id);
+            }
             m_Scripts.m_Log << "BLIP " << id << " " << Describe(t, d) << "\n" << std::flush;
             break;
         }
@@ -128,8 +155,17 @@ namespace stories
             break;
         case scm::eOperation::DimBlip:
             if (m_Markers.HasBlip(h))
-                reinterpret_cast<void(__cdecl*)(int, int)>(sa::addr::ChangeBlipBrightness)(h, I(1) != 1);
+            {
+                auto& style = m_Markers.BlipStyle(h);
+                style.bright = I(1) != 1;
+                reinterpret_cast<void(__cdecl*)(int, int)>(sa::addr::ChangeBlipBrightness)(h, style.bright);
+                applyColour(h);
+            }
             break;
+        case scm::eOperation::DrawCheckpointWithAlpha:
+            // SLUS 0x4063B8 requests a type 8 ring. Operand 10 is size, not alpha.
+            return m_Markers.DrawRing(t.m_nOwnerId, m_nArea, {F(0), F(1), F(2)}, {F(3), F(4), F(5)}, F(9),
+                                      {u8(I(6)), u8(I(7)), u8(I(8))});
         case scm::eOperation::DrawCheckpoint:
         case scm::eOperation::CreateCheckpointArrowDeprecated:
         {
@@ -168,25 +204,26 @@ namespace stories
                 break;
             if (I(1) < 0 || I(1) > 3)
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, h, I(1));
-            m_Markers.SetDisplay(h, I(1));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, h, m_Markers.SetDisplay(h, I(1)));
             break;
         case scm::eOperation::ChangeBlipColour:
             if (!m_Markers.HasBlip(h))
                 return false;
-            m_Markers.SetPedBlipColour(h, I(1));
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_COLOUR, h, I(1) == 2 ? 3 : I(1) == 6 ? 5 : I(1));
+            m_Markers.BlipStyle(h).colour = I(1);
+            applyColour(h);
             break;
         case scm::eOperation::AddSphere:
         case scm::eOperation::AddSphere0172:
         case scm::eOperation::DrawSphere:
         {
-            const CVector position{F(0), F(1), F(2)};
+            CVector position{F(0), F(1), F(2)};
             if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
                 !std::isfinite(F(3)) || F(3) <= 0.f)
                 return false;
             if (d.operation == scm::eOperation::DrawSphere)
             {
+                if (!IsVcs() && position.z <= -100.f)
+                    position.z = -1000.f;
                 m_Markers.Highlight(t.m_nOwnerId, position, F(3), m_nArea);
                 break;
             }
@@ -197,7 +234,10 @@ namespace stories
                 a[4].Set(m_Markers.AddAreaSphere(t.m_nOwnerId, position, F(3), m_nArea));
                 break;
             }
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_SPHERE, F(0), F(1), F(2), F(3), sa::tScriptOutput{0});
+            if (!IsVcs() && position.z <= -100.f)
+                position = ResolveScriptGround(position);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_SPHERE, position.x, position.y, position.z, F(3),
+                                          sa::tScriptOutput{0});
             const int id = m_ScriptEngine.GetResult();
             a[4].Set(id);
             if (id != -1)
@@ -241,7 +281,7 @@ namespace stories
             break;
         }
         case scm::eOperation::StoreScore:
-            if (h != m_Player.m_nActor)
+            if (!IsScriptPlayer(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_SCORE, m_Player.m_nPlayer, sa::tScriptOutput{0});
             a[1].Set(m_ScriptEngine.GetResult());
@@ -250,12 +290,21 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_PLAYER_MADE_PROGRESS, h);
             m_Scripts.m_Log << "PROGRESS " << h << "\n" << std::flush;
             break;
+        case scm::eOperation::RegisterOddjobMissionPassed:
+            // SA 0595 updates the passed count, kill totals and timestamp without replacing the story key.
+            // SLUS 0x185100 and 0x184DB8 also call CRestart::CancelOverrideRestart.
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REGISTER_ODDJOB_MISSION_PASSED);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CANCEL_OVERRIDE_RESTART);
+            m_Scripts.m_Log << "ODDJOB passed " << Describe(t, d) << "\n" << std::flush;
+            break;
         case scm::eOperation::RegisterMissionPassed:
         {
             const auto& key = a[0].val.str;
             if (key.empty() || key.size() > 7)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_REGISTER_MISSION_PASSED, key.c_str());
+            if (IsVcs())
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_CANCEL_OVERRIDE_RESTART);
             m_Scripts.m_Log << "REGISTER " << key << " host="
                             << std::string(reinterpret_cast<const char*>(sa::addr::LastMissionPassedName),
                                            key.size())
@@ -268,8 +317,8 @@ namespace stories
         {
             if (!IsPedValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CURRENT_CHAR_WEAPON, h, sa::tScriptOutput{0});
-            int w = CWeapon::ToScript(m_ScriptEngine.GetResult());
+            const int type = CurrentWeaponType(h);
+            int w = IsVcs() ? CWeapon::ToScript(type) : m_ModelInfo.WeaponSource(h, type);
             if (w < 0)
                 return false;
             a[1].Set(w);
@@ -324,8 +373,7 @@ namespace stories
                 RestoreSteeringDelay();
             if (m_nTimeScaleOwner == t.m_nOwnerId)
                 RestoreTimeScale();
-            if (m_OnscreenTimer.owner == t.m_nOwnerId)
-                m_OnscreenTimer = {};
+            m_OnscreenTimer.Release(t.m_nOwnerId);
             std::erase_if(m_Counters, [&](const auto& entry) { return entry.second.owner == t.m_nOwnerId; });
             for (int id : m_Pickups.Release(t.m_nOwnerId))
             {

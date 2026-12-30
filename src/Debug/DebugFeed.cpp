@@ -49,7 +49,7 @@ namespace stories::debug
         return m_StartEnd + (float(m_nEnd) - m_StartEnd) * eased;
     }
 
-    bool CDebugFeed::Page(bool older, std::uint64_t now)
+    bool CDebugFeed::Page(bool older, std::uint64_t now, bool quick)
     {
         Expire(now);
         if (!HasHistory())
@@ -62,7 +62,7 @@ namespace stories::debug
             m_Snapshot = m_History;
             m_nEnd = m_Snapshot.size();
             m_StartEnd = float(m_nEnd);
-            if (older && m_Lines.size() == m_Rows && m_nEnd > m_Rows)
+            if (older && (quick || m_Lines.size() == m_Rows) && m_nEnd > m_Rows)
                 m_nEnd = std::max(m_nEnd - m_Rows, m_Rows);
         }
         else if (older)
@@ -103,7 +103,7 @@ namespace stories::debug
         return m_bFadePage ? std::min(float(age) / 180.f, Alpha(age)) : Alpha(age);
     }
 
-    void CDebugFeed::Add(std::string text, eFeedTone tone, std::uint64_t now, std::uint64_t count)
+    void CDebugFeed::Add(std::string text, eFeedTone tone, std::uint64_t now, std::uint64_t count, bool live)
     {
         if (text.size() > 512)
             text.resize(512);
@@ -115,6 +115,22 @@ namespace stories::debug
             return;
         text.resize(end + 1);
         Expire(now);
+        // Keep diagnostics available to T without enabling the gameplay overlay.
+        if (!live)
+        {
+            size_t remaining = m_Rows;
+            for (auto it = m_History.rbegin(); it != m_History.rend() && remaining; ++it, --remaining)
+                if (it->tone == tone && it->text == text && now - it->time < HoldMs + FadeMs)
+                {
+                    it->time = now;
+                    it->count += count;
+                    return;
+                }
+            if (m_History.size() == HistoryCapacity)
+                m_History.pop_front();
+            m_History.push_back({std::move(text), tone, now, count});
+            return;
+        }
         // Keep the line in place even when different call sites alternate.
         for (auto& line : m_Lines)
             if (line.tone == tone && line.text == text)

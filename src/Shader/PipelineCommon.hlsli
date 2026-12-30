@@ -9,14 +9,17 @@ sampler2D baseTexture : register(s0);
 float4 fogColour : register(c0);
 float4 flags : register(c1);
 
+float4 ModulateTexel(float4 colour, float4 texel)
+{
+    float3 vertex = floor(colour.rgb * 255.0 + 0.5);
+    colour.rgb = min(255.0, floor(vertex * floor(texel.rgb * 255.0 + 0.5) / 128.0)) / 255.0;
+    colour.a *= texel.a;
+    return colour;
+}
+
 float4 Modulate(float4 colour, float2 uv)
 {
     if (flags.x > 0)
-    {
-        float4 texel = tex2D(baseTexture, uv);
-        float3 vertex = floor(colour.rgb * 255.0 + 0.5);
-        colour.rgb = min(255.0, floor(vertex * floor(texel.rgb * 255.0 + 0.5) / 128.0)) / 255.0;
-        colour.a *= texel.a;
-    }
+        return ModulateTexel(colour, tex2D(baseTexture, uv));
     return colour;
 }

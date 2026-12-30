@@ -5,6 +5,7 @@
 #include "Animation/AnimMgr.h"
 #include "Cutscenes/CutsceneClock.h"
 #include <chrono>
+#include <optional>
 #include "Cutscenes/CutsceneData.h"
 #include "Platform/SA/CutsceneObject.h"
 namespace stories
@@ -20,6 +21,7 @@ namespace stories
         std::string m_JawClip;
         std::set<int> m_AnimationGroups;
         std::map<std::string, std::string> m_Messages, m_GameText;
+        std::map<std::string, int> m_TextLengths;
         CWorld& m_World;
         explicit CCutsceneMgr(CWorld& owner);
         struct Camera
@@ -58,6 +60,7 @@ namespace stories
         std::vector<Cue> m_Cues;
         unsigned m_nIndex = 0, m_nNextCue = 0, m_nValidClips = 0;
         bool m_bLoaded = false, m_bPlaying = false, m_bPaused = false, m_bSkipped = false;
+        uint64_t m_nSkipFadeEnd = 0;
         CAudioVoice m_Voice, m_PassedTune, m_EndGameTune;
         CAudioVoice m_aScriptTones[8];
         unsigned m_nNextTone = 0;
@@ -66,9 +69,30 @@ namespace stories
         int m_nSceneArea = 0;
         std::string m_Scene;
         std::string m_PermanentHelp;
+        static constexpr unsigned BigStyles = 7;
+        // SA retains pointers to the label and substitution even after a GXT bank change.
+        std::set<std::string> m_QueuedText;
+        const char* RetainText(const std::string& text);
+        struct tExtraMessage
+        {
+            uint64_t owner;
+            std::string text;
+            unsigned duration;
+            std::optional<int> number;
+            int secondNumber;
+        };
+        std::optional<tExtraMessage> m_ExtraMessage;
+        std::optional<uint64_t> m_FailureTitleOwner;
+        void ShowBigMessage(unsigned style, const std::string& text, unsigned duration, std::optional<int> number,
+                            int secondNumber);
+        void FlushExtraMessage();
+        const char* m_pFrameBrief = nullptr;
+        void ReleaseFrameBrief();
+        void HoldFrameBrief(const char* text, unsigned duration);
         void LoadMissionText(const std::string& table);
         std::map<std::string, std::string> m_CaptionText;
         std::map<int, CAudioVoice> m_Slots;
+        std::map<int, CVector> m_VoicePositions;
         std::map<std::string, std::pair<fs::path, unsigned>> m_SpeechEntries;
         void IndexMissionSpeech();
         void LoadVoice(int slot, const std::string& name);
@@ -90,6 +114,7 @@ namespace stories
         void StartCutscene(unsigned startMs = 0);
         void Synchronise(bool pause);
         void SkipCutscene();
+        void FinishSkip();
         bool HasCutsceneFinished() const;
         void UpdateCutscene();
         void UpdateOffscreenActors();

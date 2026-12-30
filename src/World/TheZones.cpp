@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "World/TheZones.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
@@ -13,13 +14,34 @@ namespace stories
 
     tTrafficData::tRecord CTheZones::PopulationAt(CVector p, int hour) const
     {
-        const auto& records = Info(p).population;
+        const auto& zone = Info(p);
+        if (m_bExplicitLevels)
+        {
+            // LCS builds the thresholds from SCM rather than loading VCS
+            // zone records. Keep the two boat classes separate from cars.
+            const auto it = m_Densities.find(zone.name);
+            if (it == m_Densities.end())
+                return {};
+            const auto& mix = it->second[hour >= 5 && hour < 19];
+            tTrafficData::tRecord info{};
+            info[0] = uint16_t(mix.cars.total);
+            std::copy(mix.civilian.begin(), mix.civilian.end(), info.begin() + 1);
+            std::copy(mix.boats.begin(), mix.boats.end(), info.begin() + 10);
+            std::copy(mix.cars.gangs.begin(), mix.cars.gangs.end(), info.begin() + 14);
+            info[23] = uint16_t(mix.cars.police);
+            info[24] = uint16_t(mix.peds.total);
+            std::copy(mix.peds.gangs.begin(), mix.peds.gangs.end(), info.begin() + 25);
+            info[34] = uint16_t(mix.peds.police);
+            info[35] = uint16_t(mix.group);
+            return info;
+        }
+        const auto& records = zone.population;
         return tTrafficData::PopulationAt(m_Records[records[1]], m_Records[records[0]], hour);
     }
 
     void CTheZones::Initialise(std::ostream& log, const tTrafficData& data)
     {
-        std::ifstream zones(fs::path(rootDir) / "data/info.zon");
+        std::ifstream zones(ResourcePath("INFO_ZONE"));
         tZone z{};
         while (zones >> z.name >> z.type >> z.min.x >> z.min.y >> z.min.z >> z.max.x >> z.max.y >> z.max.z >>
                z.level)
@@ -40,7 +62,7 @@ namespace stories
             area.population = {info.night, info.day};
             m_Zones.push_back(std::move(area));
         }
-        std::ifstream levels(fs::path(rootDir) / "data/map.zon");
+        std::ifstream levels(ResourcePath("MAP_ZONE"));
         while (levels >> z.name >> z.type >> z.min.x >> z.min.y >> z.min.z >> z.max.x >> z.max.y >> z.max.z >>
                z.level)
         {
@@ -48,7 +70,7 @@ namespace stories
             m_LevelZones.push_back(z);
         }
         Require(levels.eof() && m_LevelZones.size() == 68 && m_LevelZones.front().level == 0, "invalid level map");
-        std::ifstream sites(fs::path(rootDir) / "data/empire.dat");
+        std::ifstream sites(ResourcePath("EMPIRE"));
         tSite site{};
         while (sites >> site.pos.x >> site.pos.y >> site.pos.z >> site.radians)
             m_Sites.push_back(site);
@@ -139,7 +161,7 @@ namespace stories
     void CTheZones::Update(CWorld& world, CVector pos)
     {
         m_nLevel = Level(pos);
-        if (world.m_nArea)
+        if (!world.CanSeeOutside())
             return;
         // SLUS-21590 0x2E4E48 uses the detailed variant within a
         // 200-unit square. Keep the same entity across the boundary.
@@ -533,12 +555,12 @@ namespace stories
         return true;
     }
 
-    void CTheZones::Initialise(const fs::path& root)
+    void CTheZones::Initialise()
     {
         auto read = [&](const char* file, int type, std::vector<tZone>& zones)
         {
             const auto before = zones.size();
-            std::ifstream input(root / "data" / file);
+            std::ifstream input(ResourcePath(file));
             std::string key;
             Require(input >> key && key == "zone", "Missing LCS zone header");
             while (input >> key && key != "end")
@@ -552,9 +574,9 @@ namespace stories
             }
             Require(key == "end" && zones.size() > before, "Incomplete LCS zone file");
         };
-        read("navig.zon", 0, m_Zones);
-        read("info.zon", 2, m_Zones);
-        read("map.zon", 3, m_LevelZones);
+        read("NAV_ZONE", 0, m_Zones);
+        read("INFO_ZONE", 2, m_Zones);
+        read("MAP_ZONE", 3, m_LevelZones);
         m_bExplicitLevels = true;
         m_nLevel = 0;
     }

@@ -68,6 +68,37 @@ namespace
             }
         }
         std::puts("PASS water: 256 alpha inputs, 165 heights, two-layer opacity, colour, geometry and edge fades");
+
+        // SLUS-21423, sunny noon. The table supplies alpha 80 but the draw submits 255.
+        row[50] = 100.f;
+        row[51] = 108.f;
+        row[52] = 123.f;
+        row[53] = 80.f;
+        water.UpdateLiberty(row, {0, 0, 11}, .25f, 1024);
+        assert(water.m_nAlpha == 255);
+        const auto crest = water.LibertyWave(0, 0);
+        assert(std::abs(crest - .375f) < 1.e-5f);
+        assert(water.LibertyWave(-32, 32) == crest);
+        assert(water.LibertyWave(2, 0) != water.LibertyWave(2, 2));
+        std::array<CWaterLevel::tVertex, 4> sea{};
+        sea[0].colour = sea[1].colour = 252u << 24;
+        sea[1].position[0] = 160;
+        sea[2].colour = 127u << 24;
+        sea[3].colour = 33u << 24;
+        assert(water.ShadeLiberty(sea, false) == 3);
+        assert(sea[0].colour == 0xff646c7a && sea[0].position[2] == crest);
+        assert(sea[1].position[2] == 0 && sea[1].u == 5);
+        assert(water.IsDetail(sea[2]) && sea[3].colour >> 24 == 33);
+        water.ShadeLiberty(sea, true);
+        assert(sea[0].colour >> 24 == 255 && sea[1].colour >> 24 == 0);
+        assert(sea[0].position[2] == crest);
+        water.UpdateLiberty(row, {}, .25f, 1057);
+        sea[0] = {};
+        water.ShadeLiberty({sea.data(), 1}, false);
+        assert(std::abs(sea[0].u - .99f * .000725f) < 1.e-7f && sea[0].u == sea[0].v);
+        water.UpdateLiberty(row, {}, 1.f, 5120);
+        assert(std::abs(water.LibertyWave(0, 0) - .75f) < 1.e-5f);
+        std::puts("PASS LCS opaque surface, periodic wave grid, UV scroll and reflection range");
     }
 } // namespace
 

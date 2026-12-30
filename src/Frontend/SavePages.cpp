@@ -1,6 +1,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SALF/Offsets.h"
 #include "Frontend/SavePages.h"
+#include "Installer/PackageLocator.h"
 #include "Frontend/LoadingScreen.h"
 #include "Debug/Probe.h"
 namespace stories::host::setup
@@ -33,12 +34,17 @@ namespace stories::host::setup
         return m_nPage;
     }
 
+    int CMenuManager::DisplayTitle() const
+    {
+        return m_Story == eStory::LCS ? CSavePageInput::LCS : CSavePageInput::VCS;
+    }
+
     void CMenuManager::SelectTitle(int title)
     {
-        if (title == CSavePageInput::VCS)
+        if (title == CSavePageInput::VCS || title == CSavePageInput::LCS)
         {
-            if (!m_nPage)
-                Open(screen);
+            m_Story = title == CSavePageInput::VCS ? eStory::VCS : eStory::LCS;
+            Open(screen);
             return;
         }
         if (title < 0 || title >= CSavePageInput::VCS || !selectorBound)
@@ -69,11 +75,11 @@ namespace stories::host::setup
         int title = -1;
         if (selectorBound && m_Step == List && (screen == 9 || screen == 10))
             title = CSavePageInput::TitleHit((x - width * .5f) * scale, y * scale, m_fArrowX,
-                                             m_nPage ? CSavePageInput::VCS : Title());
+                                             m_nPage ? DisplayTitle() : Title());
         const bool owned = m_nPage || title >= 0;
         if (owned)
         {
-            // The VCS page bypasses SA UserInput to protect SA saves. Mirror
+            // The Stories page bypasses SA UserInput to protect SA saves. Mirror
             // its cursor update using the same window coordinates as the host.
             field(sa::addr::OldMouseX) = field(sa::addr::MouseX);
             field(sa::addr::OldMouseY) = field(sa::addr::MouseY);
@@ -116,29 +122,39 @@ namespace stories::host::setup
 
     void CMenuManager::Scan()
     {
+        std::map<std::string, std::string> labels;
+        try
+        {
+            if (m_Story == eStory::VCS)
+            {
+                const auto root = install::CPackageLocator::Find(CFileMgr::Lab, eStory::VCS);
+                std::ifstream names(CResourceManifest::Load(root, eStory::VCS).Get("SOLDIER").absolute);
+                std::string key, value;
+                while (std::getline(names, key, '\t') && std::getline(names, value))
+                    labels.emplace(key, value);
+            }
+        }
+        catch (const std::exception& e)
+        {
+            LogLine("SAVE labels unavailable %s", e.what());
+        }
         for (int i = 1; i <= 8; i++)
         {
             auto& s = m_aSlots[i - 1];
             s = {};
             try
             {
-                auto p = save::Path(CGenericGameStorage::Directory(), i);
+                auto p = save::Path(CGenericGameStorage::Directory(), i, m_Story);
                 save::Safe(p);
                 if (!fs::exists(p))
                     continue;
                 s.exists = true;
                 auto bytes = save::Read(p);
-                auto player = save::Unpack(bytes);
+                auto player = save::Unpack(bytes, nullptr, m_Story);
                 s.digest = Hash256(bytes);
-                s.name = "Vice City Stories";
-                std::ifstream names(TEST_ROOT "\\update\\gtavcs\\text\\soldier.tsv");
-                std::string key, value;
-                while (std::getline(names, key, '\t') && std::getline(names, value))
-                    if (key == player.lastMission)
-                    {
-                        s.name = value;
-                        break;
-                    }
+                s.name = m_Story == eStory::VCS ? "Vice City Stories" : "Liberty City Stories";
+                if (auto label = labels.find(player.lastMission); label != labels.end())
+                    s.name = label->second;
                 if (s.name.size() > 27)
                     s.name.resize(27);
                 WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -161,13 +177,15 @@ namespace stories::host::setup
             catch (...)
             {
                 s.exists = true;
-                s.name = "Invalid VCS save";
+                s.name = "Invalid Stories save";
             }
         }
     }
 
     void CMenuManager::Open(int target)
     {
+        if (target == 16)
+            m_Story = lcsSelected ? eStory::LCS : eStory::VCS;
         m_nPage = target;
         m_nSlot = 1;
         m_Step = List;
@@ -204,30 +222,30 @@ namespace stories::host::setup
         auto& s = m_aSlots[m_nSlot - 1];
         try
         {
-            auto file = save::Path(CGenericGameStorage::Directory(), m_nSlot);
+            auto file = save::Path(CGenericGameStorage::Directory(), m_nSlot, m_Story);
             if (s.exists)
                 Require(Hash256(save::Read(file)) == s.digest, "Slot changed");
             if (m_nPage == 16)
             {
                 Require(CGenericGameStorage::ms_bSaving && !CGenericGameStorage::ms_PendingWrite.empty(),
-                        "No VCS save pending");
+                        "No Stories save pending");
                 save::Commit(CGenericGameStorage::Directory(), m_nSlot, CGenericGameStorage::ms_PendingWrite,
-                             s.exists);
+                             s.exists, m_Story);
                 CGenericGameStorage::ms_bCommitted = true;
                 m_Step = Done;
             }
             else if (m_nPage == 10)
             {
-                save::Erase(CGenericGameStorage::Directory(), m_nSlot);
+                save::Erase(CGenericGameStorage::Directory(), m_nSlot, m_Story);
                 m_Step = Done;
             }
             else
             {
                 auto bytes = save::Read(file);
-                CGenericGameStorage::Validate(bytes);
+                CGenericGameStorage::Validate(bytes, m_Story);
                 CGenericGameStorage::ms_PendingLoad = std::move(bytes);
                 fromPause = false;
-                GetLoadingScreen().Begin();
+                GetLoadingScreen().Begin(m_Story);
             }
             LogLine("SLOTS success page=%d slot=%d replace=%d", m_nPage, m_nSlot, s.exists);
             if (m_nPage == 9)
@@ -282,7 +300,7 @@ namespace stories::host::setup
         if (m_nPage != 16 && (k == VK_LEFT || k == VK_RIGHT || k == VK_TAB))
         {
             if (selectorBound && k != VK_TAB)
-                SelectTitle(CSavePageInput::Next(CSavePageInput::VCS, k == VK_LEFT ? -1 : 1));
+                SelectTitle(CSavePageInput::Next(DisplayTitle(), k == VK_LEFT ? -1 : 1));
             else
                 Close(false);
             return;
@@ -395,16 +413,20 @@ namespace stories::host::setup
             if ((entering && booted) || edge == VK_TAB || (edge == VK_LEFT && Title() == 0) ||
                 (edge == VK_RIGHT && Title() == 2))
             {
+                const bool probe = CGenericGameStorage::Probe(" -stories-save-");
+                const bool liberty = probe ? CGenericGameStorage::Probe(" -stories-lcs-story")
+                                           : (entering && booted) ? lcsSelected : edge == VK_LEFT;
+                m_Story = liberty ? eStory::LCS : eStory::VCS;
                 Open(screen);
                 return true;
             }
             return false;
         }
         ++m_nFrames;
-        if (!m_bProbeUsed &&
-            (CGenericGameStorage::Probe(" -stories-save-store") || CGenericGameStorage::Probe(" -stories-save-resume") ||
-             CGenericGameStorage::Probe(" -stories-save-delete") ||
-             (m_nPage == 9 && CGenericGameStorage::Probe(" -stories-save-reload"))))
+        if (!m_bProbeUsed && (CGenericGameStorage::Probe(" -stories-save-store") ||
+                              CGenericGameStorage::Probe(" -stories-save-resume") ||
+                              CGenericGameStorage::Probe(" -stories-save-delete") ||
+                              (m_nPage == 9 && CGenericGameStorage::Probe(" -stories-save-reload"))))
         {
             if ((m_nFrames == 40 && m_nPage == 9) || m_nFrames == 60)
                 m_bProbeUsed = true;
@@ -434,23 +456,24 @@ namespace stories::host::setup
     }
     using Label = const char*(__cdecl*)(const char*);
     static Label originalTitle = nullptr;
-    static bool drawingVcs = false;
+    static bool drawingStories = false;
     const char* __cdecl TitleText(const char* key)
     {
-        return drawingVcs ? "VCS" : originalTitle(key);
+        return drawingStories ? (Slots().m_Story == eStory::VCS ? "VCS" : "LCS") : originalTitle(key);
     }
     using DrawSelector = void(__cdecl*)(const char*, const void*, int, int, float, float);
-    static void __cdecl DrawSaveSelector(const char* label, const void* colour, int count, int active,
-                                         float left, float right)
+    static void __cdecl DrawSaveSelector(const char* label, const void* colour, int count, int active, float left,
+                                         float right)
     {
         const bool carousel = (screen == 9 || screen == 10) && count == 3;
         if (carousel)
         {
             count = CSavePageInput::Count;
-            if (drawingVcs)
-                active = CSavePageInput::VCS;
+            if (drawingStories)
+                active = Slots().DisplayTitle();
         }
-        reinterpret_cast<DrawSelector>(salfBase + salf::offset::DrawSelector)(label, colour, count, active, left, right);
+        reinterpret_cast<DrawSelector>(salfBase + salf::offset::DrawSelector)(label, colour, count, active, left,
+                                                                              right);
         if (carousel && label)
         {
             const float height = float(*reinterpret_cast<int*>(sa::addr::ScreenHeight));
@@ -469,7 +492,7 @@ namespace stories::host::setup
     static Lookup originalPrompt = nullptr;
     const char* __fastcall MenuPrompt(void* text, void*, const char* key)
     {
-        if (drawingVcs && Slots().m_Step == CMenuManager::List)
+        if (drawingStories && Slots().m_Step == CMenuManager::List)
         {
             if (Slots().m_nPage == 16)
                 key = "FET_SG";
@@ -497,7 +520,7 @@ namespace stories::host::setup
         {
             Branch(base + salf::offset::DrawSelectorCall, uintptr_t(&DrawSaveSelector), 0xe8);
             selectorBound = true;
-            LogLine("SLOTS four-title selector installed");
+            LogLine("SLOTS five-title selector installed");
         }
         // SALF uses its own copy of the first row, independent of SA's aScreens.
         if (DirectsTo(base + salf::offset::PromptCall, base + salf::offset::LookupPrompt))
@@ -561,8 +584,9 @@ namespace stories::host::setup
                 std::swap(autosave, reinterpret_cast<int*>(salfBase + salf::offset::SlotStates)[9]);
         };
         screen = u8(DisplayPage());
-        row = m_Step == List ? (m_nSlot == 9 ? CSavePageInput::BackRow(Entries(m_nPage)) : m_nSlot)
-                             : m_Step == Confirm && m_bYes ? 2 : 1;
+        row = m_Step == List                ? (m_nSlot == 9 ? CSavePageInput::BackRow(Entries(m_nPage)) : m_nSlot)
+              : m_Step == Confirm && m_bYes ? 2
+                                            : 1;
         menu[0x15f] = u8(std::min(8, m_nSlot) - 1);
         int* selection = nullptr;
         int oldSelection = 0;
@@ -574,9 +598,9 @@ namespace stories::host::setup
             *selection = m_nSlot == 9 && row == 11 ? 9 : m_nSlot - 1;
         }
         swap();
-        drawingVcs = true;
+        drawingStories = true;
         draw(self);
-        drawingVcs = false;
+        drawingStories = false;
         swap();
         if (selection)
             *selection = oldSelection;

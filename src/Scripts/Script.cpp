@@ -138,8 +138,15 @@ namespace stories::scm
             a.index = pos;
             if (glob)
             {
-                if (lcs)
-                    Require(pos >= 2 && u32(pos) < m_Image.m_nModelTable / 4, "invalid LCS global");
+                // LCS addresses the entire resident ScriptSpace in words.
+                // Only the declared variable prefix can be a write target.
+                if (lcs && u32(pos) >= m_Image.m_nModelTable / 4)
+                {
+                    Require(u32(pos) < m_Image.m_nMainSize / 4, "invalid LCS resident read");
+                    a.val.bits = m_Image.Read<u32>(4u * pos);
+                    return a;
+                }
+                Require(!lcs || pos >= 2, "invalid LCS global");
                 Require(size_t(pos) < m_aScriptSpace.size(), "invalid global variable");
                 a.ptr = &m_aScriptSpace[pos];
             }
@@ -173,9 +180,12 @@ namespace stories::scm
             n = 1 + d.in + d.out;
         }
         Require(n <= 106, "excessive arguments");
-        if (spec.form == eOperandForm::Name8 || spec.form == eOperandForm::IndexName8)
+        if (spec.form == eOperandForm::Name8 || spec.form == eOperandForm::IndexName8 ||
+            spec.form == eOperandForm::PairName8)
         {
-            if (spec.form == eOperandForm::IndexName8)
+            if (spec.form == eOperandForm::PairName8)
+                d.args.push_back(ReadParameter(t, p));
+            if (spec.form != eOperandForm::Name8)
                 d.args.push_back(ReadParameter(t, p));
             auto bytes = m_Image.Read<std::array<char, 8>>(p);
             auto& name = d.args.emplace_back();
@@ -247,6 +257,25 @@ namespace stories::scm
             t.m_bCondition = !t.m_bCondition;
     }
 
+    bool CScriptVM::InterruptForDeathArrest(CRunningScript& thread, SCRIPT_VAR& missionFlag)
+    {
+        // SLUS-21590 0x258C28 checks for exactly 1, then returns from the outermost
+        // subroutine. The caller executes its own 009D, failure and cleanup code.
+        const bool vcs = m_Image.Profile().story == eStory::VCS;
+        if ((vcs ? missionFlag.AsInt() != 1 : !missionFlag.AsInt()) || thread.m_nMissionId < 0 ||
+            thread.m_bFinished || thread.m_bSuspended || !thread.m_bDeathArrestEnabled ||
+            thread.m_bDeathArrestExecuted || thread.m_Stack.empty())
+            return false;
+        thread.m_Stack.resize(1);
+        ReturnFromCall(thread);
+        thread.m_nLogic = 0;
+        thread.m_bDeathArrestExecuted = true;
+        thread.m_nWake = 0;
+        thread.m_bSkipWakeTime = false;
+        missionFlag = SCRIPT_VAR(0);
+        return true;
+    }
+
     CScriptVM::Run CScriptVM::ProcessNextCommand(CRunningScript& t)
     {
         return ProcessOneCommand(t, ReadCommand(t));
@@ -268,7 +297,9 @@ namespace stories::scm
         {
         case eOperation::Nop:
             return Continue;
+        case eOperation::MessageWait:
         case eOperation::Wait:
+            t.m_bSkipWakeTime = d.operation == eOperation::MessageWait && a.at(1).AsInt() != 0;
             t.m_nWake = m_nClock + std::max(0, a.at(0).AsInt());
             return Yield;
         case eOperation::Assign:
@@ -493,6 +524,11 @@ namespace stories::scm
             a[0].Set(value);
             break;
         }
+        case eOperation::UnknownTimerCommand2151:
+            // SLUS 0x333EA0 reads only the thread's NOT byte (0x20C) and combines
+            // that byte directly with IF. There is no timer read or second inversion.
+            t.UpdateCompareFlag(d.neg);
+            break;
         case eOperation::SetDeatharrestState:
             t.m_bDeathArrestEnabled = a.at(0).AsInt() != 0;
             break;
@@ -559,12 +595,12 @@ namespace stories::scm
             const bool vcsSource = m_VM.m_Image.Profile().story == eStory::VCS;
             if (vcsSource && t.m_bResidentWorker && CScriptOpcodePolicy::RequiresContinuity(d.op))
                 t.m_bRequiredForProgress = true;
-            if (vcsSource && d.operation == eOperation::VcsCreatePlayer)
+            if (d.operation == eOperation::VcsCreatePlayer || d.operation == eOperation::CreatePlayer)
                 m_nPlayerRequests++;
-            if (vcsSource && d.operation == eOperation::LaunchMission)
+            if (d.operation == eOperation::LaunchMission)
                 ++m_MissionRequests[d.args.at(0).AsInt()];
             const bool first = m_Visited.insert(d.pc).second;
-            if (first || m_bFull || (vcsSource && d.operation == eOperation::RegisterMissionPassed))
+            if (first || m_bFull || d.operation == eOperation::RegisterMissionPassed)
             {
                 m_Last = Describe(t, d);
                 m_Log << m_VM.m_nClock << ' ' << m_Last << "\n";
@@ -618,29 +654,32 @@ namespace stories::scm
         // timers. Keep the camera/world clock at host precision, but resume
         // the script scheduler on nominal PS2 frames. Do not replay missed
         // polls on a stall against an unchanged copy of the engine world.
-        constexpr uint64_t framesPerSecond = 30;
         // Millisecond timestamps are truncated. The first two frame
         // boundaries are 33 and 66 ms, followed by 100 ms.
-        const auto frame = [](uint64_t ms) { return (ms * framesPerSecond + framesPerSecond - 1) / 1000; };
+        const auto frame = [](uint64_t ms) { return (ms * FramesPerSecond + FramesPerSecond - 1) / 1000; };
         const auto before = frame(m_nClock);
         m_nClock += elapsed;
         const auto after = frame(m_nClock);
         if (before == after)
             return 0;
-        return static_cast<unsigned>(after * 1000 / framesPerSecond - before * 1000 / framesPerSecond);
+        return static_cast<unsigned>(after * 1000 / FramesPerSecond - before * 1000 / FramesPerSecond);
     }
 
     float CScriptVM::GetScriptFrameStep() const
     {
         // Convert the VM's 20 ms timer units to nominal 30 Hz script frames.
-        return m_fTimeStep * (30.f / 50.f);
+        return m_fTimeStep * (FramesPerSecond / 50.f);
     }
 
-    void CTheScripts::ProcessFrame(unsigned elapsed)
+    bool CTheScripts::ProcessFrame(unsigned elapsed)
     {
-        if (!m_bEnded)
-            if (const unsigned step = m_VM.AdvanceClock(elapsed))
-                RunThreads(step);
+        if (m_bEnded)
+            return false;
+        const unsigned step = m_VM.AdvanceClock(elapsed);
+        if (!step)
+            return false;
+        RunThreads(step);
+        return true;
     }
 
     // Explicit VM steps are also used to drain initialization before the
@@ -655,6 +694,8 @@ namespace stories::scm
 
     void CTheScripts::RunThreads(unsigned delta)
     {
+        if (m_BeginFrame)
+            m_BeginFrame();
         // SLUS-21590 0x3B1A48 / 0x3B1AD0 scale by the game timestep in 20 ms units.
         // Keep sub-frame precision at high frame rates and the PS2 stall ceiling.
         m_VM.m_fTimeStep = std::min(float(delta) / 20.f, 10.f / 3.f);
@@ -671,6 +712,7 @@ namespace stories::scm
                 t.m_aLocalVars[105].bits += delta;
                 if (t.m_nWake > m_VM.m_nClock)
                     continue;
+                t.m_bSkipWakeTime = false;
                 for (int n = 0;; ++n)
                 {
                     tScriptCommand d;

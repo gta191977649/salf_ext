@@ -7,7 +7,7 @@ from tools.Assets.disc import ROOT, EXPECTED, check, sha
 
 BUILD = ROOT/'build'
 GAME = BUILD/'sandbox'
-TAG = b'SALF.VCS/SLUS21590/1\0'
+TAG = b'SALF.STORIES/1\0'
 
 
 def ordered(text, *events):
@@ -27,8 +27,15 @@ def verify(mode, runtime, host, slot, before=None):
         check(not slot.exists(), 'deleted slot still exists')
         return 'deleted'
     data = slot.read_bytes()
-    body, checksum = data[:-len(TAG)-64], data[-len(TAG)-64:-len(TAG)]
-    check(data.endswith(TAG) and checksum == sha(body).encode('ascii'), 'bad VCS save or checksum')
+    encoded, checksum = data[:-64], data[-64:]
+    check(encoded.startswith(TAG + b'\0') and checksum == sha(encoded).encode('ascii'), 'bad VCS save or checksum')
+    pos = len(TAG) + 1
+    for expected in (b'SLUS-21590', EXPECTED.encode('ascii')):
+        length, = struct.unpack_from('<I', encoded, pos)
+        check(encoded[pos + 4:pos + 4 + length] == expected, 'wrong Stories release or script')
+        pos += 4 + length
+    body = encoded[pos + 4:]
+    check(struct.unpack_from('<I', encoded, pos)[0] == len(body), 'incorrect save size')
     log = runtime.read_text(encoding='utf8', errors='replace')
     check('mode=strict' in log, 'strict mode required')
     check(not re.search(r'^(?:HALT|BLOCKED|UNKNOWN|UNBOUND|ASSERT|FAILED|FROZEN|FAULT|PREVIEW|SAVE refused|MESSAGE M_FAIL)', log, re.M),

@@ -39,14 +39,16 @@ namespace stories::scm
         }
         layout.entry = jump(table);
         Require(word(8 + table + 12) == profile.largest && word(8 + table + 16) == profile.count &&
-                    table + 20 + 4 * profile.count == layout.entry, "mission table mismatch");
+                    table + 20 + 4 * profile.count == layout.entry,
+                "mission table mismatch");
         for (u32 i = 0; i < profile.count; ++i)
             layout.offsets.push_back(word(8 + table + 20 + 4 * i));
         layout.offsets.push_back(profile.size - 8);
         Require(layout.offsets.front() == profile.resident, "invalid resident boundary");
         for (u32 i = 0; i < profile.count; ++i)
             Require(layout.offsets[i] < layout.offsets[i + 1] &&
-                        layout.offsets[i + 1] - layout.offsets[i] <= profile.largest, "invalid segment range");
+                        layout.offsets[i + 1] - layout.offsets[i] <= profile.largest,
+                    "invalid segment range");
         return layout;
     }
 
@@ -84,8 +86,12 @@ namespace stories::scm
 
     void CScriptImage::Load(const fs::path& cache, bool split, eStory story)
     {
+        LoadFiles(cache / "main.scm", cache / "script/missions.sha256", split, story);
+    }
+
+    void CScriptImage::LoadFiles(fs::path path, const fs::path& indexPath, bool split, eStory story)
+    {
         const auto& profile = GetStoryProfile(story);
-        auto path = cache / "main.scm";
         Require(fs::file_size(path) == profile.size, "bad local MAIN.SCM length");
         std::ifstream stream(path, std::ios::binary);
         Bytes bytes(split ? profile.resident + 8 : profile.size);
@@ -97,9 +103,10 @@ namespace stories::scm
         if (split)
         {
             index.resize(profile.count * 32);
-            std::ifstream hashes(cache / "script/missions.sha256", std::ios::binary);
+            std::ifstream hashes(indexPath, std::ios::binary);
             Require(bool(hashes.read((char*)index.data(), index.size())) && hashes.peek() == EOF &&
-                        Hash256(index) == profile.indexDigest, "bad mission index");
+                        Hash256(index) == profile.indexDigest,
+                    "bad mission index");
         }
         m_pProfile = &profile;
         m_pFormat = &GetScriptFormat(story);

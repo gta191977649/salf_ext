@@ -1,5 +1,7 @@
 #pragma once
 #include "Core/Vector.h"
+#include <set>
+#include <string_view>
 #include "Scripts/Script.h"
 
 namespace stories
@@ -9,7 +11,11 @@ namespace stories
     {
     public:
         void Initialise(std::ostream& log);
-        void BindBuildings(const fs::path& root, std::ostream& log);
+        void BindBuildings(std::ostream& log);
+        void SetInteriorView(bool inside);
+        int FindBuildingModel(std::string_view name) const;
+        bool StreamSwaps(CWorld& world, bool request);
+        void CommitSwaps(CWorld& world);
         bool HasPhysicalBuildings() const
         {
             return !m_Buildings.empty();
@@ -23,13 +29,15 @@ namespace stories
         struct tBuildingVariant
         {
             int state;
-            u8* building;
+            int handle;
             u8 flags;
         };
         std::map<int, std::vector<tBuildingVariant>> m_Variants;
-        std::map<int, int> m_SwapStates;
+        std::map<int, int> m_SwapStates, m_PendingSwaps;
+        std::set<int> m_StreamingModels;
         std::map<u32, int> m_BuildingModels;
-        std::vector<u8*> m_Buildings;
+        std::vector<int> m_Buildings;
+        std::vector<int> m_CulledFacades;
         void SwapBuildings(int group, int state);
         struct tPlacement
         {

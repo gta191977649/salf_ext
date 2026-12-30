@@ -43,7 +43,7 @@ namespace stories::install
     Text GxtTable(View src, const std::string& table);
     std::string StationNames(const Text& main);
     void TranslateSubtitle(std::string& text);
-    std::string ScriptText(Text main, const Text& extra);
+    std::string ScriptText(Text main, const Text& extra, std::map<std::string, int>* lengths = nullptr);
     Bytes AsBytes(const std::string& s);
 
 } // namespace stories::install

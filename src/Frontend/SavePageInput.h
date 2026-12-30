@@ -17,7 +17,7 @@ namespace stories::host::setup
     class CSavePageInput
     {
     public:
-        static constexpr int VCS = 3, Count = 4;
+        static constexpr int VCS = 3, LCS = 4, Count = 5;
         static int Next(int title, int direction);
         static int TitleHit(float x, float y, float arrowX, int current);
         static int RowHit(const tSaveMenuEntry* entries, float y, bool list);

@@ -1,22 +1,65 @@
+#include "Core/GameResources.h"
 #include "Streaming/ModelInfo.h"
 #include "Platform/SA/GameAudio.h"
+#include "Platform/SA/Host.h"
 #include "Installer/VehicleColours.h"
 #include "Platform/SA/Addresses.h"
 #include "Entities/Weapon.h"
 #include "Core/FileMgr.h"
 namespace stories
 {
-    void CModelInfo::MountArchive(const fs::path& root)
+    namespace
     {
-        m_pStore = std::make_unique<lcs::CModelStore>(root);
+        // CPickup and its CObject keep these SA effect IDs. The rendered
+        // geometry comes from a separate, title-specific model binding.
+        struct tPickupEffect
+        {
+            int native;
+            int vcsSource;
+            bool lcs;
+        };
+        const std::map<std::string, tPickupEffect> pickupEffects = {
+            {"INFO", {1239, 465, true}},        {"HEALTH", {1240, 466, true}},    {"ADRENALINE", {1241, -1, true}},
+            {"BODYARMOUR", {1242, 468, true}},  {"BRIBE", {1247, 474, true}},     {"KILLFRENZY", {1254, 482, false}},
+            {"PICKUPSAVE", {1277, 507, false}}};
+    } // namespace
+
+    void CModelInfo::MountArchive(std::ostream& log)
+    {
+        m_pStore = std::make_unique<lcs::CModelStore>(CGameResources::Active());
+        LoadWeapons();
+        for (const auto& [name, effect] : pickupEffects)
+        {
+            if (!effect.lcs)
+                continue;
+            const int source = m_pStore->FindModel(name);
+            m_PickupEffects.emplace(source, tPickupModel{effect.native, m_pStore->GetObjectModel(source)});
+        }
         m_Models = m_pStore->VehicleModels();
-        std::ifstream models(root / "data/pedmodels.tsv");
+        LoadLibertyPaint(log);
+        const auto& profiles = CGameResources::Active().m_Handling;
+        for (const auto& [source, model] : m_Models)
+        {
+            const auto& config = m_pStore->m_Configs.at(source);
+            tVehicleData vehicle{};
+            vehicle.name = config.name;
+            vehicle.vehicleClass = config.vehicleClass;
+            vehicle.frequency = config.frequency;
+            vehicle.chassis = int(CElementStore::DecodeChassis(eStory::LCS, config.type));
+            if (!m_VehicleSources.emplace(model, source).second)
+                m_VehicleSources[model] = -1;
+            vehicle.handling = profiles.at(config.handling);
+            m_SourceVehicles.emplace(source, vehicle);
+            m_Vehicles.try_emplace(model, vehicle);
+        }
+        std::ifstream models(ResourcePath("PED_MODELS"));
         std::string type, key;
         int slot;
         while (models >> type >> key >> slot)
         {
-            Require(slot >= 25 && slot < 265, "Invalid character slot");
-            m_TwoSidedPeds.insert(slot);
+            Require(((slot >= 25 && slot < 265) ||
+                     (slot >= CModelBindings::ExtendedStart && slot < CModelBindings::ReservedStart)) &&
+                        m_TwoSidedPeds.insert(slot).second, "Invalid character slot");
             if (type == "ped")
                 Require(m_Models.emplace(std::stoi(key), slot).second, "Duplicate character slot");
             else
@@ -26,6 +69,7 @@ namespace stories
         Require(models.eof() && m_SpecialCharacters.size() == 57 &&
                     m_Models.size() == m_pStore->VehicleModels().size() + 93,
                 "Incomplete character bindings");
+        CGameAudio::Open(*this, log);
     }
     const lcs::CModelStore& CModelInfo::Store() const
     {
@@ -33,27 +77,72 @@ namespace stories
         return *m_pStore;
     }
 
+    void CModelInfo::LoadLibertyPaint(std::ostream& log)
+    {
+        using namespace sa::addr;
+        std::map<u32, int> keys;
+        std::ifstream vehicles(ResourcePath("VEHICLES"));
+        for (std::string line; std::getline(vehicles, line);)
+        {
+            int source;
+            if (std::istringstream(line) >> source)
+                keys.emplace(install::ModelKey("lcm" + std::to_string(source)), source);
+        }
+        std::ifstream colours(ResourcePath("CARCOLS"));
+        const auto palette = install::ReadCarColours(colours, keys, 256);
+        int pairs = 0, unmapped = 0;
+        for (const auto& [slot, rgb] : palette)
+        {
+            const auto it = m_Models.find(slot.first);
+            if (it == m_Models.end() || it->second < CModelBindings::ExtendedStart)
+                continue;
+            auto* info = host::ModelInfo(it->second);
+            if (!info)
+                continue;
+            const int primary = CarColour(rgb[0]);
+            const int secondary = CarColour(rgb[1]);
+            if (primary < 0 || secondary < 0)
+            {
+                ++unmapped;
+                continue;
+            }
+            auto [saved, first] = m_OriginalPaint.try_emplace(it->second);
+            if (first)
+            {
+                std::memcpy(saved->second.data(), info + VehicleModelColours, saved->second.size());
+                std::memset(info + VehicleModelColours, 0, saved->second.size());
+            }
+            const auto index = info[VehicleModelColourCount]++;
+            info[VehicleModelColours + index] = u8(primary);
+            info[VehicleModelColours + 8 + index] = u8(secondary);
+            ++pairs;
+        }
+        log << "LCS vehicle paint models=" << m_OriginalPaint.size() << " pairs=" << pairs
+            << " unavailable=" << unmapped << "\n" << std::flush;
+    }
+
     CModelInfo::~CModelInfo()
     {
+        for (auto& [model, paint] : m_OriginalPaint)
+            if (auto* info = host::ModelInfo(model))
+                std::memcpy(info + sa::addr::VehicleModelColours, paint.data(), paint.size());
         CGameAudio::Close(*this);
-        for (auto [p, change] : m_WeaponChanges)
-        {
-            u32 value;
-            memcpy(&value, p, 4);
-            if (value == change.second)
-                memcpy(p, &change.first, 4);
-        }
         if (!m_Bindings.empty() && *reinterpret_cast<void**>(sa::addr::VehiclePool))
-            for (auto [index, binding] : m_Bindings)
+            for (auto& [index, binding] : m_Bindings)
             {
                 auto car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(binding.handle);
+                if (car)
+                    binding.RestoreDynamics(car);
+                if (binding.boat)
+                    binding.boat->Restore(car);
                 if (car && *reinterpret_cast<u8**>(car + sa::addr::VehicleHandling) == binding.applied)
                 {
                     auto& mass = *reinterpret_cast<float*>(car + sa::addr::PhysicalMass);
                     auto& turn = *reinterpret_cast<float*>(car + sa::addr::PhysicalTurnMass);
                     if (mass == *reinterpret_cast<float*>(binding.applied + sa::addr::HandlingMass))
                         mass = binding.mass;
-                    if (turn == *reinterpret_cast<float*>(binding.applied + sa::addr::HandlingTurnMass))
+                    const auto appliedTurn = *reinterpret_cast<float*>(binding.applied + sa::addr::HandlingTurnMass);
+                    if (turn == (binding.boat ? CBoat::TurnMass(appliedTurn) : appliedTurn))
                         turn = binding.turn;
                     *reinterpret_cast<u8**>(car + sa::addr::VehicleHandling) = binding.original;
                 }
@@ -63,35 +152,102 @@ namespace stories
                 *slot = 0;
     }
 
+    int CModelInfo::VehicleSource(int handle, int native) const
+    {
+        if (auto source = m_Elements.Source({eElement::Vehicle, handle}, native))
+            return *source;
+        auto found = m_VehicleSources.find(native);
+        return found == m_VehicleSources.end() ? -1 : found->second;
+    }
+
+    int CModelInfo::RecordWeapon(int actor, int type, int source)
+    {
+        using namespace sa::addr;
+        auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+        if (ped && type > 0)
+            for (int slot = 0; slot < 13; ++slot)
+                if (*reinterpret_cast<int*>(ped + PedWeapons + slot * WeaponSize) == type)
+                {
+                    m_Elements.Bind({eElement::Weapon, actor, slot}, source, type);
+                    return slot;
+                }
+        return -1;
+    }
+
+    int CModelInfo::WeaponSource(int actor, int type, int slot) const
+    {
+        if (type == 0)
+            return 0;
+        if (slot < 0)
+        {
+            for (int i = 0; i < 13; ++i)
+                if (auto id = m_Elements.Source({eElement::Weapon, actor, i}, type))
+                    return *id;
+        }
+        else if (auto id = m_Elements.Source({eElement::Weapon, actor, slot}, type))
+            return *id;
+        const bool vcs = m_Elements.Game() == eStory::VCS;
+        int result = -1;
+        for (int i = 1; i < (vcs ? 40 : 37); ++i)
+        {
+            if ((vcs ? CWeapon::ToNative(i) : CWeapon::FromLiberty(i)) != type)
+                continue;
+            if (result != -1)
+                return -1; // Shared native action without provenance.
+            result = i;
+        }
+        return result;
+    }
+
+    void CModelInfo::LoadWeapons()
+    {
+        const auto& manifest = CGameResources::Active().m_Manifest;
+        const bool vcs = manifest.m_Story == eStory::VCS;
+        const auto* path = manifest.Find("WEAPONS");
+        if (!path && !vcs)
+            return; // Earlier LCS manifests do not declare the table.
+        std::ifstream input(manifest.Get("WEAPONS").absolute);
+        int id;
+        for (std::string line; std::getline(input, line);)
+        {
+            std::istringstream row(line);
+            int secondModel, flags;
+            tWeaponData w{};
+            Require((row >> id >> w.fire >> w.range >> w.interval >> w.reload >> w.clip >> w.damage >> w.model) &&
+                        (vcs || (row >> secondModel)) && (row >> w.slot) && (vcs || (row >> flags)) &&
+                        (row >> std::ws).eof() && id == int(m_SourceWeapons.size()) &&
+                        w.range > 0 && w.range < 1000 && w.interval > 0 && w.interval <= 60000 &&
+                        w.reload > 0 && w.reload <= 60000 && unsigned(w.clip) <= 65535 &&
+                        unsigned(w.damage) <= 65535, "invalid Stories weapon.dat entry");
+            m_SourceWeapons.emplace(id, w);
+        }
+        Require(input.eof() && m_SourceWeapons.size() == (vcs ? 40 : 37), "incomplete weapon definitions");
+
+        // CPickups reads the action from the streamed CWeaponModelInfo. Only
+        // initialize title-owned clumps. SA's own weapon table stays intact.
+        std::map<int, int> actions;
+        for (const auto& [source, w] : m_SourceWeapons)
+        {
+            const int model = WeaponVisual(source);
+            const int type = vcs ? CWeapon::ToNative(source) : CWeapon::FromLiberty(source);
+            if (model < CModelBindings::ExtendedStart || type <= 0)
+                continue;
+            const auto [it, added] = actions.try_emplace(model, type);
+            Require(added || it->second == type, "Ambiguous Stories weapon action");
+            const auto info = host::ModelInfo(model);
+            const auto stock = host::ModelInfo(346);
+            Require(info && stock && info != stock && *reinterpret_cast<void**>(info) == *reinterpret_cast<void**>(stock),
+                    "Invalid Stories weapon model class");
+            *reinterpret_cast<int*>(info + sa::addr::WeaponModelType) = type;
+            m_PickupEffects.try_emplace(w.model, tPickupModel{model, -1});
+        }
+    }
+
     void CModelInfo::LoadConfig(std::ostream& log)
     {
-        const auto base = fs::path(rootDir) / "data/vcs";
-        std::ifstream weapons(base / "weapon.dat"), handling(base / "handling.cfg"),
-            vehicles(base / "vehicles.ide");
-        if (!weapons && !handling && !vehicles)
-        {
-            log << "CONFIG legacy installation, insert the PS2 disc to extract vehicle and weapon data\n";
-            return;
-        }
-        std::map<int, tHandlingData> records;
-        tHandlingData h{};
+        std::ifstream vehicles(ResourcePath("VEHICLES"));
+        auto records = CGameResources::Active().m_Handling;
         int id;
-        while (handling >> id)
-        {
-            Require((handling >> h.mass >> h.turn >> h.acceleration >> h.inertia >> h.maxSpeed >> h.flatSpeed >>
-                     h.reverse >> h.brake >> h.brakeBias >> h.steer >> h.loss >> h.bias >> h.traction >>
-                     h.collision >> h.drive >> h.engine >> h.gears) &&
-                        id >= 170 && id <= 280 && h.mass >= 1 && h.mass <= 100000 && h.turn > 0 &&
-                        h.acceleration > 0 && h.acceleration < 1 && h.maxSpeed > 0 && h.maxSpeed < 10 &&
-                        h.brake > 0 && h.brake < 1 && h.gears > 0 && h.gears <= 5 &&
-                        (h.drive == 'F' || h.drive == 'R' || h.drive == '4') &&
-                        (h.engine == 'P' || h.engine == 'D' || h.engine == 'E'),
-                    "invalid VCS handling record");
-            for (float& ratio : h.ratios)
-                Require((handling >> ratio) && std::abs(ratio) < 10, "invalid VCS gear speed");
-            Require(records.emplace(id, h).second, "duplicate VCS handling record");
-        }
-        Require(handling.eof() && records.size() == 111, "incomplete VCS handling.cfg");
         tVehicleData v{};
         while (vehicles >> id)
         {
@@ -99,53 +255,65 @@ namespace stories
                      v.vehicleClass) &&
                         records.contains(id) && v.name.size() <= 8 && v.chassis >= 0 && v.chassis <= 9 &&
                         v.front >= 0 && v.rear >= 0 && v.frequency >= 0 && v.frequency <= 255,
-                    "invalid VCS vehicles.ide entry");
+                    "invalid VCS vehicles.tsv entry");
             v.handling = records.extract(id).mapped();
             const int model = GetModelId(id);
+            m_VehicleSources.emplace(model, id);
+            m_SourceVehicles.emplace(id, v);
             if (model >= 0)
-                Require(model >= 400 && model <= 611 && m_Vehicles.emplace(model, v).second,
+                Require(model >= 400 && m_Vehicles.emplace(model, v).second,
                         "bad VCS vehicle slot");
         }
         Require(vehicles.eof() && records.empty() && m_Vehicles.size() == 111, "incomplete VCS vehicle bindings");
-        tWeaponData w{};
-        for (int i = 0; i < 40; ++i)
+        LoadWeapons();
+        for (const auto& [id, w] : m_SourceWeapons)
         {
-            Require((weapons >> id >> w.fire >> w.range >> w.interval >> w.reload >> w.clip >> w.damage >>
-                     w.model >> w.slot) &&
-                        id == i && w.range > 0 && w.range < 1000 && w.interval > 0 && w.interval <= 60000 &&
-                        w.reload > 0 && w.reload <= 60000 && unsigned(w.clip) <= 65535 &&
-                        unsigned(w.damage) <= 65535,
-                    "invalid VCS weapon.dat entry");
             const int type = CWeapon::ToNative(id);
             // Only one-to-one hitscan bindings. SA applies damage per pellet and
             // some heavy weapons share an action with a different VCS gun.
             if (w.fire == 1 && type >= 0 && w.slot != 4 && GetModelId(w.model) >= 0)
                 m_Weapons.try_emplace(type, w);
         }
-        auto set = [&](u8* address, u32 value)
-        {
-            auto& change = m_WeaponChanges[address];
-            memcpy(&change.first, address, 4);
-            change.second = value;
-            memcpy(address, &value, 4);
-        };
-        using GetInfo = u8*(__cdecl*)(int, int);
-        for (const auto& [type, weapon] : m_Weapons)
-            for (int skill : {0, 1, 2, 3})
-            {
-                if (skill != 1 && (type < 22 || type > 32))
-                    continue;
-                auto info = reinterpret_cast<GetInfo>(sa::addr::GetWeaponInfo)(type, skill);
-                if (!info || m_WeaponChanges.contains(info + sa::addr::WeaponRange) ||
-                    *reinterpret_cast<const int*>(info + sa::addr::WeaponModel) != GetModelId(weapon.model))
-                    continue;
-                set(info + sa::addr::WeaponTargetRange, std::bit_cast<u32>(weapon.range));
-                set(info + sa::addr::WeaponRange, std::bit_cast<u32>(weapon.range));
-                set(info + sa::addr::WeaponClipDamage, u32(weapon.clip) | (u32(weapon.damage) << 16));
-            }
         CGameAudio::Open(*this, log);
         log << "CONFIG PS2 vehicles=" << m_Vehicles.size() << " weaponTypes=" << m_Weapons.size()
-            << " weaponProfiles=" << m_WeaponChanges.size() / 3 << "\n";
+            << " sourceWeapons=" << m_SourceWeapons.size() << "\n";
+    }
+
+    int CModelInfo::WeaponVisual(int source) const
+    {
+        const auto data = m_SourceWeapons.find(source);
+        if (data == m_SourceWeapons.end() || data->second.model < 0)
+            return -1;
+        if (!m_pStore)
+            return GetModelId(data->second.model);
+        const auto& weapons = CGameResources::Active().m_Bindings.m_WeaponModels;
+        const auto found = weapons.find(data->second.model);
+        return found == weapons.end() ? -1 : found->second;
+    }
+
+    void CModelInfo::RefreshWeapon(int actor, int source) const
+    {
+        using namespace sa::addr;
+        const int visual = WeaponVisual(source);
+        if (visual < CModelBindings::ExtendedStart)
+            return;
+        auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+        if (!ped || ped[PedActiveWeaponSlot] >= 13)
+            return;
+        const int active = *reinterpret_cast<int*>(ped + PedWeapons + ped[PedActiveWeaponSlot] * WeaponSize);
+        const int current = *reinterpret_cast<int*>(ped + PedWeaponModel);
+        // Respect holstering and deferred weapon changes. SA owns the attached
+        // clump and its reference. Never replace the shared CWeaponInfo model.
+        if (active != (m_pStore ? CWeapon::FromLiberty(source) : CWeapon::ToNative(source)) ||
+            current < 0 || current == visual)
+            return;
+        const auto info = host::ModelInfo(visual);
+        if (!info || !*reinterpret_cast<void**>(info + ModelRwObject))
+        {
+            reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(visual, 0);
+            return;
+        }
+        reinterpret_cast<void(__thiscall*)(void*, int)>(AddWeaponModel)(ped, visual);
     }
 
     void CModelInfo::UpdateVehicles()
@@ -166,14 +334,96 @@ namespace stories
             const auto flag = flags[i];
             if (std::exchange(m_PoolFlags[i], flag) == flag)
                 continue;
-            if (flag & 0x80)
-                m_Bindings.erase(i);
-            else
-                ApplyHandling(int(i << 8) | flag);
+            const int handle = int(i << 8) | flag;
+            const auto binding = m_Bindings.find(i);
+            if (binding != m_Bindings.end() && binding->second.handle != handle)
+                m_Bindings.erase(binding);
+            if (!(flag & 0x80))
+                ApplyHandling(handle);
+        }
+        for (auto& [slot, binding] : m_Bindings)
+        {
+            if (!binding.boat)
+                continue;
+            auto car = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(binding.handle);
+            if (car && *reinterpret_cast<u8**>(car + VehicleHandling) == binding.applied)
+                binding.boat->ProcessControl(car);
         }
     }
 
-    void CModelInfo::ApplyHandling(int handle)
+    namespace
+    {
+        using namespace sa::addr;
+        constexpr unsigned PhysicalFields[] = {VehicleHandlingFlags, PhysicalAirResistance, PhysicalBuoyancy,
+                                               PhysicalCentre, PhysicalCentre + 4, PhysicalCentre + 8};
+    }
+
+    void CModelInfo::tHandlingBinding::RestoreDynamics(u8* vehicle)
+    {
+        if (specialOffset)
+        {
+            auto& ptr = *reinterpret_cast<void**>(vehicle + specialOffset);
+            if (ptr == special.data())
+                ptr = originalSpecial;
+            specialOffset = 0;
+        }
+        for (unsigned i = 0; i < count; ++i)
+        {
+            auto* field = vehicle + PhysicalFields[i];
+            if (!memcmp(field, &installed[i], 4))
+                memcpy(field, &previous[i], 4);
+        }
+        count = 0;
+    }
+
+    void CModelInfo::tHandlingBinding::BindDynamics(u8* vehicle, const tHandlingData& h, bool water,
+                                                    int type, int subtype)
+    {
+        using namespace sa::addr;
+        if (!h.hasDynamics)
+            return;
+        // CBoat separately owns buoyancy and the centre, including JetSki rider lean.
+        count = water ? 1 : 6;
+        const float drag = h.drag <= .01f ? h.drag : h.drag / 2000.f;
+        installed = {h.handlingFlags, std::bit_cast<u32>(drag), std::bit_cast<u32>(h.mass * .8f / h.submerged),
+                     std::bit_cast<u32>(h.centre[0]), std::bit_cast<u32>(h.centre[1]), std::bit_cast<u32>(h.centre[2])};
+        for (unsigned i = 0; i < count; ++i)
+        {
+            auto* field = vehicle + PhysicalFields[i];
+            memcpy(&previous[i], field, 4);
+            memcpy(field, &installed[i], 4);
+        }
+        if (h.bike && subtype == 2)
+            specialOffset = QuadHandling;
+        else if (h.bike && (type == 9 || type == 10))
+            specialOffset = BikeHandling;
+        else if (h.flight && (subtype == 3 || subtype == 4))
+            specialOffset = FlyingHandling;
+        if (!specialOffset)
+            return;
+        auto& ptr = *reinterpret_cast<void**>(vehicle + specialOffset);
+        if (!ptr)
+        {
+            specialOffset = 0;
+            return;
+        }
+        originalSpecial = ptr;
+        if (specialOffset == BikeHandling || specialOffset == QuadHandling)
+        {
+            memcpy(special.data(), ptr, 4);
+            memcpy(special.data() + 1, h.bike->data(), 15 * sizeof(float));
+        }
+        else
+        {
+            // SA inserts gear-up, gear-down and wind multipliers before move resistance.
+            memcpy(special.data(), ptr, sizeof(special));
+            memcpy(special.data() + 1, h.flight->data(), 11 * sizeof(float));
+            memcpy(special.data() + 15, h.flight->data() + 11, 7 * sizeof(float));
+        }
+        ptr = special.data();
+    }
+
+    void CModelInfo::ApplyHandling(int handle, int source)
     {
         using namespace sa::addr;
         auto car = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(handle);
@@ -183,21 +433,39 @@ namespace stories
         auto it = m_Vehicles.find(model);
         if (it == m_Vehicles.end())
             return;
+        if (source < 0)
+            source = VehicleSource(handle, model);
+        if (source < 0 || !m_SourceVehicles.contains(source) || GetModelId(source) != model)
+            return;
+        const auto previous = m_Elements.Source({eElement::Vehicle, handle}, model);
+        m_Elements.Bind({eElement::Vehicle, handle}, source, model);
         const int type = *reinterpret_cast<const int*>(car + VehicleType);
-        const int chassis = it->second.chassis;
+        auto existing = m_Bindings.find(handle >> 8);
+        if (previous == source && existing != m_Bindings.end() && existing->second.handle == handle &&
+            existing->second.applied == *reinterpret_cast<u8**>(car + VehicleHandling))
+            return;
+        const auto& vehicle = m_SourceVehicles.at(source);
+        const int chassis = vehicle.chassis;
         // A CHeli inherits the automobile class. Its subtype identifies the
         // rotorcraft even when the donor's base type is still automobile.
-        const bool helicopter = chassis == 4 && *reinterpret_cast<const int*>(car + VehicleSubType) == 3;
-        if (!(helicopter || (chassis == 0 && type == 0) || (chassis == 6 && type == 9) ||
-              (chassis == 8 && type == 10) || (chassis == 9 && type == 2)))
+        const int subtype = *reinterpret_cast<const int*>(car + VehicleSubType);
+        const bool aircraft = (chassis == 4 && subtype == 3) || (chassis == 5 && subtype == 4) ||
+                              (vehicle.handling.flight && (subtype == 3 || subtype == 4));
+        const auto kind = static_cast<eChassis>(chassis);
+        const bool water = vehicle.handling.boat && CBoat::Supports(kind) && CBoat::CanBind(car);
+        // CQuadBike retains CAutomobile's base type and CBmx retains CBike's.
+        if (!(water || aircraft || (kind == eChassis::Car && type == 0) ||
+              (kind == eChassis::Train && type == 6) || (kind == eChassis::Ferry && type == 5) ||
+              (kind == eChassis::Bike && type == 9) || (kind == eChassis::BMX && subtype == 10) ||
+              (kind == eChassis::Quad && subtype == 2)))
             return;
         auto& original = *reinterpret_cast<u8**>(car + VehicleHandling);
         if (!original)
             return;
-        const auto& h = it->second.handling;
-        // SA shares donors across models. Keep its suspension, flags and
-        // animation group, and never rewrite another model's transmission.
-        auto& storage = m_Handling[model];
+        const auto& h = vehicle.handling;
+        // Keep SA's animation group and chassis identity in a private transmission copy.
+        const bool first = m_Handling.empty();
+        auto& storage = m_Handling[{model, source}];
         if (storage.empty())
         {
             storage.resize(HandlingSize / 4);
@@ -207,6 +475,26 @@ namespace stories
             write(HandlingMass, h.mass);
             write(HandlingInverseMass, 1.f / h.mass);
             write(HandlingTurnMass, h.turn);
+            if (h.hasDynamics)
+            {
+                write(HandlingDrag, h.drag);
+                memcpy(data + HandlingCentre, h.centre.data(), sizeof(h.centre));
+                data[HandlingSubmerged] = u8(h.submerged);
+                write(HandlingBuoyancy, h.mass * .8f / h.submerged);
+                memcpy(data + HandlingSuspension, h.suspension.data(), sizeof(h.suspension));
+                data[HandlingAbs] = u8(h.abs);
+                write(HandlingSeat, h.seat);
+                // The SA class chosen at construction owns the bike/heli/plane/boat bits.
+                auto& flags = *reinterpret_cast<u32*>(data + HandlingModelFlags);
+                flags = (flags & 0x0f000000u) | (h.modelFlags & ~0x0f000000u);
+                memcpy(data + HandlingFlags, &h.handlingFlags, 4);
+                memcpy(data + HandlingGearFlags, &h.handlingFlags, 4);
+                memcpy(data + HandlingMonetaryValue, &h.value, 4);
+                data[HandlingLights] = u8(h.front);
+                data[HandlingLights + 1] = u8(h.rear);
+            }
+            if (water)
+                CBoat::WriteHandling(data, *h.boat);
             write(HandlingTraction, h.traction);
             write(HandlingAcceleration, h.acceleration);
             write(HandlingInertia, h.inertia);
@@ -223,17 +511,75 @@ namespace stories
             data[HandlingEngineType] = u8(h.engine);
             data[HandlingGears] = u8(h.gears);
             // Six tTransmissionGear records, each max/upshift/downshift.
-            memcpy(data + HandlingTransmission, h.ratios.data(), sizeof(h.ratios));
+            if (h.useCompiledGears)
+                memcpy(data + HandlingTransmission, h.ratios.data(), sizeof(h.ratios));
+            else
+                reinterpret_cast<void(__thiscall*)(void*)>(InitGearRatios)(data + HandlingTransmission);
         }
         auto applied = reinterpret_cast<u8*>(storage.data());
         if (original == applied)
             return;
         // One live reference per SA pool slot, even after handle recycling.
-        m_Bindings[handle >> 8] = {handle, original, applied, *reinterpret_cast<float*>(car + PhysicalMass),
-                                   *reinterpret_cast<float*>(car + PhysicalTurnMass)};
+        auto& binding = m_Bindings[handle >> 8];
+        if (binding.handle == handle)
+        {
+            binding.RestoreDynamics(car);
+            if (binding.boat)
+                binding.boat->Restore(car);
+        }
+        if (binding.handle != handle || original != binding.applied)
+            binding = {handle, original, applied, *reinterpret_cast<float*>(car + PhysicalMass),
+                       *reinterpret_cast<float*>(car + PhysicalTurnMass)};
+        // Extended models do not inherit a carcols entry from their former SA name.
+        // Set the initial paint once, before script colour commands or garage restores.
+        if (!m_pStore && model >= CModelBindings::ExtendedStart && previous != source)
+        {
+            const auto paint = m_CarColours.find({model, 0});
+            if (paint != m_CarColours.end())
+            {
+                const auto primary = CarColour(paint->second[0]);
+                const auto secondary = CarColour(paint->second[1]);
+                if (primary >= 0 && secondary >= 0)
+                {
+                    car[VehiclePaint] = u8(primary);
+                    car[VehiclePaint + 1] = u8(secondary);
+                }
+            }
+        }
+        binding.applied = applied;
+        binding.BindDynamics(car, h, water, type, subtype);
+        binding.boat.reset();
+        if (water)
+        {
+            binding.boat = std::make_unique<CBoat>(kind, *h.boat);
+            binding.boat->Bind(car);
+        }
         original = applied;
         *reinterpret_cast<float*>(car + PhysicalMass) = h.mass;
-        *reinterpret_cast<float*>(car + PhysicalTurnMass) = h.turn;
+        *reinterpret_cast<float*>(car + PhysicalTurnMass) = water ? CBoat::TurnMass(h.turn) : h.turn;
+        // Constructors calculate the springs and road height before our per-source
+        // handling is installed. Rebuild only for private models with real axles.
+        if (model >= CModelBindings::ExtendedStart && h.hasDynamics && h.suspension[0] > 0.f &&
+            h.suspension[3] > h.suspension[4] && (subtype == 0 || subtype == 2 || subtype == 9 || subtype == 10))
+        {
+            const auto setup = subtype == 9 || subtype == 10 ? BikeSuspensionLines : AutomobileSuspensionLines;
+            reinterpret_cast<void(__thiscall*)(void*)>(setup)(car);
+        }
+        if (first || (h.hasDynamics && (water || binding.specialOffset)))
+            host::LogLine("DYNAMICS title=%s source=%d model=%d extended=%d gears=%d boat=%d special=%x "
+                          "drag=%g centreZ=%g suspension=%g", m_pStore ? "LCS" : "VCS", source, model, h.hasDynamics,
+                          h.useCompiledGears, water, binding.specialOffset, double(h.drag), double(h.centre[2]),
+                          double(h.suspension[0]));
+        if (first)
+        {
+            const auto live = *reinterpret_cast<u8**>(car + VehicleHandling);
+            host::LogLine("HANDLING applied title=%s source=%d model=%d name=%s mass=%.4f acceleration=%.8f "
+                          "gears=%u speed=%.6f",
+                          m_pStore ? "LCS" : "VCS", source, model, vehicle.name.c_str(),
+                          *reinterpret_cast<float*>(live + HandlingMass),
+                          *reinterpret_cast<float*>(live + HandlingAcceleration), unsigned(live[HandlingGears]),
+                          *reinterpret_cast<float*>(live + HandlingMaxSpeed));
+        }
     }
 
     int CModelInfo::CarColour(u32 rgb)
@@ -269,21 +615,27 @@ namespace stories
 
     void CModelInfo::Initialise(scm::CTheScripts& r)
     {
-        std::ifstream f(fs::path(rootDir) / "data/models.tsv");
+        std::ifstream f(ResourcePath("MODEL_TABLE"));
         int src, dst;
         std::string kind;
         while (f >> src >> dst >> kind)
         {
-            Require(src >= 0 && src < 370 && dst > 0 && dst <= 611 && m_Models.emplace(src, dst).second,
+            Require(src >= 0 && src < 370 && dst > 0 &&
+                        (dst <= 611 || ((kind == "vehicle" || kind == "ped" || kind == "weapon") &&
+                                        dst >= CModelBindings::ExtendedStart &&
+                                        dst < CModelBindings::ReservedStart && host::SupportsExtendedModels())) &&
+                        m_Models.emplace(src, dst).second,
                     "bad model binding");
+            if (kind == "ped")
+                m_PedModels.insert(dst);
         }
         Require(m_Models.size() >= 306, "incomplete model table");
-        std::ifstream names(fs::path(rootDir) / "data/modelkeys.tsv");
+        std::ifstream names(ResourcePath("MODEL_KEYS"));
         u32 key;
         while (names >> key >> src)
             Require(src >= 0 && src < 370 && m_Keys.emplace(key, src).second, "invalid VCS model key");
         Require(names.eof() && m_Keys.size() == 312, "incomplete VCS model key table");
-        std::ifstream colours(fs::path(rootDir) / "data/scriptcol.dat");
+        std::ifstream colours(ResourcePath("SCRIPT_COL"));
         std::string record;
         while (std::getline(colours, record))
         {
@@ -295,11 +647,11 @@ namespace stories
             if (m_Models.contains(src))
                 m_Colours[{m_Models.at(src), set}] = rgb;
         }
-        std::ifstream cars(fs::path(rootDir) / "data/carcols.dat");
+        std::ifstream cars(ResourcePath("CARCOLS"));
         for (const auto& [slot, rgb] : install::ReadCarColours(cars, m_Keys))
             if (m_Models.contains(slot.first))
                 m_CarColours[{m_Models.at(slot.first), slot.second}] = rgb;
-        std::ifstream objectsFile(fs::path(rootDir) / "data/objects.tsv");
+        std::ifstream objectsFile(ResourcePath("OBJECTS"));
         std::map<std::string, int> objectsByName;
         std::string line;
         while (std::getline(objectsFile, line))
@@ -311,28 +663,24 @@ namespace stories
             if (row >> src && src > 0)
                 m_Models.emplace(src, dst);
         }
-        // Bind the canonical vcw<ID> entry when a script references an
-        // installed map model by positive PS2 ID. Dedicated script assets
-        // take precedence over map assets and their split LOD variants.
-        std::ifstream city(fs::path(rootDir) / "data/maps/city.ide");
-        while (std::getline(city, line))
-        {
-            std::istringstream row(line);
-            char comma, v, c, w;
-            if (row >> dst >> comma >> v >> c >> w >> src && comma == ',' && v == 'v' && c == 'c' && w == 'w' &&
-                row.peek() == ',' && dst > 0 && dst < 20000 && src >= 370 && src < 7941)
-                m_Models.try_emplace(src, dst);
-        }
+        // Dedicated script assets take priority over canonical map slots.
+        for (const auto& [source, model] : CGameResources::Active().m_Bindings.m_Models)
+            if (source >= 370 && source < 7941)
+                m_Models.try_emplace(source, model);
         auto& im = r.m_VM.m_Image;
         for (u32 i = 1; i < im.GetModelCount(); ++i)
         {
             const auto& name = im.GetModelName(-int(i));
-            // Special pickup models are selected by SA's pickup logic by their native model ID.
-            static const std::map<std::string, int> pickups = {{"INFO", 1239},       {"HEALTH", 1240},
-                                                               {"BODYARMOUR", 1242}, {"BRIBE", 1247},
-                                                               {"KILLFRENZY", 1254}, {"PICKUPSAVE", 1277}};
-            if (pickups.contains(name))
-                m_Models.emplace(-int(i), pickups.at(name));
+            const auto effect = pickupEffects.find(name);
+            if (effect != pickupEffects.end() && effect->second.vcsSource >= 0)
+            {
+                const int source = effect->second.vcsSource;
+                const tPickupModel model{effect->second.native, GetModelId(source)};
+                m_PickupEffects.emplace(source, model);
+                m_PickupEffects.emplace(-int(i), model);
+                // Older generated packages only have some numeric models.
+                m_Models.emplace(-int(i), model.visual >= 0 ? model.visual : model.native);
+            }
             else if (objectsByName.contains(name))
                 m_Models.emplace(-int(i), objectsByName.at(name));
             if (!_stricmp(name.c_str(), "PICKUPSAVE"))
@@ -342,27 +690,23 @@ namespace stories
         r.m_Log << "MODELS bound=" << m_Models.size() << "\n" << std::flush;
     }
 
-    int CModelInfo::GetPickupModel(int vcs) const
+    int CModelInfo::GetPickupModel(int source) const
     {
-        // Positive GAME.DTZ indices for the same six native pickup keys
-        // as the SCM name table. Ordinary props keep their converted model.
-        switch (vcs)
-        {
-        case 465:
-            return 1239; // INFO
-        case 466:
-            return 1240; // HEALTH
-        case 468:
-            return 1242; // BODYARMOUR
-        case 474:
-            return 1247; // BRIBE
-        case 482:
-            return 1254; // KILLFRENZY
-        case 507:
-            return 1277; // PICKUPSAVE
-        default:
-            return GetModelId(vcs);
-        }
+        const auto effect = m_PickupEffects.find(source);
+        if (effect != m_PickupEffects.end())
+            return effect->second.native;
+        return m_pStore ? m_pStore->GetObjectModel(source) : GetModelId(source);
+    }
+
+    int CModelInfo::GetPickupVisual(int source, int native) const
+    {
+        const auto effect = m_PickupEffects.find(source);
+        return effect != m_PickupEffects.end() && effect->second.native == native ? effect->second.visual : -1;
+    }
+
+    bool CModelInfo::IsStoryPed(int model) const
+    {
+        return m_PedModels.contains(model) || m_TwoSidedPeds.contains(model);
     }
 
     int CModelInfo::GetModelId(int vcs) const

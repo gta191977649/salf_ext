@@ -1,5 +1,7 @@
 # Running the SALF.STORIES test build
 
+Double-click [Start-LCS.cmd](../Start-LCS.cmd) to build and install the sandbox plugin and start the LCS story through the New Game menu. This runs `run.ps1 -Build -LcsStoryTest` with strict script dispatch and the debug console. Close any existing sandbox instance first.
+
 Double-click [Start-Stories.cmd](../Start-Stories.cmd) to open the standalone sandbox in `build\sandbox`. Choose **Liberty City Stories - SCM verification** from a fresh New Game menu for the [script-only test](stories.md). Press F10 to switch views and Esc to return. This path does not convert LCS assets.
 
 For the playable VCS demo, choose **Grand Theft Auto: Vice City Stories**. The remaining gameplay instructions apply to the prepared VCS world.
@@ -19,11 +21,11 @@ Close the sandbox before rebuilding. Use `.\run.ps1 -Build -Test -NoLaunch` to b
 
 Press Space or Enter to skip the current part of the opening, or Backspace to request a skip through the handoff. Use WASD after the third-person camera returns. Walk under yellow arrows to use [entrances](world.md). See [manual saves](saves.md) for the barracks disk and VCS slots.
 
-In a vehicle, use the bracket keys or mouse wheel to tune the radio. Station names come from `AMERICAN.GXT`. The sandbox mutes the host music bus and uses the game's music volume for VCS radio. The [pager](pager.md) uses the original PS2 HUD and font textures.
+In a vehicle, use the bracket keys or SA's next and previous station controls. [Stories radio](radio.md) uses the SA music volume and reads each game's own station names. The [pager](pager.md) uses the original PS2 HUD and font textures.
 
 ## F10 console
 
-Both launchers start with F10 closed. The [imgui-console](https://github.com/rmxbalanque/imgui-console) window opens on Console for serious errors and command replies. Press Enter to submit, Tab to complete, and Up or Down for history. Click SCM Opcodes or press F7 to switch tabs. Filter by text and select a row for details. F6 pauses table updates while the game and statistics continue. F8 exports `build/opcodes.tsv`.
+Both launchers start with F10 closed. The [imgui-console](https://github.com/rmxbalanque/imgui-console) window opens on Console for serious errors and command replies. Press Enter to submit, Tab to complete, and Up or Down for history. Click SCM Opcodes or press F7 to switch tabs. Filter by text and select a row for details. F6 pauses table updates while the game and statistics continue. F8 exports `build/opcodes.tsv` for VCS and `build/lcs-opcodes.tsv` for LCS.
 
 | Command | Action |
 |---|---|
@@ -38,7 +40,7 @@ Both launchers start with F10 closed. The [imgui-console](https://github.com/rmx
 | `watch 0377`, `watch MISSING` | Filter the live table by hexadecimal ID or status. |
 | `freeze`, `live`, `dump` | Pause the table, resume and clear filters, or export statistics. |
 | `model 252` | Look up a VCS model's SA slot. |
-| `radio`, `tune 8` | Inspect or change stations in a vehicle. Stations use 0–8. Select 9 for silence. |
+| `radio`, `tune 8` | Inspect or change stations in a vehicle. VCS uses 0–8 and 9 for off. LCS uses 0–9 and 10 for off. |
 | `timecyc`, `weather 4`, `weather -1` | Inspect weather, force a VCS ID, or resume natural changes. |
 | `skip` | Request a skip of the current opening sequence. |
 
@@ -58,6 +60,35 @@ Run one session at a time. Normal launches do not automate input or capture fram
 | `build\scm.exe scan build/disc 7` | Scan the segments and print the disassembly of segment 7. |
 
 See the [host guide](host.md) for streaming isolation and logs, [weather checks](pc-assets.md) for timecycle tests, and [world checks](world.md) for entrance coverage.
+
+## Switching between Stories games
+
+Use New Game in the pause menu to select the other Stories title. The current world stays active while
+the package is checked. Cancel the native confirmation to return to the old game. Confirm to let SALF
+reload the new world's default list, world list and mission pack. Only the isolated LCS installer audit
+and script diagnostic require the startup menu.
+
+Run `.\run.ps1 -SwitchTest LCS` in the foreground with both games installed. The probe cancels once,
+then starts LCS from VCS and returns to VCS in the same process. It uses the normal skip input where
+available. Wait for `STORIES TEST end` in `build/sandbox/host.log`. Before the next launch, run
+`python -B -m tools.Validation.check_console --switch`. This checks the two native world restarts,
+`T` input, the actual `CREATE_PLAYER` operation in each title, the test error, F10, F7, the two opcode
+exports, and FPS in the captured frames. The probe does not establish any mission completion.
+
+## SA script and player progression isolation
+
+Set `$env:STORIES_RULES_TEST = '1'` in a dedicated PowerShell window. Run
+`.\run.ps1 -SwitchTest LCS`, then run `.\run.ps1 -SwitchTest SA -FromVCS -SwitchCycles 2` in a fresh sandbox
+process. Check `build/sandbox/host.log` for each process. The first test should report
+`RULES pack=4`, `RULES pack=5`, then pack 4 again. The second should include
+`RULES native` while playing SA and a new pack 4 report after returning.
+
+The probe reads the installed call destinations, invokes hunger, weapon hit, sprint and
+vital panel handlers, and checks all eleven firearm skill queries against the standard
+tier. A Stories pass requires stable float stats and training counters, unchanged hours
+without food, a hidden vital panel and an empty SA script list. Native samples only read
+the current skill, hunger and script list. The check leaves the game clock and player
+health alone. It does not establish a natural two-day playthrough or mission completion.
 
 ## Switch to VCS in a running game
 
@@ -198,24 +229,36 @@ Type a command prefix in either prompt and press Tab. A unique match that takes 
 If several names match, Tab cycles through them and a small hint shows the next choices. Holding Tab does not repeat.
 For example, type `ca`, press Tab, type `inf`, then press Tab again to complete `car infernus`. Press Enter to run it.
 
-Use `car <name>` outdoors while controlling the player. Vehicle names ignore case, hyphens and underscores.
+Use `vn <name>` or `car <name>` outdoors while controlling the player. Vehicle names ignore case, hyphens and underscores.
 Type a fragment such as `car fern` to find Infernus. If no fragment matches, the search accepts letters
 in order (`car infrns`) or one spelling error in a query of at least four characters (`car inferuns`).
 T and F10 preview matches while you type. Press Tab to cycle or Enter to spawn an exact or unique match.
 An ambiguous query such as `car sa` lists choices without spawning a vehicle. Aliases share one result.
-Press Tab after `car ` to browse the installed names. The game checks for a clear
-spot near the player and leaves the vehicle unlocked. Boats need nearby water. The command never puts the
-player in the vehicle or assigns it to a mission. The US roster has 109 mapped vehicles. Some use compatibility
-bodies. The unbound models `airtrain` and `chopper` are excluded.
+Press Tab after `vn ` to browse installed names. The vehicle appears directly ahead of the player,
+parked sideways and unlocked. If the first position is occupied, the search continues farther along the
+same line. Boats require water. A blocked search stops with a message. The player stays in place and no
+mission owns the new vehicle. Use `vid` for the original ID in the active title. For example, Infernus
+is `vid 270` in VCS and `vid 142` in LCS. ID 205 selects Sanchez in VCS and PCJ600 in LCS.
+
+T and F10 share the same commands. The editors and feed use a 16-pixel base font with display scaling.
+Toggles and trainer actions use the native SA help box even with the feed disabled. Gameplay changes
+are logged as `ASSIST debug` and disqualify a session from strict mission verification.
 
 Use `kill enemy` while controlling the player. Type `ki`, press Tab, then press Tab again to complete the target. The command considers live characters owned by active mission scripts. It targets visible red character blips and unmarked characters explicitly tasked to attack the player on foot or in a drive-by. The player, direct followers, non-red targets and hidden-only markers are excluded. The count reports requests submitted to SA. Later spawns require another invocation. The original script checks deaths and handles mission progress. Objectives requiring a particular weapon, killer or vehicle destruction can remain open. Each request logs `ASSIST kill enemy` and excludes the session from strict mission evidence.
 
-The debug launcher enables the live message feed. The regular launcher keeps automatic messages off until you enter `feed on`. Command responses are available in either mode.
+The debug launcher and the LCS test switches enable the live message feed. The regular launcher keeps the overlay quiet until you enter `feed on`. In both titles, T displays recent creation messages, warnings, errors and command responses even after live lines fade. The current session retains up to 128 entries. Page Up and Page Down browse earlier messages. Closing T returns to the live display. Use `feed off` to clear the feed and hide subsequent automatic messages during gameplay. F10 retains the Console and SCM Opcodes tabs.
 
 | Command | Effect |
 | --- | --- |
 | `kill enemy` | Request native death tasks for current mission enemies once. Use either F10 or T. |
-| `car infernus` | Spawn the installed VCS Infernus near the player. Use `car sanchez` for a motorcycle. |
+| `kill` | Kill the player, including while protected. Other targets besides `enemy` are rejected. |
+| `vn fern`, `car infernus`, `vid 270` | Spawn the installed Infernus in VCS. |
+| `god`, `god on`, `god off` | Toggle or set protection for the player and the vehicle they drive. Leaving a vehicle removes its debug protection. Aliases include `godmode` and `godemode`. |
+| `heal`, `armor`, `fix` | Restore the current health or armour maximum, or repair the vehicle being driven. |
+| `wanted 0` through `wanted 6` | Set stars. Zero clears pursuit. Five or six stars can raise the cap until pursuit ends or the script sets a new limit. |
+| `time 18`, `time 18 30` | Set the running 24-hour clock. Omitted minutes default to zero. |
+| `wea 2`, `wea rainy` | Change weather once and resume the normal cycle. Use Tab for names. VCS accepts IDs 0–7 and LCS accepts 0–4. VCS also supports `weather 0` through `weather 7` to force weather and `weather -1` to release it. |
+| `fly` | Toggle on-foot flight. W/S move along the horizontal camera direction, A/D strafe, E rises and Q descends. Hold left Shift for 4× speed or left Alt for ¼ speed. Typing or losing focus stops movement. Toggle off near the ground to avoid falling. Numpad 0 retains its SA binding. |
 | `op 028E` | Inspect a command by ID. |
 | `watch GET_PAD_STATE` | Count matching live calls by script thread name. Hex IDs work too. |
 | `live` | Stop watching and reset the opcode table filter. |
@@ -233,7 +276,7 @@ opcode counts independently of the bounded display.
 - Press Page Up or Page Down to recall the last 128 messages. Faded history returns over 180 ms. A full page scrolls over 640 ms along a cubic Bézier curve. Repeated taps extend the animation in proportion to the distance left. Changing direction starts at the current position. New messages do not move the page you are reading.
 - Press End with the input closed, page down past the newest page, or wait ten seconds to return to live messages.
 - In T or F10, each Up or Down press moves one command. Down past the newest command restores the draft.
-- The debug launcher shows a green pixel FPS counter at the upper right. Use `fps off` or `fps on`. The counter samples presented frames every half second.
+- The debug launcher shows player X, Y and Z at the top left and FPS, Wea (weather ID) and Int (interior ID) at the top right. Use `fps off` or `fps on` for both groups. The counter samples presented frames every half second. Each glyph has seven rows with a maximum height of 28 pixels. FPS and feed preferences persist across title changes. Each new session starts with fresh input, messages and opcode counters.
 
 ### Logging from a module
 
@@ -246,13 +289,15 @@ and verified creation events. Closing the VCS session clears pending messages.
 
 Run `./run.ps1 -ConsoleTest -DebugConsole -BackgroundTest` and wait for `UI_TEST end` in
 `build/runtime.log`. Run `python -B -m tools.Validation.check_console` to verify routing, repeat
-counts, history, expiry and F10. The automated probe submits test warnings and an error.
+counts, history, expiry, F10, forward placement, native help text and trainer state changes. The probe
+submits test warnings and an error, uses disposable actors, and ends by testing `kill` with protection on.
+This is an assisted console test.
 
 ## Command lookup
 
 The development build reads the Sanny Builder `vcs_ps2` mode and the common definitions inherited from `vcs_psp`. The JSON library supplies explicit command names. Other names come from the INI mnemonic. Operator expressions use typed names and opcode IDs. Shared mnemonics use their subcommand or ID for disambiguation.
 
-`ninja install` refreshes `data/opcodes.txt` and `data/opcode_aliases.txt` in the sandbox pack. The runtime reads these two files without opening Sanny Builder. F10 accepts a hexadecimal opcode, a command name in either case or a C++ name with the `COMMAND_` prefix. Negation keeps the base command identity. F8 exports the Sanny names in `build/opcodes.tsv`.
+`ninja install` refreshes `data/opcodes.txt` and `data/opcode_aliases.txt` in the sandbox pack. The VCS package uses these files to override the built-in command names and aliases. Both titles use the active VM command catalog. For example, `op CREATE_PLAYER` resolves to `0028` in VCS and `0053` in LCS. F10 accepts a hexadecimal opcode, a command name in either case or a C++ name with the `COMMAND_` prefix. Negation keeps the base command identity. F8 exports the active game’s names and counts.
 
 - `op SET_RADIO_CHANNEL` and `op 028E` inspect the same command.
 - `watch GET_PAD_STATE` filters the live table. Enter `live` to reset it.

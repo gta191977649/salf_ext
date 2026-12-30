@@ -4,7 +4,7 @@
 #include "SaveGame/GenericGameStorage.h"
 namespace stories::host::setup
 {
-    // Runs inside setup. SALF 1.0 only has title IDs 0..2. VCS never passes
+    // Runs inside setup. SALF 1.0 only has title IDs 0..2. Stories never passes
     // another ID or a VCS filename to any of its save/load/delete functions.
     void SnapMenu(unsigned);
     extern uintptr_t salfBase;
@@ -32,6 +32,8 @@ namespace stories::host::setup
         std::array<Item, 8> m_aSlots;
         CSavePageInput m_Mouse;
         float m_fArrowX = 0;
+        eStory m_Story = eStory::VCS;
+        int DisplayTitle() const;
         static int Title();
         int DisplayPage() const;
         void SelectTitle(int title);

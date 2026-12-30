@@ -77,6 +77,7 @@ namespace stories
         {
         case scm::eOperation::AddBlipForCoordOld:
         case scm::eOperation::DimBlip:
+        case scm::eOperation::DrawCheckpointWithAlpha:
         case scm::eOperation::DrawCheckpoint:
         case scm::eOperation::CreateCheckpointArrowDeprecated:
         case scm::eOperation::ChangeBlipScale:
@@ -105,6 +106,7 @@ namespace stories
         case scm::eOperation::StoreScore:
         case scm::eOperation::PlayerMadeProgress:
         case scm::eOperation::RegisterMissionPassed:
+        case scm::eOperation::RegisterOddjobMissionPassed:
         case scm::eOperation::GetPlayerSavedWeapon:
         case scm::eOperation::GetCurrentCharWeapon:
         case scm::eOperation::FlashHudObject:
@@ -193,6 +195,8 @@ namespace stories
         case scm::eOperation::SetCharMaxHealth:
         case scm::eOperation::SetCharSuffersCriticalHits:
         case scm::eOperation::SetCharCanBeShotInVehicle:
+        case scm::eOperation::SetCharDropsWeaponsOnDeath:
+        case scm::eOperation::SetCharOnlyAllowedToSitInFront:
         case scm::eOperation::SetCharOnlyAllowedToSitBehind:
         case scm::eOperation::SetCharStayInCarWhenJacked:
         case scm::eOperation::SetCharCrouch:
@@ -200,6 +204,11 @@ namespace stories
         case scm::eOperation::SetCharObjWaitOnFoot:
         case scm::eOperation::SetCharRunning:
         case scm::eOperation::ClearAllCharAnims:
+        case scm::eOperation::LoadNonStandardPedAnimations:
+        case scm::eOperation::UnloadNonStandardPedAnimations:
+        case scm::eOperation::RequestAnimation:
+        case scm::eOperation::HasAnimationLoaded:
+        case scm::eOperation::SetCharWaitStateRepeat:
         case scm::eOperation::SetCharWaitState:
         case scm::eOperation::ClearCharWaitState:
         case scm::eOperation::StopCharLooking:
@@ -214,6 +223,16 @@ namespace stories
         case scm::eOperation::CharLookAtCharAlways:
         case scm::eOperation::TurnCharToFaceChar:
         case scm::eOperation::IsCharObjectivePassed:
+        case scm::eOperation::IsCharObjNoObj:
+        case scm::eOperation::SetCharObjDestroyObject:
+        case scm::eOperation::SetCharHailTaxi:
+        case scm::eOperation::MoveChar:
+        case scm::eOperation::SetCharBleeding:
+        case scm::eOperation::RemoveCharWeaponInSlot:
+        case scm::eOperation::VcsGetRandomCharInArea7472:
+        case scm::eOperation::CreateRandomCharAsPassenger:
+        case scm::eOperation::CharFollowPath:
+        case scm::eOperation::ClearCharFollowPath:
         case scm::eOperation::CharWalkTo:
         case scm::eOperation::SetCharObjLeaveCar:
         case scm::eOperation::SetCollObjDestroyCar:
@@ -361,6 +380,11 @@ namespace stories
         case scm::eOperation::UnknownCarSetCommand2872:
         case scm::eOperation::ApplyVisibleDamageToCar:
         case scm::eOperation::IsCarModel:
+        case scm::eOperation::IsThisVehicleACar:
+        case scm::eOperation::IsVehiclePerformingWheelie:
+        case scm::eOperation::IsVehiclePerformingStoppie:
+        case scm::eOperation::IsCarSirenOn:
+        case scm::eOperation::SetAllTaxisHaveNitro:
         case scm::eOperation::IsCarStopped:
         case scm::eOperation::IsCarVisiblyDamaged:
         case scm::eOperation::SetTaxiLights:
@@ -473,6 +497,8 @@ namespace stories
         case scm::eOperation::UnknownCameraCommand6e11:
         case scm::eOperation::UnknownCameraCommand7521:
         case scm::eOperation::ShakeCam:
+        case scm::eOperation::GetDebugCameraPosition:
+        case scm::eOperation::GetDebugCameraPointAt:
         case scm::eOperation::GetCameraVehicleZoomBase:
         case scm::eOperation::HasPhotographBeenTaken:
         case scm::eOperation::SetPhotographHasNotBeenTaken:
@@ -485,7 +511,7 @@ namespace stories
         case scm::eOperation::PointCameraAtPoint:
             return ProcessCameraCommands(t, d);
         default:
-            return ProcessLocateCommands(t, d);
+            return (IsVcs() && m_Player.m_Activities.ProcessCommand(d)) || ProcessLocateCommands(t, d);
         }
     }
 } // namespace stories
@@ -565,12 +591,6 @@ namespace stories
         case ClearPrints:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_PRINTS);
             return true;
-        case RestoreCameraJump:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
-            return true;
-        case CameraBehind:
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAMERA_BEHIND_PLAYER);
-            return true;
         case SetExtraColours:
             if (unsigned(a.at(0).AsInt()) >= 24)
                 return false;
@@ -632,6 +652,7 @@ namespace stories
         case ClearCutscene:
             m_CutsceneMgr.DeleteCutsceneData();
             return true;
+        case scm::eOperation::GetRandomCopInArea:
         case scm::eOperation::GetRandomCharInArea:
             return this->GetRandomCharInArea(thread, command);
         case TurnPhoneOn:
@@ -654,6 +675,13 @@ namespace stories
                                           x, y, z, a[3].AsFloat(), 0);
             return true;
         }
+        case SetCameraBehindPlayer:
+        case RestoreCamera:
+        case RestoreCameraJumpcut:
+        case SetOnscreenCounterDisplayMoneyValue:
+        case ActivateSaveMenu:
+        case HasSaveGameFinished:
+            return ProcessWorldCommands(thread, command);
         case AnyCarCheats:
             thread.UpdateCompareFlag(m_ScriptEngine.ExecuteCommand(sa::COMMAND_ARE_ANY_CAR_CHEATS_ACTIVATED),
                                      command.neg);
@@ -687,16 +715,19 @@ namespace stories
             return true;
         case HasPickupBeenCollected:
         {
+            ObservePickupRewards();
             const int handle = a.at(0).AsInt();
-            thread.UpdateCompareFlag(
-                m_Pickups.Contains(handle) &&
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_PICKUP_BEEN_COLLECTED, handle),
-                command.neg);
+            const bool collected = m_Pickups.Contains(handle) &&
+                                   m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_PICKUP_BEEN_COLLECTED, handle);
+            if (collected && m_SavePickups.erase(handle))
+                m_Pickups.Remove(handle);
+            thread.UpdateCompareFlag(collected, command.neg);
             return true;
         }
         case RemovePickup:
         {
             const int handle = a.at(0).AsInt();
+            m_SavePickups.erase(handle);
             if (m_Pickups.Remove(handle))
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_PICKUP, handle);
             return true;
@@ -749,14 +780,60 @@ namespace stories
             const auto count = m_PathFind.SwitchRoads({a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()},
                                                       {a[3].AsFloat(), a[4].AsFloat(), a[5].AsFloat()}, ped, off,
                                                       op == MarkRoadsBetweenLevels, width);
+            m_Population.m_Traffic.SyncClosures(m_PathFind, false);
             m_Scripts.m_Log << "PATHS changed=" << count << " pedestrians=" << ped << "\n";
             return true;
         }
         case EnableFerryPath:
-            m_Ferry.EnableFerryPath(a[0].AsInt(), m_Root, m_ModelInfo);
+            m_Ferry.EnableFerryPath(a[0].AsInt(), *this);
+            return true;
+        case DisableFerryPath:
+            m_Ferry.DisableFerryPath(a[0].AsInt(), *this);
+            return true;
+        case GetClosestDockedFerry:
+            a[2].Set(m_Ferry.Closest({a[0].AsFloat(), a[1].AsFloat(), 0}));
+            return true;
+        case OpenFerryDoor:
+        case CloseFerryDoor:
+            m_Ferry.SetDoor(a[0].AsInt(), command.operation == OpenFerryDoor, GetPosition(m_Player.m_nActor));
+            return true;
+        case IsFerryDoorOpen:
+        case IsFerryDoorClosed:
+        {
+            const auto& boat = m_Ferry.m_Boats.at(a[0].AsInt());
+            const bool open = command.operation == IsFerryDoorOpen;
+            thread.UpdateCompareFlag(m_Ferry.m_bEnabled && boat.opening == open && boat.door == float(open),
+                                     command.neg);
+            return true;
+        }
+        case SkipFerryToNextDock:
+            m_Ferry.Skip(a[0].AsInt());
+            return true;
+        case GetFerryBoardingSpace:
+        {
+            const auto p = m_Ferry.BoardingSpace(a[0].AsInt(), a[1].AsInt(), a[2].AsInt(), a[3].AsInt());
+            a[4].Set(scm::SCRIPT_VAR::FromFloat(p.x));
+            a[5].Set(scm::SCRIPT_VAR::FromFloat(p.y));
+            return true;
+        }
+        case GetFerryHeading:
+        {
+            const auto forward = m_Ferry.m_Boats.at(a[0].AsInt()).pose.forward;
+            a[1].Set(scm::SCRIPT_VAR::FromFloat(std::atan2(-forward.x, forward.y)));
+            return true;
+        }
+        case SetFerriesDisabled:
+            m_Ferry.m_bDisabled = a[1].AsInt() != 0;
+            return true;
+        case CompleteFerryDoorMovement:
+            m_Ferry.FinishDoor(a[0].AsInt());
+            return true;
+        case SwitchFerryCollision:
+            m_Ferry.m_bDeck = a[0].AsInt() == 1;
             return true;
         case SetBridgeState:
             m_PathFind.SetBridgeState(a[0].AsInt());
+            m_Population.m_Traffic.SyncClosures(m_PathFind, false);
             return true;
         case SetTime:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_TIME_OF_DAY, a[0].AsInt(), a[1].AsInt());
@@ -766,6 +843,7 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_EXTRA_COLOURS, a[0].AsInt());
             return true;
         case SetCarDensity:
+            m_Population.m_fCarDensity = a[0].AsFloat();
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_DENSITY_MULTIPLIER, a[0].AsFloat());
             return true;
         case SetAreaVisible:
@@ -804,6 +882,14 @@ namespace stories
         case SetUniqueJumpsFound:
             m_nJumpsFound = a.at(0).AsInt();
             return true;
+        case AddMoneySpentOnWeapons:
+        {
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_FLOAT_STAT, sa::addr::StatWeaponBudget,
+                                          sa::tScriptOutput{0});
+            const float spent = m_ScriptEngine.GetFloatResult(0) + float(a.at(0).AsInt());
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_FLOAT_STAT, sa::addr::StatWeaponBudget, spent);
+            return true;
+        }
         case ProgressPercentage:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_PROGRESS_PERCENTAGE, sa::tScriptOutput{0});
             a.at(0).Set(m_ScriptEngine.GetResult());
@@ -814,6 +900,55 @@ namespace stories
         case CreateCarGenerator:
         case SwitchCarGenerator:
             return ProcessGeneratorCommand(command);
+        case SetGenerateCarsAroundCamera:
+            *reinterpret_cast<bool*>(sa::addr::CarsGeneratedAroundCamera) = a[0].AsInt() != 0;
+            return true;
+        case SetCarTiltedByChar:
+        {
+            const int vehicle = a[0].AsInt(), actor = a[1].AsInt();
+            if (!IsVehicleValid(vehicle) || !IsPedValid(actor))
+                return false;
+            auto car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(vehicle);
+            auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(actor);
+            if (!car || !ped)
+                return false;
+            auto point = GetPosition(actor) - GetPosition(vehicle, true);
+            point.z = 0.f;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GENERATE_RANDOM_FLOAT_IN_RANGE, -1.2f, -.8f,
+                                          sa::tScriptOutput{0});
+            const float impulse =
+                m_ScriptEngine.GetFloatResult(0) * *reinterpret_cast<float*>(ped + sa::addr::PhysicalMass);
+            reinterpret_cast<void(__thiscall*)(void*, CVector, CVector)>(sa::addr::ApplyTurnForce)(
+                car, {0.f, 0.f, impulse}, point);
+            return true;
+        }
+        case StreamBuildingSwaps:
+        case IsWorldStreamingComplete:
+            thread.UpdateCompareFlag(m_Buildings.StreamSwaps(*this, command.operation == StreamBuildingSwaps),
+                                     command.neg);
+            return true;
+        case SwapToStreamedSector:
+            m_Buildings.CommitSwaps(*this);
+            return true;
+        case IsCarCrushed:
+        case IsCraneLiftingCar:
+        {
+            const bool crushed = command.operation == IsCarCrushed;
+            const int car = a[crushed ? 0 : 2].AsInt();
+            const bool match =
+                car > 0 && std::any_of(m_Cranes.begin(), m_Cranes.end(),
+                                       [&](const auto& crane)
+                                       {
+                                           if (crushed)
+                                               return crane.crushed == car;
+                                           return crane.vehicle == car && crane.elapsed < 6000 &&
+                                                  IsVehicleValid(car) &&
+                                                  std::hypot(a[0].AsFloat() - crane.position.x,
+                                                             a[1].AsFloat() - crane.position.y) < 100.f;
+                                       });
+            thread.UpdateCompareFlag(match, command.neg);
+            return true;
+        }
         case ActivateCrusherCrane:
             ActivateCrusher(command);
             return true;

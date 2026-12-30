@@ -56,6 +56,7 @@ namespace stories::scm
         bool m_bCondition = false, m_bFinished = false;
         bool m_bDeathArrestEnabled = true, m_bDeathArrestExecuted = false;
         int m_nLogic = 0;
+        bool m_bSkipWakeTime = false;
         uint64_t m_nWake = 0;
         void UpdateCompareFlag(bool value, bool neg = false);
     };
@@ -68,6 +69,11 @@ namespace stories::scm
         uint64_t m_nClock = 0, m_nSteps = 0, m_nNextOwnerId = 1;
         float m_fTimeStep = 0.f;
         float GetScriptFrameStep() const;
+        static constexpr unsigned FramesPerSecond = 30;
+        static constexpr bool IsFrameBrief(unsigned ms)
+        {
+            return ms && ms < (1000u + FramesPerSecond - 1) / FramesPerSecond;
+        }
         unsigned AdvanceClock(unsigned elapsed);
         std::vector<std::unique_ptr<CRunningScript>> m_Active;
         std::function<void(CRunningScript&, const tScriptCommand&)> m_Before;
@@ -79,6 +85,7 @@ namespace stories::scm
         tScriptCommand ReadCommand(CRunningScript& t);
         u32 GetBranchTarget(const CRunningScript& t, int label) const;
         void ReturnFromCall(CRunningScript& t);
+        bool InterruptForDeathArrest(CRunningScript& thread, SCRIPT_VAR& missionFlag);
         enum Run
         {
             Continue,
@@ -118,6 +125,7 @@ namespace stories::scm
         std::set<std::pair<u32, u32>> m_Reported;
         std::string m_RejectReason;
         bool m_bFull = false;
+        std::function<void()> m_BeginFrame;
         std::function<bool()> m_CanSuspendWorker;
         std::map<u32, size_t> m_Unsupported;
         std::set<u32> m_Visited;
@@ -140,7 +148,8 @@ namespace stories::scm
         std::function<bool(CRunningScript&, const tScriptCommand&)> m_Dispatch;
         CTheScripts(const CScriptImage& im, std::ostream& out, eScriptMode mode);
         void Process(unsigned delta);
-        void ProcessFrame(unsigned elapsed);
+        // True only when the script scheduler consumed a frame.
+        bool ProcessFrame(unsigned elapsed);
         void PrintReport();
 
     private:

@@ -84,17 +84,9 @@ def load_lists(ctx, omit):
         default = default.replace(b'DATA\\' + name, b'UPDATE\\GTAVCS\\DATA\\' + name)
     (data / 'default.dat').write_bytes(default)
     info = json.loads((data / 'maps/index.json').read_text())
-    for script in ('gta_vcs', 'story'):
-        lines = [f'IMG UPDATE\\GTAVCS\\MODELS\\{key}.IMG' for key in ('GTA3', 'CITY', 'BAXTER', 'RADAR')]
-        lines += [r'IMG DATA\PATHS\CARREC.IMG',
-                  r'IMG UPDATE\GTAVCS\MODELS\STORY.IMG' if script == 'story' else r'IMG MODELS\CUTSCENE.IMG',
-                  'SPLASH loadsc2', r'IDE UPDATE\GTAVCS\DATA\MAPS\BAXTER.IDE']
-        if script == 'story':
-            lines.append(r'IDE UPDATE\GTAVCS\DATA\MAPS\STORY.IDE')
-        lines += [r'IDE UPDATE\GTAVCS\DATA\MAPS\CITY.IDE', *active, r'IPL UPDATE\GTAVCS\DATA\BAXTER.ZON',
-                  'SPLASH loadsc2', *['IPL UPDATE\\GTAVCS\\DATA\\MAPS\\' + s.upper() for s in info['ipl']],
-                  'SPLASH loadsc4']
-        (data / (script + '.dat')).write_text('\n'.join(lines) + '\n', 'ascii')
+    base = mission_pack.base_list(active, info['ipl'])
+    (data/'gta_vcs.dat').write_text(base, 'ascii')
+    (data/'story.dat').write_text(mission_pack.story_list(base), 'ascii')
     (data / 'baxter.zon').write_text('zone\nVCS, 3, -3000, -3000, -500, 3000, 3000, 500, 1, UNUSED\n'
                                     'BAXTER, 0, -3000, -3000, -500, 3000, 3000, 500, 1, BAXTER\nend\n', 'ascii')
     labels = dict(s.split('\t', 1) for s in ctx.labels.read_text('utf8').splitlines() if '\t' in s)

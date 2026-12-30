@@ -56,7 +56,17 @@ static void History(bool quick)
     Check(cursor.distance == 0 && (!quick || console.m_QuickBuffer == "draft"), "draft lost");
 
     console.System().RegisterCommand("car", "Spawn", [](const csys::String&) {}, csys::Arg<csys::String>("name"));
-    console.System().RegisterCommand("kill", "Test", [](const csys::String&) {}, csys::Arg<csys::String>("enemy"));
+    console.System().RegisterCommand("vn", "Vehicle", [](const csys::String&) {}, csys::Arg<csys::String>("name"));
+    console.System().RegisterCommand(
+        "wea", "Weather", [](const csys::String&) {}, csys::Arg<csys::String>("name"));
+    console.System().RegisterCommand("cars", "List vehicles", [] {});
+    std::vector<std::string> targets;
+    console.System().RegisterCommand(
+        "kill", "Test", [&](const csys::String& arg) { targets.push_back(arg.m_String); },
+        debug::tOptionalWord("enemy"));
+    for (auto line : {"kill enemy", "kill", "kill all", "kill  ", "kill enemy extra", "kill \"\""})
+        console.System().RunCommand(line);
+    Check(targets == std::vector<std::string>{"enemy", "", "all", "", "\"\""}, "optional argument parsing");
     console.System().RegisterCommand("stats", "Stats", [] {});
     console.System().RegisterCommand("strict", "Strict", [] {});
     console.m_Vehicles = {{"sabre", 272}, {"sanchez", 205}, {"pcj600", 212}, {"infernus", 270},
@@ -102,7 +112,11 @@ static void History(bool quick)
     erase();
     type("ca");
     press(ImGuiKey_Tab);
-    Check(text() == "car ", "unique command or argument separator");
+    Check(console.m_CompletedLine == "car ", "argument separator with competing command");
+    press(ImGuiKey_Tab);
+    Check(console.m_CompletedLine == "cars", "command cycling after separator");
+    press(ImGuiKey_Tab);
+    Check(text() == "car ", "command cycling back to a command with arguments");
     type("PCJ-");
     press(ImGuiKey_Tab);
     Check(text() == "car pcj600", "vehicle completion");
@@ -117,6 +131,15 @@ static void History(bool quick)
     Check(console.m_Matches == Names{"infernus"}, "missing live fragment preview");
     press(ImGuiKey_Tab);
     Check(text() == "car infernus", "fragment completion");
+    erase();
+    type("vn fern");
+    Check(console.m_Matches == Names{"infernus"}, "vn live preview");
+    press(ImGuiKey_Tab);
+    Check(text() == "vn infernus", "vn completion");
+    erase();
+    type("wea hur");
+    press(ImGuiKey_Tab);
+    Check(text() == "wea hurricane", "weather completion");
     erase();
     type("car sanhcez");
     press(ImGuiKey_Tab);
@@ -140,6 +163,14 @@ static void History(bool quick)
 int main()
 try
 {
+    using Console = debug::CDebugConsole;
+    Check(Console::Number("0", 6) == 0 && Console::Number("06", 6) == 6, "valid numbers");
+    for (auto value : {"-0", "-1", "", "7", "1t", "1.5", "99999999999999"})
+        Check(Console::Number(value, 6) == -1, "invalid number");
+    Check(Console::WeatherId("rAiNy", true) == 2 && Console::WeatherId("extra-sunny", false) == 4 &&
+              Console::WeatherId("7", true) == 7 && Console::WeatherId("hurricane", false) == -1 &&
+              Console::WeatherId("5", false) == -1 && Console::WeatherId("8", true) == -1,
+          "weather limits");
     debug::CFrameCounter fps;
     for (unsigned i = 0; i <= 60; ++i)
         Check(fps.Sample(1000 + (i * 1000 + 60) / 120) == (i < 60 ? 0 : 120), "frame sampling");

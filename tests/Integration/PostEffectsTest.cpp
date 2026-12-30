@@ -15,6 +15,94 @@ namespace
             throw std::runtime_error(message);
     }
 
+    void TestGraphics()
+    {
+        using namespace stories;
+        CGraphicsSettings liberty(eStory::LCS), vice(eStory::VCS);
+        Check(liberty.Style() == eVisualStyle::LcsPS2 && vice.Style() == eVisualStyle::VcsPS2 &&
+                  liberty.Options().m_Buildings == eVisualStyle::LcsPS2 &&
+                  liberty.Options().m_bTrails && liberty.Options().m_bBlur &&
+                  vice.Options().m_Buildings == eVisualStyle::VcsPS2,
+              "per-title PS2 defaults");
+        auto mixed = liberty.Options();
+        mixed.m_Buildings = eVisualStyle::VcsPSP;
+        liberty.Cycle(eGraphicsRow::Buildings, 3);
+        Check(liberty.Style() == eVisualStyle::Custom && liberty.Options() == mixed, "independent pipeline");
+        liberty.Cycle(eGraphicsRow::Blur, -1);
+        mixed.m_bBlur = false;
+        liberty.Cycle(eGraphicsRow::Trails, 1);
+        mixed.m_bTrails = false;
+        liberty.Cycle(eGraphicsRow::Timecycle, 1);
+        mixed.m_Timecycle = eTimecycleSource::VCS;
+        Check(liberty.Options() == mixed, "individual options");
+        auto fallback = mixed;
+        fallback.m_Timecycle = eTimecycleSource::LCS;
+        Check(liberty.Resolve(false) == fallback && liberty.Resolve(true) == mixed && liberty.Options() == mixed,
+              "missing foreign table leaves requested pipeline and source intact");
+        liberty.Select(eVisualStyle::SaPC);
+        vice.Cycle(eGraphicsRow::Correction, 1);
+        std::stringstream file;
+        liberty.Write(file);
+        vice.Write(file);
+        CGraphicsSettings l(eStory::LCS), v(eStory::VCS);
+        l.Read(file);
+        file.clear();
+        file.seekg(0);
+        v.Read(file);
+        Check(l.Style() == eVisualStyle::SaPC && l.Options() == CGraphicsSettings::Preset(eVisualStyle::SaPC) &&
+                  v.Style() == eVisualStyle::Custom && v.Options() == vice.Options(),
+              "separate active styles");
+        l.Select(eVisualStyle::Custom);
+        Check(l.Options() == mixed, "custom snapshot survives preset and restart");
+        std::istringstream invalid("[VCS]\nVisualStyle = Custom\nBuildingPipe = Custom\nTimecycle = Bad\n");
+        l.Read(invalid);
+        Check(l.Style() == eVisualStyle::LcsPS2, "absent section defaults");
+        invalid.clear();
+        invalid.seekg(0);
+        v.Read(invalid);
+        Check(v.Options() == tGraphicsOptions{}, "invalid options retain title defaults");
+        const auto path = "build/sandbox/update/gtalcs/data/timecyc.dat";
+        if (fs::exists(path))
+        {
+            CTimeCycle a, b;
+            a.LoadTimeCycle(path, eStory::LCS);
+            b.LoadTimeCycle("build/sandbox/update/gtavcs/data/timecyc.dat");
+            const auto& first = a.m_aTable.front();
+            Check(first[33] == 859 && first[34] == 30 && first[37] == 1.5f && first[47] == 0 && first[49] == 206 &&
+                      first[50] == 42 && first[53] == 80,
+                  "52-column LCS table");
+            Check(first[36] == 0 && first[54] == 64 && first[55] == .188f,
+                  "LCS camera parameters without VCS radiosity");
+            Check(std::any_of(a.m_aTable.begin(), a.m_aTable.end(), [](const auto& r) { return r[34] < 0; }),
+                  "signed fog");
+            Check(std::abs(a.Sample(5, .65f)[27] - 4.765f) < .001f &&
+                      std::abs(a.Sample(18, 1.f / 3.f)[27] + 11.03333f) < .001f,
+                  "LCS signed sun knots before interpolation");
+            const auto low = CCoronas::SunRadii(a.Sample(18, 0.f), .14f, eStory::LCS, 0);
+            Check(std::abs(low.core - 108.f) < .001f && std::abs(low.halo - 270.f) < .001f,
+                  "LCS fixed sun radius bypasses sprite size");
+            const auto morning = a.Sample(11, .09f);
+            const auto sun = CCoronas::SunRadii(morning, .74f, eStory::LCS, 197);
+            Check(std::abs(sun.halo - 231.57f) < .01f && std::abs(sun.core - 101.7519f) < .01f &&
+                      std::abs(CTimeCycle::SunDirection(1080.f, eStory::LCS).z - .140028f) < .0001f,
+                  "SLUS-21423 11:05 PINE registration and sunset orbit");
+            b.m_State.next = 2;
+            Check(b.Sample(0, 0, 0, &a, 1) == a.m_aTable[48] && b.m_State.next == 2,
+                  "visual table and host weather");
+            b.m_State.old = 2;
+            auto local = b.Sample(19, 0);
+            auto foreign = b.Sample(19, 0, 0, &a);
+            Check(local[33] == 1150 && local[34] == 10 && foreign[33] == 650 && foreign[34] == -136,
+                  "rain fog and far clip");
+            b.m_State.old = b.m_State.next = 7;
+            Check(b.Sample(19, 0, 0, &a) == b.Sample(19, 0), "title-specific weather stays local");
+            b.Palette(1, false);
+            Check(b.Sample(0, 0, 0, &a)[0] == b.m_aTable[145][0], "active game palette");
+            std::cout << "PASS 192 LCS samples and cross-title lighting\n";
+        }
+        std::cout << "PASS per-game PS2 defaults, independent settings and Custom reload\n";
+    }
+
     // A uniform input removes texture filtering from the reference calculation.
     // Each GS sprite still truncates before the next one reads its result.
     DWORD ReferencePixel(const stories::CTimeCycle::Row& row, DWORD input = 0x406890)
@@ -58,7 +146,8 @@ namespace
                                                                 &pixels, nullptr)),
               "readback allocation");
         stories::CTimeCycle::Row row{};
-        bool trails = true, sanAndreas = false, grade = false;
+        stories::tGraphicsOptions graphics;
+        bool sanAndreas = false, grade = false;
         auto frame = [&](unsigned ms, DWORD colour, int area = 0, bool cutscene = false, bool split = false)
         {
             Check(SUCCEEDED(device->ColorFill(target.Get(), nullptr, colour)), "fill");
@@ -71,7 +160,7 @@ namespace
                       SUCCEEDED(device->BeginScene()),
                   "begin scene");
             bool rendered = sanAndreas ? post.RenderTrails(device, ms, area, cutscene)
-                                       : post.Render(device, row, ms, area, cutscene, trails);
+                                       : post.Render(device, row, ms, area, cutscene, graphics);
             if (grade)
                 Check(post.GradeDisplay(device), "YCbCr correction pass");
             Check(SUCCEEDED(device->EndScene()) && rendered, "render");
@@ -100,10 +189,12 @@ namespace
             Check(SUCCEEDED(device->ColorFill(target.Get(), nullptr, 0x404040)) &&
                       SUCCEEDED(device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE)) &&
                       SUCCEEDED(device->BeginScene()) && post.DrawSecurityCamera(device, ms) &&
-                      SUCCEEDED(device->EndScene()), "security camera render");
+                      SUCCEEDED(device->EndScene()),
+                  "security camera render");
             DWORD blend{};
             Check(SUCCEEDED(device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend)) && !blend &&
-                      SUCCEEDED(device->GetRenderTargetData(target.Get(), pixels.Get())), "camera state restore");
+                      SUCCEEDED(device->GetRenderTargetData(target.Get(), pixels.Get())),
+                  "camera state restore");
             return pixel(mid);
         };
         const auto initial = security(0);
@@ -144,16 +235,70 @@ namespace
         post.ClearHistory();
         frame(730, 0, 0, false, true);
         Check(pixel(mid + width / 160) > 0 && !pixel(mid + width / 64), "PS2 displacement");
-        trails = false;
+        graphics.m_bTrails = false;
+        graphics.m_bBlur = false;
         row[36] = 32;
         row[47] = 64;
         frame(740, 0x808080);
-        Check(pixel(mid) == 0x9f8080, "Trails off preserves tint without radiosity or history");
+        Check(pixel(mid) == 0x9f8080, "both switches off preserve tint");
         frame(750, 0, 0, false, true);
-        Check(!pixel(mid + 1), "Trails off skips displacement");
-        trails = true;
+        Check(!pixel(mid + 1), "Blur off skips displacement");
+        graphics.m_bBlur = true;
+        frame(751, 0);
+        Check(!pixel(mid / 2), "Blur on starts with clean history");
+        frame(752, 0, 0, false, true);
+        Check(pixel(mid + width / 160) > 0, "Blur without Trails displaces");
+        frame(753, 0);
+        Check(pixel(mid / 2) > 0, "Blur without Trails carries frame history");
+        frame(753, 0x808080);
+        graphics.m_bTrails = true;
+        frame(754, 0);
+        Check(pixel(mid) > 0, "glow change alone preserves Blur history");
+        graphics.m_bBlur = false;
+        graphics.m_bTrails = true;
+        graphics.m_Filter = stories::eColourFilter::Off;
+        frame(754, 0x808080);
+        Check(pixel(mid) == 0xbfbfbf, "Trails alone adds glow");
+        frame(755, 0);
+        Check(!pixel(mid), "Trails without Blur has no history");
+        graphics.m_bTrails = false;
+        frame(756, 0x808080);
+        Check(pixel(mid) == 0x808080, "filter off");
+        graphics.m_Filter = stories::eColourFilter::LeedsPSP;
+        frame(757, 0x808080);
+        Check(pixel(mid) == 0x608080, "PSP subtractive filter");
+        graphics.m_Filter = stories::eColourFilter::SaPC;
+        frame(758, 0x808080);
+        Check(pixel(mid) == 0x808080, "SA native filter must not be applied a second time");
+        graphics = {};
+        graphics.m_Timecycle = stories::eTimecycleSource::LCS;
+        graphics.m_bBlur = graphics.m_bTrails = false;
+        frame(759, 0x808080);
+        Check(pixel(mid) == 0x9f8080, "LCS additive camera tint independent of Blur");
+        graphics = stories::CGraphicsSettings::Preset(stories::eVisualStyle::LcsPS2);
+        row[36] = 0;
+        row[54] = 64;
+        row[55] = .188f;
+        post.ClearHistory();
+        frame(759, 0x808080);
+        const auto liberty = pixel(mid);
+        Check((liberty & 255) >= 124 && (liberty & 255) <= 128 && (liberty >> 16) > 150,
+              "LCS camera displaces and tints once");
         frame(760, 0);
-        Check(!pixel(mid / 2), "Trails on starts with clean history");
+        Check((pixel(mid) & 255) == 13, "LCS camera alpha floor");
+        graphics.m_bBlur = false;
+        frame(760, 0);
+        Check(!pixel(mid), "LCS Trails retains no history with Blur off");
+        row[47] = 149;
+        row[48] = 49;
+        graphics.m_Filter = stories::eColourFilter::LeedsPSP;
+        frame(760, 0xff7700);
+        Check(pixel(mid) == 0xef7400, "LCS sunset keeps a warm core using the PSP filter");
+        row[47] = 64;
+        row[48] = 0;
+        graphics = {};
+        frame(760, 0);
+        Check(!pixel(mid / 2), "no stale history after switching");
         sanAndreas = true;
         frame(770, 0x808080);
         Check(pixel(mid) == 0x808080, "SA native colour preserved");
@@ -164,7 +309,7 @@ namespace
         sanAndreas = false;
         row = {};
         grade = true;
-        trails = false;
+        graphics.m_bTrails = graphics.m_bBlur = false;
         frame(795, 0);
         Check(pixel(mid) == 0x101010, "YCbCr black pedestal");
         frame(800, 0x2060a0);
@@ -173,7 +318,7 @@ namespace
         Check(pixel(mid) == 0xed6600, "YCbCr golden halo and final RGB clipping");
         frame(810, 0x808080);
         Check(pixel(mid) == 0x7e7e7e, "YCbCr neutral grey");
-        trails = true;
+        graphics.m_bTrails = graphics.m_bBlur = true;
         frame(820, 0x2060a0);
         Check(pixel(mid) == 0x1867b6, "YCbCr with Trails");
         grade = false;
@@ -201,7 +346,8 @@ namespace
         Check(std::abs(sun.core - 184.4976f) < .001f && std::abs(sun.halo - 346.8f) < .001f && dawn[21] == 255 &&
                   dawn[22] == 255 && dawn[23] == 0 && dawn[24] == 219 && dawn[25] == 109 && dawn[26] == 0,
               "SkyGfx-VCS EXTRASUNNY 06:00 coronas");
-        Check(stories::CCoronas::SunRadii(dawn, -.2f).core == 0.f && stories::CCoronas::SunRadii(dawn, 0.f).core > 0.f &&
+        Check(stories::CCoronas::SunRadii(dawn, -.2f).core == 0.f &&
+                  stories::CCoronas::SunRadii(dawn, 0.f).core > 0.f &&
                   stories::CCoronas::SunRadii(dawn, 0.f).halo == 0.f,
               "sun horizon gates");
         Check(std::abs(stories::CCoronas::SunScale(640.f, 70.f, 70.f, 150.f) - 3.2f) < .001f &&
@@ -251,6 +397,7 @@ int main()
 {
     try
     {
+        TestGraphics();
         HWND window = CreateWindowA("STATIC", "VCS post effects test", WS_POPUP, 0, 0, 640, 448, nullptr, nullptr,
                                     GetModuleHandleA(nullptr), nullptr);
         Check(window != nullptr, "hidden window");

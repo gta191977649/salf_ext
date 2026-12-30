@@ -46,10 +46,10 @@ namespace stories::install
         PrepareFiles(profile, "MPACK/MPACK4", MissionPackFiles);
     }
 
-    void PrepareLcsBootstrap(const fs::path& profile, const fs::path& root)
+    void PrepareLcsBootstrap(const fs::path& profile, const fs::path& scriptPath, const fs::path& textPath)
     {
-        const auto script = SmallFile(root / ".install/host/scr.scm");
-        const auto text = SmallFile(root / ".install/host/text.gxt");
+        const auto script = SmallFile(scriptPath);
+        const auto text = SmallFile(textPath);
         const tMissionPackFile files[] = {{"SCR.SCM", script}, {"TEXT.GXT", text}};
         PrepareFiles(profile, "MPACK/MPACK5", files);
     }

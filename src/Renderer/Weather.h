@@ -1,9 +1,10 @@
 #pragma once
 #include "Platform/SA/ScriptEngine.h"
 #include "Renderer/TimeCycle.h"
+#include "Renderer/GraphicsSettings.h"
 namespace stories
 {
-    // Apply the VCS time cycle to the active SA world.
+    // The active title owns weather progression even with another visual table.
     extern "C" const char* VcsClimatePath();
     class CWeather : public CTimeCycle
     {
@@ -33,11 +34,20 @@ namespace stories
         unsigned m_nDrunkStart = 0, m_nDrunkCycle = 0;
         void SetDrunkEffect(int level);
         int m_nPrevWeather = -1, m_nPrevHour = -1, m_nPrevPalette = -2;
-        bool m_bUpdated = false;
-        void Initialise(std::ostream& log);
+        bool m_bUpdated = false, m_bNativePreset = false;
+        eStory m_Story = eStory::VCS;
+        tGraphicsOptions m_Graphics{};
+        std::unique_ptr<CTimeCycle> m_Foreign;
+        void Initialise(std::ostream& log, eStory story);
+        const CTimeCycle* VisualTable() const;
+        eStory Sky() const;
+        void ReadHostColours(const Colours& colours);
+        void ApplyStoryColours(int hour, float f, float underwater, float transition, Colours& colours);
         void Set(sa::CScriptEngine& sa, int id, bool now);
         void Restore(sa::CScriptEngine& sa);
         static float HourFraction();
+        float Transition() const;
+        float Wind() const;
         void Apply(sa::CScriptEngine& sa, std::ostream& log);
         void Directional();
     };

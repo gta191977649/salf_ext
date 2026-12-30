@@ -13,7 +13,7 @@ Select the title from SALF's New Game menu. VCS uses MPACK4. [LCS installation](
 | [Platform/SA](../src/Platform/SA) | Translate to SA's command enum, call the engine and collect outputs. Native addresses stay here. |
 | [Frontend](../src/Frontend/Frontend.cpp) | Find free SALF rows, serialize preparation and join the worker. Activate the selected mission pack on the game thread after verification. |
 
-Both games use `SALF.STORIES.asi`. The early display helper `VCSDisplay.asi` and VCS Mod Loader plugin keep their existing interfaces. The VCS save tag, pack ID and `update/gtavcs` layout stay unchanged. LCS owns its assets under `update/gtalcs`. The menu diagnostic creates no world, player or save. The [story test](lcs-conversion.md#verification) mounts the converted world and lets the original script request a player.
+Both games use `SALF.STORIES.asi`. The early display helper `VCSDisplay.asi` and the Mod Loader plugin keep their existing interfaces. [Resource discovery](resource-loading.md) identifies each game by its own `data/gta.dat`. VCS retains its save tag and pack ID. The menu diagnostic creates no world, player or save. The [story test](lcs-conversion.md#verification) mounts the converted world and lets the original script request a player.
 
 ## Preparing scripts
 
@@ -29,6 +29,17 @@ ninja scm
 ```
 
 With the existing VCS pack installed, run `ninja test-stories`. It compares all 101 VCS and 118 LCS original segments with their on-demand reads. These are segment counts. The tests also cover invalid layouts, source ID collisions, negation, output validation, fixed-width names and strict stops. The offline VM has no SA services. Its first LCS host request stops at `0431`.
+
+## Session changes and debug output
+
+The [pause menu](test-build.md#switching-between-stories-games) stages the target package before confirmation.
+Cross-title starts request a full SALF world reload. The final camera restart creates a new session once
+the target bootstrap has run. The existing VCS script-only restart is available for an unchanged VCS world.
+
+[DebugMenu.cpp](../src/Debug/DebugMenu.cpp) uses the active script image for names and semantic operations
+for creation events. A returned handle of -1 produces a warning. Commands without a handle produce no creation
+confirmation. The FPS counter belongs to the presentation callback and keeps its setting across games.
+Radio and weather controls are available only when the VCS services are active.
 
 ## Checking the sandbox
 

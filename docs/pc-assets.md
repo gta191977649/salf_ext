@@ -20,7 +20,7 @@ See [Disc conversion](iso-conversion.md) for dependencies and validation.
 
 | Relative path | Contents |
 |---|---|
-| `data/gta_vcs.dat`, `data/default.dat`, `data/maps` | Load lists, models, placements, interiors, and entrances |
+| [`data/gta.dat`](resource-loading.md), `data/default.dat`, `data/maps` | Load lists, models, placements, interiors, and entrances |
 | `data/main.scm`, `data/script/missions.sha256` | Original script and checksums for 101 segments loaded through the original mission table |
 | `data/timecyc.dat`, `data/weather.dat` | VCS colors, weather sequence, and wind |
 | `models/gta3.img`, `models/gta3.dir` | Characters, vehicles, weapons, and textures. The IMG has an SA VER2 index. The DIR supports tools that read VC sectors. |

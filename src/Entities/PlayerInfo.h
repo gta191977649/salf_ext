@@ -1,4 +1,5 @@
 #pragma once
+#include "Entities/Stats.h"
 #include <string>
 #include <cstdint>
 namespace stories
@@ -28,6 +29,7 @@ namespace stories
         uint32_t m_nLargestEmpireEarning = 0, m_nEmpireEarnings = 0;
         tDrivingStats m_Driving;
         tEmpireStats m_Empire;
+        tActivityStats m_Activities;
         unsigned m_nOutfitChanges = 0;
         std::uint16_t m_nUnlockedCostumes = 0;
         std::string m_Outfit = "PLR";

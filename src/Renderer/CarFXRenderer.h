@@ -1,12 +1,14 @@
 #pragma once
 #include "Renderer/PipelineCommon.h"
+#include "Renderer/GraphicsSettings.h"
 
 namespace stories
 {
     class CCarFXRenderer : public CPipelineCommon
     {
     public:
-        bool Render(IDirect3DDevice9* device, const tMesh& mesh, const CTimeCycle::Row& time);
+        bool Render(IDirect3DDevice9* device, const tMesh& mesh, const CTimeCycle::Row& time,
+                    const tGraphicsOptions& graphics = {});
         bool Capture(IDirect3DDevice9* device);
         void Close();
         static float ReflectionAlpha(float coefficient);

@@ -51,9 +51,16 @@ namespace stories
         {
             if (g.from != m_World.m_nArea)
                 continue;
-            CVector center = g.entry + CVector{0, 0, 1.f};
-            if ((center - eye).GetLength() >= 40.f || !IsEntryExitActive(g))
+            if ((g.entry - eye).GetLength() >= 40.f || !IsEntryExitActive(g))
                 continue;
+            // Some PS2 triggers specify actor height and others floor height.
+            // A second metre above actor height puts the cone inside a lintel.
+            CVector center = g.entry;
+            bool hit = false;
+            const float floor = reinterpret_cast<float(__cdecl*)(float, float, float, bool*, u8**)>(
+                sa::addr::FindGroundZFor3DCoord)(center.x, center.y, center.z + .25f, &hit, nullptr);
+            if (hit && floor <= center.z + .1f && floor > center.z - 1.8f)
+                center.z = floor + 1.f;
             if (!reinterpret_cast<bool(__thiscall*)(void*, const CVector&, float)>(sa::addr::IsSphereVisible)(
                     reinterpret_cast<void*>(sa::addr::TheCamera), center, 1.f))
                 continue;
@@ -107,6 +114,37 @@ namespace stories
             }
     }
 
+    static bool FindLanding(const CEntryExitManager::Gate& gate, CVector& landing)
+    {
+        const auto ground = reinterpret_cast<float(__cdecl*)(float, float, float, bool*, u8**)>(
+            sa::addr::FindGroundZFor3DCoord);
+        // The converter offsets the destination two metres from the return
+        // trigger. A closed shell or a stair can occupy part of that offset.
+        const float radians = gate.heading * .0174532925f;
+        const CVector forward{-std::sin(radians), std::cos(radians), 0.f};
+        const CVector side{forward.y, -forward.x, 0.f};
+        constexpr float reach = 1.8f;
+        for (const float distance : {0.f, .5f, 1.f, 1.5f})
+        {
+            for (const auto& direction : {forward * -1.f, forward, side, side * -1.f})
+            {
+                auto point = gate.land + direction * distance;
+                bool hit = false;
+                const float start = point.z + reach;
+                const float floor = ground(point.x, point.y, start, &hit, nullptr);
+                // A ray starting inside a solid can report its own origin.
+                if (hit && floor < start - .01f && floor > point.z - reach)
+                {
+                    landing = {point.x, point.y, floor};
+                    return true;
+                }
+                if (!distance)
+                    break;
+            }
+        }
+        return false;
+    }
+
     const CEntryExitManager::Gate* CEntryExitManager::CrossGate(CVector p, bool automatic, const Gate* before)
     {
         if (automatic && m_pLandingGate)
@@ -136,16 +174,12 @@ namespace stories
             }
             auto prev = m_World.m_nArea;
             m_World.SelectArea(g.to, g.land);
-            bool hit = false;
-            u8* surface = nullptr;
-            float z = reinterpret_cast<float(__cdecl*)(float, float, float, bool*, u8**)>(
-                sa::addr::FindGroundZFor3DCoord)(g.land.x, g.land.y, g.land.z + 1.8f, &hit, &surface);
+            CVector landing;
             m_nLastGate = m_World.m_Scripts.m_VM.m_nClock;
-            if (!hit || std::abs(z - g.land.z) > 1.8f)
+            if (!FindLanding(g, landing))
             {
-                m_World.m_Scripts.m_Log << "ENEX rejected unsafe landing " << g.name << " hit=" << hit
-                                        << " z=" << z << " expected=" << g.land.z << "\n"
-                                        << std::flush;
+                m_World.m_Scripts.m_Log << "ENEX rejected unsafe landing " << g.name
+                                        << " expected=" << g.land.z << "\n" << std::flush;
                 m_World.SelectArea(prev, p);
                 return nullptr;
             }
@@ -157,12 +191,13 @@ namespace stories
                 m_World.m_bInteriorRadarHidden = false;
                 m_World.UpdateRadar();
             }
-            m_World.PlacePed(m_World.m_Player.m_nActor, {g.land.x, g.land.y, z});
+            m_World.PlacePed(m_World.m_Player.m_nActor, landing);
+            OnScriptPlacement(m_World.GetPosition(m_World.m_Player.m_nActor));
             m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEADING, m_World.m_Player.m_nActor,
                                                   g.heading);
             m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAMERA_BEHIND_PLAYER);
             m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
-            m_World.m_Scripts.m_Log << "ENEX " << g.name << " area=" << m_World.m_nArea << " floor=" << z << "\n"
+            m_World.m_Scripts.m_Log << "ENEX " << g.name << " area=" << m_World.m_nArea << " floor=" << landing.z << "\n"
                                     << std::flush;
             return &g;
         }

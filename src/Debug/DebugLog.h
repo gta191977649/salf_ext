@@ -13,7 +13,7 @@ namespace stories::debug
         static void Error(std::string_view message);
         static void Created(std::string_view element);
         static void Forward(std::string_view line);
-        static void Drain(CDebugFeed& feed, std::uint64_t now);
+        static void Drain(CDebugFeed& feed, std::uint64_t now, bool live = true);
 
         // Mirror complete runtime lines without changing the original file output.
         class CBuffer final : public std::streambuf

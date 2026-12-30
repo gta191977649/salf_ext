@@ -223,16 +223,22 @@ namespace stories::install
         }
     }
 
-    std::string ScriptText(Text main, const Text& extra)
+    std::string ScriptText(Text main, const Text& extra, std::map<std::string, int>* lengths)
     {
         for (auto& [k, v] : extra)
             main[k] = v;
+        if (lengths)
+            lengths->clear();
         const Text keys = {{"VEEE", "F / ENTER"},  {"VEACC", "W"},     {"VEBRK", "S"},    {"SWIMD", "W A S D"},
                            {"PEDSPRINT", "SPACE"}, {"VECRS", "[ / ]"}, {"VEHB", "S"},     {"VELL", "Q"},
                            {"VELR", "E"},          {"VEWEP", "LMB"},   {"VEWEI", "W / S"}};
         std::string out;
         for (auto& [k, v] : main)
         {
+            // 040F counts the original 16-bit units. GxtTable emits exactly one
+            // byte per unit before PC key expansion and whitespace folding.
+            if (lengths)
+                lengths->emplace(k, int(v.size()));
             if (k.empty() || v.empty() ||
                 !std::all_of(k.begin(), k.end(), [](unsigned char c) { return isalnum(c) || c == '_'; }))
                 continue;

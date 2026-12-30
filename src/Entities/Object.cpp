@@ -13,7 +13,7 @@ namespace stories
         m_nSceneryDelay = 0;
     }
 
-    void CObject::UpdateScenery(int area, unsigned dt, std::ostream& log)
+    void CObject::UpdateScenery(int area, int sharedArea, unsigned dt, std::ostream& log)
     {
         using namespace sa::addr;
         // Map furniture is streamed between CDummyObject and CObject. Use
@@ -53,7 +53,9 @@ namespace stories
         for (int i = 0; i < size; ++i)
         {
             auto item = base + i * ObjectStride;
-            if ((slots[i] & 128) || item[ObjectSource] != 1 || item[0x2F] != area || !(item[0x1C] & 0x81))
+            if ((slots[i] & 128) || item[ObjectSource] != 1 || !(item[0x1C] & 0x81))
+                continue;
+            if (item[EntityAreaOffset] != area && !(area == sharedArea && item[EntityAreaOffset] == 13))
                 continue;
             const auto dummy = *reinterpret_cast<void**>(item + ObjectDummy);
             if (!dummy)

@@ -24,11 +24,13 @@ namespace stories
         Require(m_Player.m_nActor > 0, "invalid ped");
         a.at(4).Set(m_Player.m_nActor);
         m_Player.m_bSpawned = true;
-        m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, 9);
+        const int playerModel = m_ModelInfo.GetModelId(0);
+        Require(playerModel > 0, "Missing player model");
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, playerModel);
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
-        Require(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, 9), "Victor did not stream");
+        Require(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, playerModel), "Victor did not stream");
         m_Scripts.m_Log << "HOST Victor streamed\n" << std::flush;
-        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_MODEL, m_Player.m_nPlayer, 9);
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_MODEL, m_Player.m_nPlayer, playerModel);
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_PLAYER_CHAR, m_Player.m_nPlayer, sa::tScriptOutput{0});
         m_Player.m_nActor = m_ScriptEngine.GetResult();
         a.at(4).Set(m_Player.m_nActor);
@@ -62,8 +64,194 @@ namespace stories
             Require(ped > 0, "Invalid LCS player character");
             return ped;
         };
+        // LCS player arguments are slots. Lower only that operand, preserving all SCM outputs.
+        auto playerAsChar = [&](scm::eOperation operation, size_t index)
+        {
+            if (IsVcs() || !IsScriptPlayer(a.at(index).AsInt()))
+                return false;
+            auto translated = command;
+            translated.args[index] = {scm::SCRIPT_VAR(m_Player.m_nActor)};
+            translated.operation = operation;
+            return ProcessWorldCommands(thread, translated);
+        };
         switch (command.operation)
         {
+        case FreezeAllPlayerFollowers:
+            if (!IsScriptPlayer(a[0].AsInt()))
+                return false;
+            for (const auto& [ped, state] : m_Peds.m_State)
+                if (state.leader == m_Player.m_nActor && IsPedValid(ped))
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CHAR_POSITION, ped, a[1].AsInt());
+            return true;
+        case IsPlayerPressingHorn:
+            if (!IsScriptPlayer(a[0].AsInt()))
+                return false;
+            thread.UpdateCompareFlag(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_PRESSING_HORN,
+                                                                   m_Player.m_nPlayer), command.neg);
+            return true;
+        case HasSpecialCharacterLoaded:
+        {
+            const int slot = a[0].AsInt();
+            if (slot < 1 || slot > 21)
+                return false;
+            const int model = m_ModelInfo.GetModelId(109 + slot - 1);
+            thread.UpdateCompareFlag(model >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model),
+                                     command.neg);
+            return true;
+        }
+        case IsPlayerHealthGreater:
+            return playerAsChar(IsCharHealthGreater, 0);
+        case SetCharObjGotoPlayerOnFoot:
+            return playerAsChar(SetCharObjGotoCharOnFoot, 1);
+        case CharLookAtPlayerAlways:
+            return playerAsChar(CharLookAtCharAlways, 1);
+        case IsPlayerStopped:
+            return playerAsChar(IsCharStopped, 0);
+        case LocateStoppedPlayerOnFoot3D:
+            return playerAsChar(LocateStoppedCharOnFoot3d, 0);
+        case StoreCarPlayerIsIn:
+            return playerAsChar(StoreCarCharIsIn, 0);
+        case LocatePlayerAnyMeans2D:
+            return playerAsChar(LocateCharAnyMeans2d, 0);
+        case IsPlayerInArea2D:
+            return playerAsChar(IsCharInArea2d, 0);
+        case IsPlayerInAreaOnFoot2D:
+            return playerAsChar(IsCharInAreaOnFoot2d, 0);
+        case IsPlayerInArea3D:
+            return playerAsChar(IsCharInArea3d, 0);
+        case IsPlayerInAreaOnFoot3D:
+            return playerAsChar(IsCharInAreaOnFoot3d, 0);
+        case IsPlayerInAreaInCar3D:
+            return playerAsChar(IsCharInAreaInCar3d, 0);
+        case LocatePlayerOnFoot3D:
+            return playerAsChar(LocateCharOnFoot3d, 0);
+        case LocatePlayerInCar3D:
+            return playerAsChar(LocateCharInCar3d, 0);
+        case LocatePlayerAnyMeans3D:
+            return playerAsChar(LocateCharAnyMeans3d, 0);
+        case LocatePlayerOnFoot2D:
+            return playerAsChar(LocateCharOnFoot2d, 0);
+        case LocatePlayerAnyMeansChar2D:
+            return playerAsChar(LocateCharAnyMeansChar2d, 0);
+        case LocateStoppedPlayerInCar3D:
+            return playerAsChar(LocateStoppedCharInCar3d, 0);
+        case LocatePlayerAnyMeansChar3D:
+            return playerAsChar(LocateCharAnyMeansChar3d, 0);
+        case HasCharSpottedPlayer:
+            return playerAsChar(HasCharSpottedChar, 1);
+        case SetPlayerAmmo:
+            return playerAsChar(SetCharAmmo, 0);
+        case GiveWeaponToPlayer:
+            return playerAsChar(GiveWeaponToChar, 0);
+        case TurnPlayerToFaceCoord:
+            return playerAsChar(TurnCharToFaceCoord, 0);
+        case SetCharObjKillPlayerOnFoot:
+            return playerAsChar(SetCharObjKillCharOnFoot, 1);
+        case SetCharObjKillPlayerAnyMeans:
+            return playerAsChar(SetCharObjKillCharAnyMeans, 1);
+        case SetCharObjFleePlayerOnFootAlways:
+            return playerAsChar(SetCharObjFleeCharOnFootAlways, 1);
+        case TieCharToPlayer:
+            return playerAsChar(TieChar, 1);
+        case LocatePlayerAnyMeansCar2D:
+            return playerAsChar(LocateCharAnyMeansCar2d, 0);
+        case LocatePlayerInCarCar2d:
+            return playerAsChar(LocateCharInCarCar2d, 0);
+        case TurnCharToFacePlayer:
+            return playerAsChar(TurnCharToFaceChar, 1);
+        case SetPlayerHealth:
+            return playerAsChar(SetCharHealth, 0);
+        case PlayerLookAtCharAlways:
+            return playerAsChar(CharLookAtCharAlways, 0);
+        case IsCurrentPlayerWeapon:
+            return playerAsChar(IsCurrentCharWeapon, 0);
+        case IsPlayerShooting:
+            return playerAsChar(IsCharShooting, 0);
+        case WarpPlayerIntoCar:
+            return playerAsChar(WarpCharIntoCar, 0);
+        case GetAmmoInPlayerWeapon:
+            return playerAsChar(GetAmmoInCharWeapon, 0);
+        case IsPlayerSittingInCar:
+            return playerAsChar(IsCharSittingInCar, 0);
+        case IsPlayerTargettingChar:
+            return playerAsChar(IsCharTargettingChar, 0);
+        case HasPlayerGotWeapon:
+            return playerAsChar(HasCharGotWeapon, 0);
+        case IsPlayerStillAlive:
+        case IsPlayerDead:
+            if (!IsScriptPlayer(a.at(0).AsInt()))
+                return false;
+            thread.UpdateCompareFlag(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_DEAD, m_Player.m_nPlayer)
+                                         == (command.operation == IsPlayerDead),
+                                     command.neg);
+            return true;
+        case VcsMakePlayerFireProof:
+            // SLUS 2D5B50 reads only a boolean and uses the focused player.
+            if (!m_Player.m_bSpawned)
+                return false;
+            m_PlayerRules.Preserve(sa::addr::FireProof);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_MAKE_PLAYER_FIRE_PROOF, m_Player.m_nPlayer,
+                                          int(a[0].AsInt() != 0));
+            return true;
+        case SetPlayerUnlimitedBreath:
+            // 2D6058 sets CPlayerInfo +164. At 1F30CC this prevents the
+            // water meter from reaching the drowning check (02F9, 4199B0).
+            if (!IsScriptPlayer(a[0].AsInt()))
+                return false;
+            m_PlayerRules.SetUnlimitedBreath(a[1].AsInt() != 0);
+            return true;
+        case IncreasePlayerMaxHealth:
+        case IncreasePlayerMaxArmour:
+        {
+            if (!IsScriptPlayer(a[0].AsInt()))
+                return false;
+            const bool health = command.operation == IncreasePlayerMaxHealth;
+            // Both releases add the low byte and refill the affected attribute.
+            m_PlayerRules.Preserve(health ? sa::addr::MaxHealth : sa::addr::MaxArmour);
+            m_ScriptEngine.ExecuteCommand(health ? sa::COMMAND_INCREASE_PLAYER_MAX_HEALTH
+                                                  : sa::COMMAND_INCREASE_PLAYER_MAX_ARMOUR,
+                                          m_Player.m_nPlayer, int(u8(a[1].AsInt())));
+            return true;
+        }
+        case MakePlayerFireProof:
+        case SetPlayerNeverGetsTired:
+            if (!IsScriptPlayer(a.at(0).AsInt()))
+                return false;
+            m_PlayerRules.Preserve(command.operation == MakePlayerFireProof ? sa::addr::FireProof
+                                                                            : sa::addr::InfiniteSprint);
+            m_ScriptEngine.ExecuteCommand(command.operation == MakePlayerFireProof ? sa::COMMAND_MAKE_PLAYER_FIRE_PROOF
+                                                                                  : sa::COMMAND_SET_PLAYER_NEVER_GETS_TIRED,
+                                          m_Player.m_nPlayer, a[1].AsInt());
+            return true;
+        case AddArmourToPlayer:
+            return playerAsChar(AddArmourToChar, 0);
+        case SetGetOutOfJailFree:
+            if (!IsScriptPlayer(a.at(0).AsInt()))
+                return false;
+            *reinterpret_cast<bool*>(sa::addr::GetOutOfJailFree) = a[1].AsInt() != 0;
+            return true;
+        case RestartCriticalMission:
+        {
+            const auto at = ResolveScriptGround({a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()});
+            reinterpret_cast<void(__cdecl*)(const CVector&, float)>(sa::addr::OverrideNextRestart)(at, a[3].AsFloat());
+            reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::PlayerFailedCriticalMission)(
+                reinterpret_cast<void*>(sa::addr::PlayerPed));
+            return true;
+        }
+        case UnloadSpecialCharacter:
+        {
+            const auto index = a.at(0).AsInt();
+            if (index < 1 || index > 21)
+                return false;
+            const auto slot = 109 + index - 1;
+            if (auto it = m_ModelInfo.m_Models.find(slot); it != m_ModelInfo.m_Models.end())
+            {
+                ReleaseMissionModel(it->second, thread.m_nOwnerId);
+                if (!m_MissionModels.contains(it->second))
+                    m_ModelInfo.m_Models.erase(it);
+            }
+            return true;
+        }
         case LoadSpecialCharacter:
         {
             const auto& name = a.at(1).val.str;
@@ -180,26 +368,17 @@ namespace stories
         case IsPlayerInCar:
         case ClearWantedLevel:
         case IsPlayerInAngledArea3D:
-        case LocatePlayerAnyMeans2D:
         case StoreWantedLevel:
         case IsPlayerInTaxi:
         case IsPlayerInBoat:
         case IsPlayerFlying:
         case IsPlayerOnFoot:
         case CanPlayerStartMission:
-        case IsPlayerInArea2D:
-        case IsPlayerInAreaOnFoot2D:
         case IsPlayerInZone:
         case GetPlayerHeading:
         case IsPlayerInModel:
         case IsPlayerOnBike:
         case StorePlayerCarNoSave:
-        case LocatePlayerAnyMeans3D:
-        case IsPlayerInAreaInCar3D:
-        case IsPlayerInArea3D:
-        case IsPlayerInAreaOnFoot3D:
-        case LocatePlayerInCar3D:
-        case LocatePlayerOnFoot3D:
         case PoliceIgnorePlayer:
         case IsPlayerInAnyCar:
         case GetPlayerCoordinates:
@@ -229,11 +408,10 @@ namespace stories
             }
             else
             {
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CURRENT_CHAR_WEAPON, m_Player.m_nActor,
-                                              sa::tScriptOutput{0});
-                type = m_ScriptEngine.GetResult();
+                type = CurrentWeaponType(m_Player.m_nActor);
             }
-            const int weapon = CWeapon::ToLiberty(type);
+            const int weapon = type == 55 ? CWeapon::ToLiberty(type)
+                                          : m_ModelInfo.WeaponSource(m_Player.m_nActor, type);
             if (weapon < 0)
                 return false;
             a[1].Set(weapon);
@@ -242,9 +420,19 @@ namespace stories
         case SetCurrentPlayerWeapon:
         {
             const int type = CWeapon::FromLiberty(a[1].AsInt());
-            if (type < 0 || type == 55)
+            if (type < 0)
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, m_Player.m_nActor, type);
+            // LCS selects only an owned slot. The stored weapon can be UNIDENTIFIED after driving.
+            for (int slot = 0; slot < 13; ++slot)
+            {
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_WEAPON_IN_SLOT, m_Player.m_nActor, slot + 1,
+                                              sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
+                if (m_ScriptEngine.GetResult() == type && m_ModelInfo.WeaponSource(m_Player.m_nActor, type, slot) == a[1].AsInt())
+                {
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, m_Player.m_nActor, type);
+                    break;
+                }
+            }
             break;
         }
         case WarpPlayerFromCarToCoord:
@@ -325,19 +513,6 @@ namespace stories
             thread.UpdateCompareFlag(m_ScriptEngine.ExecuteCommand(op, m_Player.m_nActor), command.neg);
             break;
         }
-        case LocatePlayerAnyMeans2D:
-        case IsPlayerInArea2D:
-        case IsPlayerInAreaOnFoot2D:
-        {
-            const auto op = command.operation == LocatePlayerAnyMeans2D ? sa::COMMAND_LOCATE_CHAR_ANY_MEANS_2D
-                            : command.operation == IsPlayerInArea2D     ? sa::COMMAND_IS_CHAR_IN_AREA_2D
-                                                                        : sa::COMMAND_IS_CHAR_IN_AREA_ON_FOOT_2D;
-            thread.UpdateCompareFlag(m_ScriptEngine.ExecuteCommand(op, m_Player.m_nActor, a[1].AsFloat(),
-                                                                   a[2].AsFloat(), a[3].AsFloat(), a[4].AsFloat(),
-                                                                   a[5].AsInt()),
-                                     command.neg);
-            break;
-        }
         case IsPlayerInZone:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_COORDINATES, m_Player.m_nActor,
                                           sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
@@ -376,25 +551,6 @@ namespace stories
             thread.UpdateCompareFlag(
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, m_Player.m_nActor), command.neg);
             break;
-        case IsPlayerInArea3D:
-        case IsPlayerInAreaOnFoot3D:
-        case LocatePlayerInCar3D:
-        case LocatePlayerOnFoot3D:
-        case LocatePlayerAnyMeans3D:
-        case IsPlayerInAreaInCar3D:
-        {
-            auto op = command.operation == LocatePlayerInCar3D      ? sa::COMMAND_LOCATE_CHAR_IN_CAR_3D
-                      : command.operation == LocatePlayerAnyMeans3D ? sa::COMMAND_LOCATE_CHAR_ANY_MEANS_3D
-                      : command.operation == IsPlayerInAreaInCar3D  ? sa::COMMAND_IS_CHAR_IN_AREA_IN_CAR_3D
-                      : command.operation == IsPlayerInArea3D       ? sa::COMMAND_IS_CHAR_IN_AREA_3D
-                      : command.operation == IsPlayerInAreaOnFoot3D ? sa::COMMAND_IS_CHAR_IN_AREA_ON_FOOT_3D
-                                                                    : sa::COMMAND_LOCATE_CHAR_ON_FOOT_3D;
-            thread.UpdateCompareFlag(m_ScriptEngine.ExecuteCommand(op, m_Player.m_nActor, a[1].AsFloat(),
-                                                                   a[2].AsFloat(), a[3].AsFloat(), a[4].AsFloat(),
-                                                                   a[5].AsFloat(), a[6].AsFloat(), a[7].AsInt()),
-                                     command.neg);
-            break;
-        }
         case SetPlayerCoordinates:
         {
             const float x = a.at(1).AsFloat(), y = a[2].AsFloat();

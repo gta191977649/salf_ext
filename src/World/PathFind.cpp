@@ -19,7 +19,7 @@ namespace stories
     {
         const auto& n = m_Layout.at(from);
         const unsigned j = unsigned(m_Edges.size());
-        tEdge edge{from, word & 0x3fff, j, 0, 0, 0, bool(word & 0x8000), bool(word & 0x4000)};
+        tEdge edge{from, word & 0x3fff, j, 0, 0, 0, bool(word & 0x8000), bool(word & 0x4000), u8(cost)};
         Require(j >= n.first && j < n.first + (n.flags & 15) && edge.to < m_Layout.size() &&
                     (from < FirstPed()) == (edge.to < FirstPed()),
                 "Invalid path connection");
@@ -36,19 +36,13 @@ namespace stories
         m_Edges.push_back(edge);
     }
 
-    void CPathFind::Initialise(std::ostream& log)
+    void CPathFind::Initialise(const fs::path& paths, std::ostream& log)
     {
-        Initialise(rootDir, log);
-    }
-
-    void CPathFind::Initialise(const fs::path& root, std::ostream& log)
-    {
-        const auto paths = root / "data/paths";
         Require(m_Layout.empty(), "Paths already loaded");
         ++m_nGeneration;
-        if (fs::is_regular_file(root / tTrafficData::FileName))
+        if (fs::is_regular_file(paths / fs::path(tTrafficData::FileName).filename()))
         {
-            m_Data = tTrafficData::Read(root / tTrafficData::FileName);
+            m_Data = tTrafficData::Read(paths / fs::path(tTrafficData::FileName).filename());
             const auto& data = *m_Data;
             for (const auto& n : data.nodes)
                 AddNode({n.x / 8.f, n.y / 8.f, float(n.z < 0 ? n.z - 100 : n.z)},
@@ -78,9 +72,9 @@ namespace stories
                 Require(input >> p.x >> p.y >> p.z >> first >> count >> width >> group >> flags >> behavior >>
                                 spawn &&
                             count == (flags & 15) && first == expected && id == m_Layout.size() && id < 16384 &&
-                            flags <= 255 && behavior <= 255,
+                            flags <= 255 && behavior <= 255 && width <= 255 && spawn <= 255,
                         "Invalid path node");
-                AddNode(p, ped, first, flags | (behavior << 8), width);
+                AddNode(p, ped, first, flags | (behavior << 8) | (spawn << 16), width);
                 expected += count;
             }
             Require(input.eof(), "Incomplete path data");
@@ -88,7 +82,14 @@ namespace stories
         read("roads.dat", false);
         read("ped.dat", true);
         Require(FirstPed() && !m_PedNodes.empty(), "Missing path nodes");
-        std::ifstream lanes(paths / "lanes.bin", std::ios::binary);
+        std::ifstream lanes(paths / "lanes.bin", std::ios::binary | std::ios::ate);
+        const auto bytes = std::streamoff(lanes.tellg());
+        Require(bytes > 0 && bytes <= 65536 * int(sizeof(tCarLink)) && bytes % sizeof(tCarLink) == 0,
+                "Invalid LCS car link table");
+        m_CarLinks.resize(bytes / sizeof(tCarLink));
+        Require(bool(lanes.seekg(0).read(reinterpret_cast<char*>(m_CarLinks.data()), bytes)), "Missing LCS car links");
+        std::vector<u8> directions(m_CarLinks.size());
+        std::vector<uint16_t> endpoints(m_CarLinks.size());
         std::ifstream edges(paths / "edges.tsv");
         unsigned from, to, flags, cost;
         int index;
@@ -97,15 +98,37 @@ namespace stories
             Require(edges >> to >> flags >> cost >> index && flags < 4 && to < 16384 && cost < 256 &&
                         ((from < FirstPed()) == (index >= 0)),
                     "Invalid path link");
-            std::array<u8, 12> lane{};
-            if (index >= 0)
-                Require(index < 65536 &&
-                            lanes.seekg(index * 12).read(reinterpret_cast<char*>(lane.data()), lane.size()),
-                        "Missing lane");
-            AddEdge(from, to | (flags << 14), cost, lane[4] | (unsigned(lane[5]) << 8) | ((lane[9] & 3u) << 14),
-                    lane[8]);
+            if (index < 0)
+            {
+                AddEdge(from, to | (flags << 14), cost, 0, 0);
+                continue;
+            }
+            Require(unsigned(index) < m_CarLinks.size() && from != to && m_CarIndices.size() == m_Edges.size(),
+                    "Invalid LCS car link index");
+            const auto& lane = m_CarLinks[index];
+            const unsigned direction = lane.anchor == from ? 1 : 2;
+            Require((lane.anchor == from || lane.anchor == to) && !(directions[index] & direction) &&
+                        (lane.dx || lane.dy), "Invalid LCS navigation anchor");
+            const auto other = lane.anchor == from ? to : from;
+            Require(!directions[index] || endpoints[index] == other, "Mismatched LCS navigation pair");
+            endpoints[index] = uint16_t(other);
+            directions[index] |= u8(direction);
+            m_CarIndices.push_back(uint16_t(index));
+            AddEdge(from, to | (flags << 14), cost, lane.anchor | ((lane.lights & 3u) << 14), lane.lanes);
         }
+        Require(std::ranges::all_of(directions, [](unsigned mask) { return mask == 3; }),
+                "Incomplete LCS navigation pair");
         Require(edges.eof() && m_Edges.size() == expected, "Incomplete path links");
+        // Older installations have the graph but no civilian model groups.
+        if (std::ifstream groups(paths / "pedgrp.dat"); groups)
+        {
+            m_PedGroups.resize(37);
+            for (auto& group : m_PedGroups)
+                for (auto& slot : group)
+                    Require(groups >> slot && slot > 0 && slot < 130, "Invalid LCS pedestrian group");
+            groups >> std::ws;
+            Require(groups.eof(), "Unexpected LCS pedestrian groups");
+        }
         log << "PATHS nodes=" << FirstPed() << " pedestrians=" << m_PedNodes.size() << " edges=" << m_Edges.size()
             << "\n";
     }

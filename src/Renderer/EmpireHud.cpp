@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Renderer/EmpireHud.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
@@ -45,7 +46,7 @@ namespace stories
     {
         if (!m_pTextures)
         {
-            auto path = fs::path(rootDir) / "models" / "emphud.txd";
+            auto path = ResourcePath("EMPIRE_HUD");
             if (auto it = host::activeMods.find("emphud.txd"); it != host::activeMods.end())
                 path = fs::path(CFileMgr::Lab) / it->second;
             m_pTextures = host::LoadDictionary(path);
@@ -97,7 +98,8 @@ namespace stories
         {
             if (!m_pTextures)
                 return -1;
-            label.texture = reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(m_pTextures, sprite.c_str());
+            label.texture =
+                reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(m_pTextures, sprite.c_str());
             if (!label.texture)
             {
                 host::LogLine("ERROR missing empire texture %s", sprite.c_str());
@@ -134,9 +136,10 @@ namespace stories
             flag(SetEdge, 1);
             flag(SetDropColor, label.colour & 0xff000000);
             flag(SetFontColor, label.colour);
-            reinterpret_cast<void(__cdecl*)(float, float)>(SetFontScale)(
-                .40f * label.scale * w / 640.f, .88f * label.scale * h / 448.f);
-            reinterpret_cast<void(__cdecl*)(float, float, const char*)>(PrintString)(x * sx, y * sy, label.text.c_str());
+            reinterpret_cast<void(__cdecl*)(float, float)>(SetFontScale)(.40f * label.scale * w / 640.f,
+                                                                         .88f * label.scale * h / 448.f);
+            reinterpret_cast<void(__cdecl*)(float, float, const char*)>(PrintString)(x * sx, y * sy,
+                                                                                     label.text.c_str());
         };
         // SLUS 0x104BD0 draws panel-local coordinates in the original 480 by 272 space.
         for (auto& [id, panel] : m_Panels)

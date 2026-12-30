@@ -1,5 +1,8 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SA/Radio.h"
+#include "Platform/SA/PlayerRules.h"
+#include "Core/GameResources.h"
 #include "Core/Game.h"
 #include "Platform/SA/AnimInterpolator.h"
 #include "Platform/SA/GameAudio.h"
@@ -51,15 +54,36 @@ namespace stories::host
         return ReadStream(data, 22, sa::addr::ReadTxd);
     }
 
-    bool HasCollisionModel(int saModel)
+    bool SupportsExtendedModels()
     {
         using namespace sa::addr;
-        if (saModel < 0 || saModel >= 20000 || !Matches(ModelTableInstruction, "\x8b\x14\x8d"))
+        // CModelInfo::Initialise clears 32000 pointers with rep stosd.
+        if (!Matches(ModelTableInit, "\x53\x56\x57\x33\xc0\xb9\x00\x7d\x00\x00\xbf") ||
+            !Matches(ModelTableInitOperand + 4, "\xf3\xab") || !Matches(ModelTableInstruction, "\x8b\x14\x8d"))
             return false;
-        uintptr_t* table;
+        uintptr_t init, live;
+        memcpy(&init, reinterpret_cast<void*>(ModelTableInitOperand), sizeof(init));
+        memcpy(&live, reinterpret_cast<void*>(ModelTableOperand), sizeof(live));
+        return live && init == live;
+    }
+
+    u8* ModelInfo(int saModel)
+    {
+        using namespace sa::addr;
+        if (saModel < 0 || saModel >= CModelBindings::ReservedStart ||
+            (saModel >= CModelBindings::ExtendedStart && !SupportsExtendedModels()) ||
+            !Matches(ModelTableInstruction, "\x8b\x14\x8d"))
+            return nullptr;
+        u8** table;
         std::memcpy(&table, reinterpret_cast<void*>(ModelTableOperand), sizeof(table));
+        return table ? table[saModel] : nullptr;
+    }
+
+    bool HasCollisionModel(int saModel)
+    {
         // US 1.0 CObject::Init dereferences CBaseModelInfo::m_pColModel unconditionally.
-        return table && table[saModel] && *reinterpret_cast<void**>(table[saModel] + 0x14);
+        auto info = ModelInfo(saModel);
+        return info && *reinterpret_cast<void**>(info + 0x14);
     }
 
     bool CheckModel(Bytes& dff, Bytes& txd)
@@ -235,7 +259,7 @@ namespace stories::host
     extern "C" const char* VcsClimatePath()
     {
         auto it = activeMods.find("timecyc.dat");
-        return it == activeMods.end() ? TEST_ROOT "\\update\\gtavcs\\data\\timecyc.dat" : it->second.c_str();
+        return it == activeMods.end() ? stories::AbsoluteResource("TIMECYCLE") : it->second.c_str();
     }
     extern "C" const char* VcsSource(const char* name)
     {
@@ -365,7 +389,8 @@ namespace stories::host
     }
     extern "C" void VcsTestMessage(UINT message, WPARAM key)
     {
-        if (!probe::enabled || !labWindow || !strstr(GetCommandLineA(), " -stories-console-test"))
+        if (!probe::enabled || !labWindow ||
+            (!CFileMgr::HasArgument(" -stories-console-test") && !CFileMgr::HasArgument(" -stories-switch=5")))
             return;
         DWORD pid = 0;
         if (GetWindowThreadProcessId(labWindow, &pid) != GetCurrentThreadId() || pid != GetCurrentProcessId())
@@ -380,15 +405,30 @@ namespace stories::host
         poll();
         if (!booted)
             return;
+        const bool focused = labWindow && GetForegroundWindow() == labWindow;
+        if (labWindow && !focused)
+        {
+            // DirectInput can leave the previous relative motion in SA's
+            // CMouseControllerState when the window loses focus.
+            constexpr unsigned amountMoved = 0x0C;
+            std::memset(reinterpret_cast<void*>(sa::addr::NewMouseControllerState + amountMoved), 0,
+                        2 * sizeof(float));
+        }
         const bool typing = VcsInput(0, 0);
-        if (typing)
+        const auto& game = Current();
+        if (game && !game->m_bStopped)
+            game->m_View.m_Trainer.FilterPad(focused, typing || game->m_View.m_bConsole);
+        if (typing || (game && game->m_View.m_Trainer.Flying()))
             taps[0] = taps[1] = {};
         // Like VCS PC's CGame::Process, seek before CWorld evaluates the
         // clumps and the camera. The SCM VM stays on its existing tick.
         VcsUpdateCutscene();
         probe::Pad();
+        if (const auto& current = Current();
+            current && current->m_pWorld && !current->m_bStopped && current->m_pWorld->m_Vehicles.m_Rider.handle)
+            CBoat::FilterRiderInput(*current->m_pWorld);
         VcsMissionPad();
-        if (!labWindow || GetForegroundWindow() != labWindow || *reinterpret_cast<bool*>(sa::addr::MenuActive) ||
+        if (!focused || *reinterpret_cast<bool*>(sa::addr::MenuActive) ||
             *reinterpret_cast<unsigned short*>(sa::addr::ControlsDisabled))
             return;
         short* pad = reinterpret_cast<short*>(sa::addr::PadState);
@@ -437,6 +477,8 @@ namespace stories::host
         }
         if (tid != firstThread)
             Stop("Idle thread changed");
+        if (probe::enabled)
+            sa::CPlayerRules::Test();
         if (probe::enabled && !booted && !setup::menu[0x5c])
             probe::TestTitleSwitch(true);
         if (++samples <= 3 || samples % 120 == 0)
@@ -559,7 +601,11 @@ namespace stories::host
             catch (const std::exception& error)
             {
                 if (game)
-                    game->m_Output << "HALT LCS " << error.what() << "\n" << std::flush;
+                {
+                    game->Halt(error);
+                    if (!game->m_View.m_Assertion.empty())
+                        game->m_View.InspectFailure();
+                }
                 Stop(error.what());
             }
             if (!*reinterpret_cast<void**>(sa::addr::PlayerPed))
@@ -584,10 +630,10 @@ namespace stories::host
     {
         // SALF calls both Init and ReInitGameObjectVariables on a title switch.
         // The latter discards the temporary player pool. Wait for its fresh SCR.SCM
-        // before creating the VCS session or giving the camera a player reference.
-        if (selected && pendingWorldRestart)
+        // before creating the Stories session or giving the camera a player reference.
+        if ((selected || lcsSelected) && pendingWorldRestart)
         {
-            LogLine("INIT deferring VCS player until SALF restart");
+            LogLine("INIT deferring %s player until SALF restart", lcsSelected ? "LCS" : "VCS");
             scrOpened = false;
             return;
         }
@@ -691,7 +737,9 @@ namespace stories::host
                     site + 5 + *reinterpret_cast<unsigned*>(site + 1));
         MountPack();
         setup::Hook();
+        sa::CPlayerRules::Install();
         CGameAudio::Install();
+        sa::CRadio::Install();
         setup::CLoadingScreen::InstallSplashDraw();
         InstallPostEffects();
         InstallEntityLights();

@@ -29,11 +29,12 @@ namespace
         if (f->pos_filedir >= f->pos_eos)
             return MODLOADER_BEHAVIOUR_NO;
         auto relative = Lower(f->buffer + f->pos_filedir);
-        if (relative != "gtavcs" && relative != "gtavcs\\")
+        const bool lcs = relative == "gtalcs" || relative == "gtalcs\\";
+        if (!lcs && relative != "gtavcs" && relative != "gtavcs\\")
             return MODLOADER_BEHAVIOUR_NO;
         // Like SALF, take ownership of a title folder as a unit. Distinct mod
         // directories must coexist even if both contain a file of the same name.
-        f->behaviour = 0x5643533400000000ULL | f->parent->id;
+        f->behaviour = (lcs ? 0x4c43533500000000ULL : 0x5643533400000000ULL) | f->parent->id;
         return MODLOADER_BEHAVIOUR_YES;
     }
     int add(modloader_plugin_t* api, const modloader_file_t* f)
@@ -41,7 +42,7 @@ namespace
         std::lock_guard lock(guard);
         mounted[f->buffer] = f->parent->priority;
         if (api->loader && api->loader->Log)
-            api->loader->Log("VCS folder %s priority=%u", f->buffer, f->parent->priority);
+            api->loader->Log("Stories folder %s priority=%u", f->buffer, f->parent->priority);
         return 0;
     }
     int drop(modloader_plugin_t*, const modloader_file_t* f)
@@ -63,7 +64,7 @@ extern "C" __declspec(dllexport) void GetPluginData(modloader_plugin_t* p)
     p->extable = extensions;
     p->extable_len = 2;
     p->priority = 1; // Handler search in Mod Loader 0.3.7 visits lower numbers first.
-    p->GetAuthor = [](modloader_plugin_t*) { return "SALF VCS extension"; };
+    p->GetAuthor = [](modloader_plugin_t*) { return "SALF Stories extension"; };
     p->GetVersion = [](modloader_plugin_t*) { return "1.0"; };
     p->GetBehaviour = classify;
     p->OnStartup = [](modloader_plugin_t*) { return 0; };
@@ -78,9 +79,20 @@ extern "C" __declspec(dllexport) void GetPluginData(modloader_plugin_t* p)
     p->UninstallFile = drop;
     p->Update = [](modloader_plugin_t*) {};
 }
-extern "C" __declspec(dllexport) void VcsOverrides(void (*visit)(void*, const char*, unsigned), void* dst)
+extern "C" __declspec(dllexport) void StoriesOverrides(bool lcs, void (*visit)(void*, const char*, unsigned),
+                                                       void* dst)
 {
     std::lock_guard lock(guard);
     for (const auto& [dir, priority] : mounted)
-        visit(dst, dir.c_str(), priority);
+    {
+        auto path = Lower(dir);
+        if (path.ends_with('\\'))
+            path.pop_back();
+        if (path.ends_with(lcs ? "\\gtalcs" : "\\gtavcs"))
+            visit(dst, dir.c_str(), priority);
+    }
+}
+extern "C" __declspec(dllexport) void VcsOverrides(void (*visit)(void*, const char*, unsigned), void* dst)
+{
+    StoriesOverrides(false, visit, dst);
 }

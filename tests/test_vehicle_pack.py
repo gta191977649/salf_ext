@@ -129,7 +129,7 @@ class InstalledVehicles(unittest.TestCase):
 
     def test_original_script_model_directory(self):
         from tools.Assets.disc import Disc, inspect_scm
-        from tools.Assets.script_assets import NATIVE_PICKUPS, model_name_key
+        from tools.Assets.script_assets import model_name_key
         scm = Disc(roster.DEFAULT_ISO).file("MAIN.SCM")
         table = inspect_scm(scm)["model_table"] + 8
         first = table + 12 + struct.unpack_from("<I", scm, table + 8)[0] * 2
@@ -137,11 +137,16 @@ class InstalledVehicles(unittest.TestCase):
         names = {scm[pos:pos + 24].split(b"\0")[0].decode("ascii")
                  for pos in range(first + 4, first + 4 + count * 24, 24)}
         names.discard("")
+        manifest = (PACK / "data/gta.dat").read_text("ascii").splitlines()
+        objects, = [line.split()[-1] for line in manifest if line.startswith("#STORIES OBJECTS ")]
+        baxter, = [line.split()[-1] for line in manifest if line.startswith("IMG ") and
+                   line.upper().endswith("\\BAXTER.IMG")]
+        host = PACK.parents[1]
         slots = {name: (int(slot), int(source)) for name, slot, source in
-                 (line.split() for line in (PACK / "data/objects.tsv").read_text().splitlines())}
-        self.assertFalse(names - NATIVE_PICKUPS - slots.keys())
+                 (line.split() for line in (host / objects).read_text().splitlines())}
+        self.assertFalse(names - slots.keys())
         game = roster.GameData(roster.load_disc(roster.DEFAULT_ISO, False))
-        img = (PACK / "models/baxter.img").read_bytes()
+        img = (host / baxter).read_bytes()
         members = {img[i + 8:i + 32].rstrip(bytes(1)).decode() for i in
                    range(8, 8 + struct.unpack_from("<I", img, 4)[0] * 32, 32)}
         indices = struct.unpack_from("<I", game.data, 0x5c)[0]
@@ -167,7 +172,7 @@ class InstalledVehicles(unittest.TestCase):
                 actual = profiles[f"vco{source}"]
                 for i in (0, 1, 2, 3, 5, 6):
                     self.assertAlmostEqual(float(actual[i]), values[i], delta=max(1e-6, abs(values[i]) * 1e-6))
-        for name in names - NATIVE_PICKUPS:
+        for name in names:
             slot, source = slots[name]
             self.assertGreater(slot, 0)
             self.assertEqual(struct.unpack_from("<I", game.data, game.model(source) + 8)[0], model_name_key(name))

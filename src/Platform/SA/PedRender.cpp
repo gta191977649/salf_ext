@@ -211,7 +211,8 @@ namespace stories::host
                 return renderBody(ped);
 
             const auto& game = Current();
-            if (!game || !game->m_pWorld || game->m_bStopped || !game->m_pWorld->m_Weather.m_bUpdated)
+            if (!game || !game->m_pWorld || game->m_bStopped || !game->m_pWorld->m_Weather.m_bUpdated ||
+                game->m_pWorld->m_Weather.m_Graphics.m_Buildings == eVisualStyle::SaPC)
                 return renderBody(ped);
 
             CPedPalette palette;

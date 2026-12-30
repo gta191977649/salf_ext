@@ -1,5 +1,5 @@
 #pragma once
-#include "Core/General.h"
+#include "Core/Story.h"
 #include "Core/Vector.h"
 #include <locale>
 namespace stories
@@ -8,7 +8,7 @@ namespace stories
     {
     public:
         using Row = std::array<float, 56>;
-        static CVector SunDirection(float minutes);
+        static CVector SunDirection(float minutes, eStory sky = eStory::VCS);
         std::array<Row, 192> m_aTable{};
         std::array<uint16_t, 256> m_aSequence{};
         std::array<float, 8> m_aWind{};
@@ -18,7 +18,7 @@ namespace stories
         {
             return id >= 0 && id < 8;
         }
-        void LoadTimeCycle(const fs::path& path);
+        void LoadTimeCycle(const fs::path& path, eStory story = eStory::VCS);
         void LoadWeather(const fs::path& path);
         struct State
         {
@@ -32,6 +32,8 @@ namespace stories
         void Palette(int id, bool fade);
         void Force(int id, bool now);
         void Process(int hour, float seconds);
-        Row Sample(int hour, float fraction, float underwater = 0.f) const;
+        void UpdatePalette(float seconds);
+        Row Sample(int hour, float fraction, float underwater = 0.f, const CTimeCycle* source = nullptr,
+                   float transition = -1.f) const;
     };
 } // namespace stories

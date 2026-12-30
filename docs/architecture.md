@@ -53,6 +53,7 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | Game identity | [Story.h](../src/Core/Story.h), [Game/VCS](../src/Game/VCS), [Game/LCS](../src/Game/LCS) | Each game owns its release profile, source opcode enum and format bindings. |
 | Shared dispatch | [ScriptFormat.cpp](../src/Scripts/ScriptFormat.cpp), [CommandsShared.cpp](../src/Scripts/CommandsShared.cpp) | Resolve source commands before reading operands. Route verified operations to one implementation across games. |
 | LCS installation | [LcsInstaller.cpp](../src/Installer/LcsInstaller.cpp), [lcs_package.py](../tools/Installer/lcs_package.py) | The ASI reads the disc, runs the packaged converter, decodes PCM banks and publishes verified files. Subsequent starts share the VCS directory watch and installation stamp checks. |
+| SA player rules | [PlayerRules.cpp](../src/Platform/SA/PlayerRules.cpp) | After the SA MPACK bootstrap terminates, suppress scheduled native SCM threads and CJ's hunger, training and stat UI for both Stories games. Preserve the individual SA opcode bridge, health, stamina use, breath, NPC skill settings and original title callbacks. |
 | Story startup | [CGame](../src/Core/Game.cpp), [CWorld](../src/World/World.cpp) | SALF activates MPACK4 or MPACK5 after verification. Both titles create one world and run the original resident script through the same scheduler. [ScriptDiagnostic.cpp](../src/Frontend/ScriptDiagnostic.cpp) owns the isolated frontend test. |
 | World services | [PathFind.cpp](../src/World/PathFind.cpp), [TheZones.cpp](../src/World/TheZones.cpp), [Building.cpp](../src/World/Building.cpp) | Import each title's path tables into a common graph. Apply zone, road and visibility commands against world state. Indexed LCS overlays use the same building pool as other placements. |
 | Cinematic scenes | [CutsceneManager.cpp](../src/Cutscenes/CutsceneManager.cpp), [CutsceneData.cpp](../src/Cutscenes/CutsceneData.cpp), [Clump.cpp](../src/Platform/SA/Clump.cpp) | Share the scene clock, camera, subtitles and voice lifecycle. Bind native tracks to named frames and skin tags, or use the VCS animation blocks and original facial tracks. The SA adapter owns RenderWare lifetime. |
@@ -61,16 +62,19 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | scm/vm.hpp, runner.hpp | [ScriptImage.cpp](../src/Scripts/ScriptImage.cpp), [Script.cpp](../src/Scripts/Script.cpp) | CScriptImage reads the mission table, CScriptVM decodes instructions, CRunningScript stores thread state, and CTheScripts schedules execution. |
 | bridge/stage.hpp, mission_ops.inl, world.inl | [ScriptCommands.cpp](../src/Scripts/ScriptCommands.cpp), [World.h](../src/World/World.h) | CWorld coordinates characters, vehicles, objects, weather, cameras, entrances, and cutscenes. Commands*.cpp files group handlers by function. |
 | bridge/cinema.hpp, face.hpp | [CutsceneManager.cpp](../src/Cutscenes/CutsceneManager.cpp), [FacialAnimation.cpp](../src/Animation/FacialAnimation.cpp) | CCutsceneMgr synchronizes scenes and cameras. CFacialAnimation deforms the face mesh. |
-| bridge/radio.hpp, climate.hpp | [Audio.cpp](../src/Audio/Audio.cpp), [Weather.cpp](../src/Renderer/Weather.cpp) | Radio, dialogue, and CTimeCycle weather sampling. |
+| bridge/radio.hpp, climate.hpp | [RadioTrackManager.cpp](../src/Audio/RadioTrackManager.cpp), [Audio.cpp](../src/Audio/Audio.cpp), [Weather.cpp](../src/Renderer/Weather.cpp) | [SA radio integration](radio.md), dialogue, and CTimeCycle weather sampling. |
 | VCS world rendering | [CustomBuildingRenderer.cpp](../src/Renderer/CustomBuildingRenderer.cpp), [CarFXRenderer.cpp](../src/Renderer/CarFXRenderer.cpp), [shaders](../src/Shader) | [Buildings, vehicles, water, player lighting and map coronas](world-rendering.md) |
 | VCS post effects | [PostEffects.cpp](../src/Renderer/PostEffects.cpp), [PostEffects.hlsl](../src/Shader/PostEffects.hlsl) | [GS radiosity, colour, trails and GPU tests](post-effects.md) |
 | plugin/setup.hpp, slot_pages.inl | [Frontend.cpp](../src/Frontend/Frontend.cpp), [SavePages.cpp](../src/Frontend/SavePages.cpp), [LoadingScreen.cpp](../src/Frontend/LoadingScreen.cpp) | Menus, CMenuManager save pages, and installation progress. SALF draws the slots. |
 | save.hpp, plugin/save_game.inl | [PcSave.cpp](../src/SaveGame/PcSave.cpp), [GenericGameStorage.cpp](../src/SaveGame/GenericGameStorage.cpp), [GameStorage.cpp](../src/SaveGame/GameStorage.cpp) | Save encoding, file transactions, and player restoration. |
 | install/*.hpp | [Installer.cpp](../src/Installer/Installer.cpp), [IsoReader.cpp](../src/Installer/IsoReader.cpp), [Overrides.cpp](../src/Installer/Overrides.cpp) | CGameInstaller handles installation, verification, and recovery. CISOReader reads the disc. Overrides resolve separately. |
-| plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.h](../src/Debug/Console.h) | F10 and T share one imgui-console command interface. Register each command once in `CDebugMenu::Commands` with shared help, validation and execution. Add argument completion in `CDebugConsole::Complete` and verify both editors. Schedule world changes in `CGame::Input` on the game thread. F10 also hosts the SCM Opcodes tab. |
+| plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.cpp](../src/Debug/Console.cpp) | F10 and T share one imgui-console registry and completion logic. F10 also hosts the SCM Opcodes tab. [FrameCounter.cpp](../src/Debug/FrameCounter.cpp) draws coordinates, FPS, weather and interior ID. |
+| Debug commands | [Trainer.cpp](../src/Debug/Trainer.cpp), [DebugVehicle.cpp](../src/Debug/DebugVehicle.cpp) | CDebugMenu registers the trainer once per session. The editors queue actions for the game thread. The trainer restores temporary flags before script execution and reapplies only the active overrides after the world update. Session teardown releases pending overrides. |
 | plugin/*test.hpp, cli.cpp | [In-game tests](../tests/InGame), [offline tool](../tools/Build/Scm.cpp) | In-game drivers require test flags. Offline tests live in tests/Unit and tests/Integration. |
 
 Python tools live in `tools/Assets`, `tools/Build`, `tools/Installer` and `tools/Validation`. Use `ninja stories`, `Start-Stories.cmd` and `Start-Stories-Debug.cmd`. Vendored code keeps its upstream layout.
+
+See [Stories element bindings](elements.md) for source identities, extended model slots, handling profiles and outstanding verification.
 
 ## Script and engine boundaries
 
@@ -83,7 +87,9 @@ Python tools live in `tools/Assets`, `tools/Build`, `tools/Installer` and `tools
 
 [TrafficConverter](../src/Installer/TrafficConverter.cpp) resolves the original US resource image
 during installation. [TrafficData](../src/World/TrafficData.cpp) loads the validated, pointer-free
-`data/paths/traffic.dat` without opening an ISO. The VCS world owns script closures and zone edits.
+`data/paths/traffic.dat` without opening an ISO. LCS uses [CPathFind](../src/World/PathFind.cpp)
+to read the installed node lists, edges, pedestrian groups and native lane records from
+`PATHS`. Each world owns its script closures and zone edits.
 [CPathNetwork](../src/Platform/SA/PathNetwork.cpp) translates the graph into SA sectors.
 [CTraffic](../src/Platform/SA/Traffic.cpp) mounts them in ThePaths and configures SA population
 groups. SA handles ambient entities, steering and pedestrian tasks. See [Traffic validation](traffic.md) for the table layout, test modes
@@ -92,25 +98,26 @@ and outstanding differences from the PS2 simulation.
 ## VCS vehicle and weapon configuration
 
 The US release stores compiled configuration in `PS2/GAME.DTZ`. The installer verifies
-the disc member and writes four whitespace-delimited tables in `data/vcs`. The game
-reads them from disk once per VCS world. They use PS2 IDs and units. The SA loader
-continues to use the separate `data/vehicles.ide` for host slots, DFF/TXD names, chassis,
-animation groups and the initial handling donor. The roster exporter sets game text keys,
+the disc member and places the runtime tables directly in `data`. Both Stories games
+use the [same resource manifest and handling converter](resource-loading.md). The SA loader
+reads its stock definitions alongside [the active title's independent slots](elements.md#remaining-stock-registrations).
+The installer derives the VCS vehicle IDE from the converted roster, preserving TXD names,
+chassis, animation groups and the initial handling donor. The roster exporter sets game text keys,
 compatible traffic classes, frequencies and supported wheel scales from VCS. The two
 additional VCS leisure boat classes use SA's leisure boat class. The installer can
 migrate the exact previous base IDE with backup consent. Custom base IDEs are preserved.
 
 | File | Fields in order |
 | --- | --- |
-| `vehicles.ide` | Model ID, game text key, chassis, front/rear wheel scale, wheel ID, frequency, class |
-| `handling.cfg` | Model ID, mass, turn mass, acceleration, inertia, maximum/flat/reverse velocity, brake, brake bias, steering lock, traction loss/bias/multiplier, collision multiplier, drive and engine character codes, gear count, six max/up/down speed triples |
+| `vehicles.tsv` | Model ID, game text key, chassis, front/rear wheel scale, wheel ID, frequency, class |
+| `handling.cfg` | SA vehicle name and 35 standard fields. Comments preserve PS2 IDs, speed limits and the VCS transmission table. |
 | `vehaudio.dat` | Model ID, rev and idle sample IDs, PS2 engine bank, first PC sample, sample count, horn sample and frequency, siren sample and frequency |
 | `weapon.dat` | Weapon ID, fire type, range, firing interval and reload in milliseconds, clip size, damage, model ID, slot |
 
 The weapon lookup follows the second pointer used by SLUS-21590 at `0x407130`.
-Compatible hitscan profiles use VCS range, clip and damage during the VCS session.
-Shotgun pellets, melee, projectiles and incompatible shared SA actions retain host
-semantics. Scripted drive-by bursts use the active gun's interval and reload time.
+The adapter keeps range, clip and damage in the source records, leaving SA's
+shared weapon profiles intact. Native gun tasks still use SA firing parameters.
+Scripted drive-by bursts use the active gun's interval and reload time.
 The SA task retains aiming, line-of-sight, firing, ammo and hit processing.
 
 [SoundBank.cpp](../src/Installer/SoundBank.cpp) converts the PS2 SDT and RAW
@@ -120,18 +127,43 @@ original sample rate and converts ADPCM repeat flags to PCM loop points.
 SLUS-21590 at `0x1B920C` selects idle sounds from `0x4A9538` by near bank.
 The rev, horn and siren fields follow g3DTZ `CVehicleModelInfo` at `0x284`.
 
-[GameAudio.cpp](../src/Platform/SA/GameAudio.cpp) resolves the physical channel
-to its current SA voice before selecting PCM. It handles compatible ped gunshot
-layers and ground vehicle engine voices, horns and sirens during VCS gameplay.
-The SA mixer still controls attenuation, pitch changes and timing. Other layers,
-including dry fire, tails, specialized aircraft engines and boat engines, keep
-their SA sounds. `SFX PS2` records successful channel setup or failure in
-`host.log`. This event cannot establish speaker output or acoustic fidelity.
-Use `ninja verify-installed-iso` for the disc mapping and the in-game smoke
-test for the live profile checks and simulated weapon audio events.
+The ASI extracts the six signed gear offsets and the acceleration, release,
+idle and free-rev rates into `.install/source/engine-v1.dat` from each verified
+US executable. [PackageLocator.cpp](../src/Installer/PackageLocator.cpp)
+also publishes this file for an existing managed package when its disc is
+available. Packages without matching tuning retain the previous engine path.
 
-Each compatible ground vehicle uses a private handling copy per model. Aircraft, boats,
-specialized bike physics, SA suspension and model flags retain their host setup.
+[VehicleAudioEntity.cpp](../src/Audio/VehicleAudioEntity.cpp) advances the
+driving state on a 30 Hz game clock. It uses changes in throttle, traction,
+gear, speed and slope to mix idle, acceleration, cruise, lift and distant
+engine samples. Traffic uses the distant set. Boats, JetSkis, aircraft, RC
+vehicles and trains have separate layer choices. The response curves, shift
+duration and distance envelopes are approximations. The source disc supplies
+sample data and tuning but does not establish listening parity.
+
+[VehicleAudio.cpp](../src/Platform/SA/VehicleAudio.cpp) intercepts engine
+calls for bound Stories vehicles and chains other calls to the original
+SA or SALF handler. It tracks each voice by vehicle handle, source, owner
+and generation. It supplies the PS2 sample length and loop time to the
+virtual channel manager. [GameAudio.cpp](../src/Platform/SA/GameAudio.cpp)
+resolves the physical channel to its current voice before selecting PCM.
+SA handles spatial attenuation, Doppler, sound priorities, radio, pause,
+and secondary events such as doors, horns and sirens.
+
+Use `ninja verify-vehicle-profiles` to compare disc profiles and replay
+driving inputs at 30, 60 and 120 FPS. In the sandbox, compare `SFX drive`
+phase changes with `SFX PS2` channel submissions in `host.log`. A successful
+submission cannot establish speaker output or acoustic fidelity.
+Use `ninja verify-installed-iso` for the VCS disc mapping. For the assisted
+VCS motorcycle sweep, set `STORIES_DRIVE_TEST=1` in the test process and run
+`.\run.ps1 -Build -Smoke -Probe`. The smoke driver seats the rider and the
+probe applies throttle for 25 smoke ticks before releasing it. This is an
+audio test and provides no mission completion evidence.
+
+Compatible vehicles share a handling copy keyed by host model and Stories source.
+[CBoat](../src/Entities/Boat.cpp) owns the native boat table, buoyancy and centre of mass for each
+bound vessel. JETSKI is a boat subtype with additional rider input. Ordinary boats skip the
+lean calculation. Specialized bike physics, SA suspension and model flags retain their host setup.
 A car entering cruise through `0052` joins the VCS road graph along its current heading.
 Junctions prefer the straightest available lane. The script can replace or stop that route.
 

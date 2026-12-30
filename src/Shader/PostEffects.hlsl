@@ -69,7 +69,11 @@ float4 ApplyColour(float2 uv : TEXCOORD0) : COLOR
     dst = Smear(dst, float2(p.x, uv.y));
     dst = Smear(dst, p);
     dst = Smear(dst, float2(uv.x, p.y));
-    dst = min(255.0, dst + floor(Bytes(snapshot, uv) * (parameters.xyz / 128.0)));
+    // Leeds PS2 adds a modulated copy. PSP uses a per-channel gain. SA-PC is already filtered by the host.
+    if (offsets.w == 1.0)
+        dst = min(255.0, dst + floor(Bytes(snapshot, uv) * (parameters.xyz / 128.0)));
+    else if (offsets.w > 1.0)
+        dst = min(255.0, floor(dst * parameters.xyz + 0.5));
     dst = BlendSprite(dst, Bytes(history, uv), offsets.z);
     return float4(dst / 255.0, 1);
 }

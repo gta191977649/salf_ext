@@ -1,3 +1,4 @@
+#include "Entities/Boat.h"
 #include "World/World.h"
 namespace stories
 {
@@ -15,6 +16,7 @@ namespace stories
             Require(id > 0, "ped allocation");
             m_Peds.m_Peds.Register(id, t.m_nOwnerId);
             m_Peds.m_State[id].scriptType = I(1);
+            m_ModelInfo.m_Elements.Bind({eElement::Ped, id}, I(2), m_ModelInfo.GetModelId(I(2)));
             a[i].Set(id);
         };
         switch (d.operation)
@@ -364,12 +366,57 @@ namespace stories
                 return false;
             m_Vehicles.m_Routes[h].useClosedRoads = (I(1) & 1) != 0;
             break;
+        case scm::eOperation::IsThisVehicleACar:
+        {
+            if (!IsVehicleValid(h))
+            {
+                test(false);
+                break;
+            }
+            // SLUS 3D6A78 tests the signed source model against the first
+            // vehicle ID. It does not distinguish cars from bikes or boats.
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, h, sa::tScriptOutput{0});
+            const int source = m_ModelInfo.VehicleSource(h, m_ScriptEngine.GetResult());
+            if (source < 0)
+                return false;
+            test(source >= 170);
+            break;
+        }
+        case scm::eOperation::IsCarSirenOn:
+        case scm::eOperation::IsVehiclePerformingWheelie:
+        case scm::eOperation::IsVehiclePerformingStoppie:
+        {
+            using namespace sa::addr;
+            auto car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(h) : nullptr;
+            if (!car)
+                test(false);
+            else if (d.operation == scm::eOperation::IsCarSirenOn)
+                // 3D7BF8 reads the bit written by 022E, not the audio channel.
+                test((car[VehicleSirenFlags] & SirenOrAlarm) != 0);
+            else
+            {
+                // 3D8FE0 checks the supplied vehicle, then the active player's
+                // current one-wheel time. GET_WHEELIE_STATS returns records.
+                const auto type = *reinterpret_cast<const int*>(car + VehicleType);
+                const auto counter = d.operation == scm::eOperation::IsVehiclePerformingWheelie
+                                         ? BikeRearWheelCounter
+                                         : BikeFrontWheelCounter;
+                test((type == 9 || type == 10) && (car[EntityTypeOffset] >> 3) != StatusWrecked &&
+                     *reinterpret_cast<const u32*>(counter) > 50);
+            }
+            break;
+        }
+        case scm::eOperation::SetAllTaxisHaveNitro:
+            m_PlayerRules.Preserve(sa::addr::AllTaxisNitro);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_ALL_TAXIS_HAVE_NITRO, int(h != 0));
+            break;
         case scm::eOperation::IsCarModel:
         {
             const int model = m_ModelInfo.GetModelId(I(1));
             if (model < 0)
                 return false;
-            test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_MODEL, h, model));
+            test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_MODEL, h, model) &&
+                 m_ModelInfo.VehicleSource(h, model) == I(1));
             break;
         }
         case scm::eOperation::GetCarModel:
@@ -378,12 +425,10 @@ namespace stories
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, h, sa::tScriptOutput{0});
             const int model = m_ScriptEngine.GetResult();
-            const auto& models = m_ModelInfo.m_Models;
-            auto it = std::find_if(models.begin(), models.end(), [model](const auto& entry)
-                                   { return entry.first >= 0 && entry.second == model; });
-            if (it == models.end())
+            const int source = m_ModelInfo.VehicleSource(h, model);
+            if (source < 0)
                 return false;
-            a[1].Set(it->first);
+            a[1].Set(source);
             break;
         }
         case scm::eOperation::IsCarStopped:
@@ -505,8 +550,10 @@ namespace stories
         case scm::eOperation::CreateCharAsPassenger:
         {
             const int model = m_ModelInfo.GetModelId(I(2));
-            if (!IsVehicleValid(h) || !a.at(4).ptr || model <= 0 ||
-                !m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model))
+            if (!IsVehicleValid(h) || !a.at(4).ptr || model <= 0)
+                return false;
+            CStreaming::CModelRequest request(m_ScriptEngine, model, !IsVcs());
+            if (!m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR_AS_PASSENGER, h, m_Zones.PedType(I(1), I(2)),
                                           model, I(3), sa::tScriptOutput{0});
@@ -552,8 +599,7 @@ namespace stories
             // contact during a jump before the propeller necessarily clears.
             auto boat =
                 IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
-            test(boat && *reinterpret_cast<const int*>(boat + sa::addr::VehicleType) == 5 &&
-                 (boat[sa::addr::BoatFlags] & 1));
+            test(CBoat::IsInWater(boat));
             break;
         }
         case scm::eOperation::CreateRopeForCar:
@@ -627,7 +673,10 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_FIRE_HUNTER_GUN, h);
             break;
         case scm::eOperation::IsCarInAirProper:
-            test(IsVehicleValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_IN_AIR_PROPER, h));
+            // SA unloads wheel contacts while a vehicle is secured. Its load
+            // is then supported by the ferry deck, not the suspension.
+            test(IsVehicleValid(h) && !m_Ferry.Supports(h) &&
+                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_IN_AIR_PROPER, h));
             break;
         case scm::eOperation::GetCarSpeed:
         case scm::eOperation::GetCarHeading:
@@ -829,8 +878,11 @@ namespace stories
         case scm::eOperation::CreateCar:
         {
             int m = m_ModelInfo.GetModelId(h);
-            Require(m >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, m),
-                    "missing VCS vehicle " + std::to_string(h));
+            // LCS can create ambient fleet models without a preceding REQUEST_MODEL.
+            // Independent slots do not share the resident SA donor's streaming state.
+            CStreaming::CModelRequest request(m_ScriptEngine, m, !IsVcs() && m_ModelInfo.Store().VehicleModels().contains(h));
+            const bool loaded = m >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, m);
+            Require(loaded, (IsVcs() ? "missing VCS vehicle " : "missing LCS vehicle ") + std::to_string(h));
             for (auto it = m_Vehicles.m_Released.begin(); it != m_Vehicles.m_Released.end();)
             {
                 int old = it->first;
@@ -857,7 +909,7 @@ namespace stories
                                           sa::tScriptOutput{0});
             int v = m_ScriptEngine.GetResult();
             Require(v > 0, "vehicle allocation");
-            m_ModelInfo.ApplyHandling(v);
+            m_ModelInfo.ApplyHandling(v, h);
             a[4].Set(v);
             m_Vehicles.m_Cars.Register(v, t.m_nOwnerId);
             auto& route = m_Vehicles.m_Routes[v];
@@ -950,11 +1002,18 @@ namespace stories
                                           (CVector{F(1), F(2)} - GetPosition(h, true)).Heading());
             break;
         case scm::eOperation::CreateCharInsideCar:
-            Require(IsVehicleValid(h) && m_ModelInfo.GetModelId(I(2)) > 0, "bad driver");
+        {
+            const int model = m_ModelInfo.GetModelId(I(2));
+            if (!IsVehicleValid(h) || !a.at(3).ptr || model <= 0)
+                return false;
+            CStreaming::CModelRequest request(m_ScriptEngine, model, !IsVcs());
+            if (!m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model))
+                return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR_INSIDE_CAR, h, m_Zones.PedType(I(1), I(2)),
-                                          m_ModelInfo.GetModelId(I(2)), sa::tScriptOutput{0});
+                                          model, sa::tScriptOutput{0});
             savePed(3);
             break;
+        }
         case scm::eOperation::GetOffsetFromCarInWorldCoords:
         case scm::eOperation::GetOffsetFromCharInWorldCoords:
             if (d.operation == scm::eOperation::GetOffsetFromCarInWorldCoords ? !IsVehicleValid(h)
@@ -995,7 +1054,7 @@ namespace stories
         const int model = slot == -1 ? -1
                           : IsVcs()  ? m_ModelInfo.GetModelId(slot)
                                      : m_ModelInfo.Store().GetVehicleModel(slot);
-        if (slot != -1 && (model < 400 || model > 611))
+        if (slot != -1 && !m_ModelInfo.m_Vehicles.contains(model))
             return false;
         const CVector position{args[0].AsFloat(), args[1].AsFloat(), args[2].AsFloat()};
         const int id =

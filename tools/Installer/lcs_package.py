@@ -8,7 +8,7 @@ import time
 
 from tools.Assets.disc import check
 from tools.Installer.lcs_disc import IMAGE, LcsDisc
-from tools.Installer.lcs_media import animations, audio, particles, scenes, textures
+from tools.Installer.lcs_media import animations, audio, particles, radar_assets, scenes, textures
 from tools.Installer.lcs_models import models
 from tools.Installer.lcs_runtime import host_files, runtime
 from tools.Installer.lcs_tables import tables
@@ -52,7 +52,7 @@ def inventory(root):
 
 
 def convert(image, work, decoder):
-    check(image.name == IMAGE and image.parent == work.parent.parent.parent and
+    check(image.suffix.lower() == ".iso" and image.parent == work.parent.parent.parent and
           work.name == 'decoder' and work.parent.name == VERSION and
           work.parent.parent.name == '.install', 'Invalid LCS staging path')
 
@@ -68,14 +68,15 @@ def convert(image, work, decoder):
     disc = LcsDisc(image)
     stages = [
         (4, 'tables', lambda out: tables(disc, out)),
-        (6, 'models', lambda out: models(disc, out, decoder, report)),
+        (6, 'models2', lambda out: models(disc, out, decoder, report)),
         (34, 'world', lambda out: world(disc, out, report, decoder)),
+        (65, 'radar', lambda out: radar_assets(disc, work, out)),
         (66, 'animation', lambda out: (animations(disc, out, decoder), scenes(disc, out))),
         (2, 'textures', lambda out: textures(disc, out, decoder)),
         (72, 'particles', lambda out: particles(disc, out)),
         (73, 'audio', lambda out: audio(disc, out)),
-        (75, 'runtime9', lambda out: runtime(disc, work, out, report)),
-        (77, 'host7', lambda out: host_files(image.parents[2], work, out)),
+        (75, 'runtime15', lambda out: runtime(disc, work, out, report)),
+        (77, 'host9', lambda out: host_files(image.parents[2], work, out)),
     ]
     manifest = [VERSION+'\n']
     # Prepare the splash before the large model banks. Preserve the release
@@ -104,7 +105,9 @@ def convert(image, work, decoder):
                 pending.replace(stamp)
         verified[key] = rows
     for _, key, _ in stages:
-        manifest.extend(key+' '+row+'\n' for row in verified[key].splitlines())
+        # Keep the unmodified 8x8 source bank in the decoder cache only.
+        manifest.extend(key+' '+row+'\n' for row in verified[key].splitlines()
+                        if key != 'world' or not row.endswith(' models/radar.img'))
     percent = 78
     report('Checking converted LCS resources')
     (work/'files.lst').write_bytes(''.join(manifest).encode('ascii'))

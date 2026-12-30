@@ -18,6 +18,8 @@ namespace stories
 
     public:
         ~CGarages();
+        float CrusherDropHeight(float x, float y, float hook) const;
+        bool InsideCrusher(void* vehicle) const;
         void RestoreDefinitions(scm::CScriptVM& live, u32 index, std::ostream& log);
         bool ProcessCommand(scm::CRunningScript& t, const scm::tScriptCommand& d, std::ostream& log);
     };

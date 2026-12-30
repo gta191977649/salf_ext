@@ -1,5 +1,7 @@
+#include "Core/GameResources.h"
 #include "Core/Game.h"
 #include "Platform/SA/Addresses.h"
+#include "Platform/SA/Host.h"
 
 namespace stories
 {
@@ -46,9 +48,12 @@ namespace stories
             memcpy(&table, reinterpret_cast<void*>(sa::addr::ModelTableOperand), sizeof(table));
             std::set<int> slots;
             int timed = 0, mismatch = 0, trees = 0, palms = 0, instances = 0, culled = 0;
-            for (auto file : {"baxter.ide", "city.ide"})
+            for (const auto& file : CGameResources::Active().m_Manifest.m_Definitions)
             {
-                std::ifstream in(fs::path(rootDir) / "data/maps" / file);
+                if (_stricmp(file.filename().string().c_str(), "baxter.ide") &&
+                    _stricmp(file.filename().string().c_str(), "world.ide"))
+                    continue;
+                std::ifstream in(file);
                 Require(bool(in), "missing IDE for test");
                 bool time = false;
                 for (std::string line; std::getline(in, line);)
@@ -67,7 +72,8 @@ namespace stories
                     float distance;
                     std::string name, txd;
                     Require((fields >> id >> name >> txd >> distance >> flags) &&
-                                (!time || (fields >> on >> off)) && id >= 0 && id < 20000 &&
+                                (!time || (fields >> on >> off)) && id >= 0 && id < CModelBindings::ReservedStart &&
+                                (id < CModelBindings::ExtendedStart || host::SupportsExtendedModels()) &&
                                 slots.insert(id).second,
                             "invalid probe IDE");
                     auto info = table[id];

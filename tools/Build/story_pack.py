@@ -177,11 +177,9 @@ def build():
     (DEST/'models/story.img').write_bytes(img)
     (data/'maps/story.ide').write_text('\n'.join(objects + ['end'] + peds + ['end', '']))
     (data/'cutscenes.tsv').write_text('\n'.join(row.replace(' ', '\t') for row in index)+'\n')
-    dat = (data/'gta_vcs.dat').read_text()
-    entry = r'IDE UPDATE\GTAVCS\DATA\MAPS\BAXTER.IDE'
-    dat = dat.replace(r'IMG MODELS\CUTSCENE.IMG', r'IMG UPDATE\GTAVCS\MODELS\STORY.IMG')
-    dat = dat.replace(entry, entry + '\n' + entry.replace('BAXTER', 'STORY'))
-    (data/'story.dat').write_text(dat)
+    from tools.Build.mission_pack import story_list
+    dat = story_list((data/'gta_vcs.dat').read_text('ascii'))
+    (data/'story.dat').write_text(dat, 'ascii')
     print(len(index), 'scenes,', len(slots), 'models,', len(archive), 'archive entries')
 
 

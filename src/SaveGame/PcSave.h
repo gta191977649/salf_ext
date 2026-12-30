@@ -6,7 +6,7 @@
 namespace stories::save
 {
     constexpr u32 maxFile = 4 * 1024 * 1024;
-    constexpr char tag[] = "SALF.VCS/SLUS21590/1";
+    constexpr char tag[] = "SALF.STORIES/1";
     class C_PcSave
     {
     public:
@@ -38,14 +38,19 @@ namespace stories::save
         float x = 0, y = 0, z = 0, heading = 0;
         int hp = 100, armour = 0, cash = 0, hour = 0, minute = 0, wanted = 0, selected = 0;
         int passed = 0, days = 0;
+        bool ferryEnabled = false;
+        u32 ferryClock = 0;
         tDrivingStats driving;
         tEmpireStats empire;
+        tActivityStats activities;
+        u8 maxHealth = 100, maxArmour = 100;
+        int pendingKills = 0, legitimateKills = 0;
         u32 largestEmpireEarning = 0, empireEarnings = 0;
         float progress = 0, total = 0;
         std::string entrance, lastMission;
         struct Gun
         {
-            int id = 0, ammo = 0;
+            int id = 0, ammo = 0, clip = 0;
         };
         std::array<Gun, 13> weapons{};
         std::map<u32, int> rooms;
@@ -55,11 +60,12 @@ namespace stories::save
         float blend = 0;
         void Synchronise(C_PcSave& s);
     };
-    fs::path Path(const fs::path& dir, int slot);
+    fs::path Path(const fs::path& dir, int slot, eStory game = eStory::VCS);
     void Safe(const fs::path& p);
     Bytes Pack(CPedSaveStructure& player, scm::CScriptVM& vm);
-    CPedSaveStructure Unpack(Bytes bytes, scm::CScriptVM* vm = nullptr);
+    CPedSaveStructure Unpack(Bytes bytes, scm::CScriptVM* vm = nullptr,
+                             eStory expected = eStory::VCS);
     Bytes Read(const fs::path& file);
-    void Commit(const fs::path& dir, int slot, const Bytes& bytes, bool replace);
-    void Erase(const fs::path& dir, int slot);
+    void Commit(const fs::path& dir, int slot, const Bytes& bytes, bool replace, eStory game = eStory::VCS);
+    void Erase(const fs::path& dir, int slot, eStory game = eStory::VCS);
 } // namespace stories::save

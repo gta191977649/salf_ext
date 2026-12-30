@@ -35,7 +35,11 @@ float4 VehiclePS(tVertex v) : COLOR
 {
     float4 c = Modulate(v.colour, v.uv.xy);
     if (flags.y > 0)
-        c.rgb = lerp(c.rgb, tex2D(reflection, v.environment).rgb, flags.y);
-    // RenderWare keeps straight-alpha blending and alpha testing for glass and cutouts.
+    {
+        // SkyGfx Leeds reflection pass uses DESTBLEND ONE in LCS and INVSRCALPHA in VCS.
+        float3 reflected = tex2D(reflection, v.environment).rgb;
+        c.rgb = flags.z > 0 ? saturate(c.rgb + reflected * flags.y) : lerp(c.rgb, reflected, flags.y);
+    }
+    // Keep final glass and cutout alpha intact for the PS2 depth split in PipelineCommon.
     return float4(lerp(c.rgb, fogColour.rgb, v.uv.z), c.a);
 }

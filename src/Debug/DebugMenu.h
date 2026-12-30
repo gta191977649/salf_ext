@@ -5,6 +5,7 @@
 #include "Debug/Console.h"
 #include "Debug/DebugFeed.h"
 #include "Debug/FrameCounter.h"
+#include "Debug/Trainer.h"
 #include <tuple>
 namespace stories::debug
 {
@@ -23,8 +24,9 @@ namespace stories::debug
         using Key = std::tuple<u32, scm::eOpcodeStatus, scm::eScriptSeverity>;
         std::map<Key, Row> m_Rows;
         CDebugFeed m_Feed;
-        CFrameCounter m_Fps;
-        bool m_bShowFps = false;
+        static void DrawFrame(IDirect3DDevice9* device, CDebugMenu* session);
+        static bool FeedEnabled();
+        ~CDebugMenu();
         uint64_t m_nLastUiMs = 0;
         using Site = std::tuple<u32, scm::eOpcodeStatus, scm::eScriptSeverity, u32, std::string>;
         std::map<Site, uint64_t> m_Pending;
@@ -49,7 +51,9 @@ namespace stories::debug
         [[noreturn]] void InspectFailure();
         fs::path m_Out;
         ImGuiContext* m_pCtx = nullptr;
-        void Initialise(fs::path data, fs::path build);
+        const char* m_Title = "";
+        void Initialise(const scm::CScriptImage& image, std::ostream& logger, const fs::path& build,
+                        const fs::path& overrides);
         void Record(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status, scm::eScriptSeverity severity);
         void Dump(bool manual = false);
         std::unique_ptr<CDebugConsole> m_Ui;
@@ -57,12 +61,15 @@ namespace stories::debug
         std::ostream* m_pLogger = nullptr;
         bool m_bFrozen = false, m_bLockText = false, m_bSkipRequested = false;
         int m_nSelectRadio = -1;
-        std::string m_PendingCar;
-        void ProcessCarRequest();
+        CTrainer m_Trainer;
+        bool ProcessInput();
+        void Update(unsigned dt);
+        std::string m_TextBox;
+        void Notify(const std::string& text);
+        void Reply(const std::string& text, eFeedTone tone = eFeedTone::Text);
         std::string m_Inspection;
         int m_nInspectionHandle = -1;
         void ProcessInspection();
-        bool m_bKillEnemiesRequested = false;
         void ProcessKillEnemies();
         int m_nOnlyOp = -1, m_nOnlyStatus = -1;
         bool m_bShowOpcodes = false, m_bSelectTab = false;
@@ -93,6 +100,7 @@ namespace stories::debug
         void List(int status, int code = -1, scm::eScriptSeverity severity = scm::eScriptSeverity::None);
         void Commands();
         CVector m_PlayerPos{};
+        bool m_bHasPosition = false;
         struct Input
         {
             unsigned key;

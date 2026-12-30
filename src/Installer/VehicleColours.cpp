@@ -112,7 +112,7 @@ namespace stories::install
         return AsBytes(out.str());
     }
 
-    tCarPalette ReadCarColours(std::istream& input, const std::map<u32, int>& keys)
+    tCarPalette ReadCarColours(std::istream& input, const std::map<u32, int>& keys, unsigned paletteSize)
     {
         enum class eSection
         {
@@ -135,7 +135,7 @@ namespace stories::install
             line = line.substr(begin, line.find_last_not_of(" \r\t") - begin + 1);
             if (section == eSection::Start && line == "col")
                 section = eSection::Colours;
-            else if (section == eSection::Colours && line == "end" && colours.size() == 128)
+            else if (section == eSection::Colours && line == "end" && colours.size() == paletteSize)
                 section = eSection::Divider;
             else if (section == eSection::Divider && line == "car")
                 section = eSection::Cars;
@@ -147,7 +147,7 @@ namespace stories::install
                 if (section == eSection::Colours)
                 {
                     unsigned r, g, b;
-                    Require((row >> r >> g >> b) && r <= 255 && g <= 255 && b <= 255 && colours.size() < 128 &&
+                    Require((row >> r >> g >> b) && r <= 255 && g <= 255 && b <= 255 && colours.size() < paletteSize &&
                                 (row >> std::ws).eof(),
                             "bad carcols.dat RGB");
                     colours.push_back(r | (g << 8) | (b << 16));
@@ -163,7 +163,7 @@ namespace stories::install
                     while (!(row >> std::ws).eof())
                     {
                         unsigned a, b;
-                        Require((row >> a >> b) && a < colours.size() && b < colours.size() && set < 10,
+                        Require((row >> a >> b) && a < colours.size() && b < colours.size() && set < (paletteSize == 256 ? 8 : 10),
                                 "bad colour pair for " + name);
                         Require(result
                                     .emplace(std::pair{model->second, set++},

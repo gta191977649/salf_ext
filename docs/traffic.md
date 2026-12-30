@@ -1,6 +1,144 @@
-# VCS traffic and population
+# Stories traffic and population
 
-## Installation and lifetime
+## Liberty City Stories
+
+The LCS PATHS directory supplies `roads.dat`, `ped.dat`, `edges.tsv`,
+`lanes.bin` and `pedgrp.dat`. The shared SA adapter loads 64 sectors into
+`ThePaths`. The original 2,196 vehicle nodes and 3,323 pedestrian nodes
+remain available to script queries. SA receives 2,152 vehicle nodes and all
+pedestrian nodes. Four isolated vehicle nodes and 40 with no drivable lane
+are excluded from SA generation. There are 2,263 usable vehicle links, 346
+signal-controlled approaches and 154 directed connections across vehicle
+sector boundaries. The LCS records supply lane centers, directions, widths
+and signal flags. Three bridge links follow the lift bridge state. Script
+road closures remain independent of the bridge switch. After removing the
+39 zero-lane pairs, the source graph has four connected vehicle components
+of 2,131, 9, 8 and 4 nodes when ignoring travel direction. The pedestrian
+graph has 244 directed connections across sector boundaries.
+
+LCS zone commands supply day and night population groups, densities and
+gang assignments. The adapter supplies nine civilian vehicle groups from
+the installed vehicle definitions and caps zone targets at 16 cars and
+25 pedestrians. SA owns spawning, lane selection, steering and pedestrian
+tasks. The LCS graph has no navigable water lanes. Ferry behavior is
+outside this road test.
+
+### LCS drivers and passengers
+
+The managed installer reads the 32-bit driving masks at offset `0x38` in
+SLUS-21423 `CPedModelInfo` records. It checks that each mask fits SA's
+16-bit field and stores 120 little-endian words indexed by source slot in
+`.install/source/drivers-v1.dat`. Existing managed packages acquire this
+file on startup with the ISO present. Without the file or disc, the game
+retains the IDE masks. Run `ninja verify-vehicle-profiles` with the disc
+to compare the installed masks with the original records.
+
+At mount, the adapter fills empty driving masks for bound LCS pedestrians
+and uses the LCS vehicle class for each ambient car. Nonzero IDE masks
+take precedence. When outdoor population resumes, SA releases stale random
+pedestrian slots if they still contain host models. The adapter keeps
+references to LCS `taxi_d` (source 9) and `male01` (source 7) while the
+world is mounted. Native taxi drivers use `taxi_d`. If SA cannot find
+an eligible occupant, its civilian fallback resolves to the LCS
+`male01` binding. Script actor creation uses a separate path.
+
+### LCS rail and ferry service
+
+The LCS installer decodes two rail paths, seven stops and five ferry boarding
+points from the US PS2 image. The live world list selects them with
+`#STORIES TRANSIT UPDATE\GTALCS\DATA\PATHS\TRANSIT.DAT`. The existing
+`#STORIES FERRY UPDATE\GTALCS\DATA\MAPS\FERRY.DAT` entry selects the sea
+route. Preserve both entries when maintaining a world list by hand.
+
+The two rail lines use SA track slots 0 and 1 during the LCS session. The
+elevated line has 168 points and three stops. The subway has 555 distinct
+track entries and four stops. SA closes the loop without the repeated
+endpoint. The LCS timetable drives six two-car sets. SA owns each CTrain,
+interpolates its position and manages the passenger seats. Use the normal
+enter/exit control beside a stopped carriage. Boarding and leaving use
+instant SA seat transitions. Teardown releases the vehicles and restores
+the original track arrays and random train switch. Police roadblocks use
+through-road nodes from the mounted graph. The SA roadblock list contains
+indices into a different map and must be restored when the title unloads.
+
+SA has no ferry class. The LCS CFerry controller follows the responsibilities
+of [reLCS CFerry](https://github.com/stingziz0u/reLCS-PS3/blob/d464382/src/vehicles/Ferry.cpp).
+It schedules two native SA boats, animates the gates, changes deck collision
+and manages the loading positions. The LCS script controls service availability,
+door commands, pausing, and trip skips. Vehicles drive over collision onto the
+deck. Departure secures road vehicles already within its bounds. Arrival
+releases them. An optional LCS save block preserves active service and its clock.
+
+The SLUS-21423 train and ferry models have no static 2DFX records. Both
+store headlights and taillights in the vehicle dummy table. The installer
+restores the two named frames in each DFF. SA consumes train lights into the vehicle
+structure. Boats retain both frames in the clump. The active model supplies positions for mirrored, attached SA
+coronas, including replacement models. Only the first carriage displays white
+headlights and only the last displays red tail lamps. The ferry uses both.
+Headlight intensity, size and flare depend on the camera angle and distance.
+
+The ferry uses the SA boat wake list and the same wake and spray particle
+systems as the Jet Ski. Forward and reverse runs exchange the bow and stern.
+LCS sound bank 0 supplies engine loop 17 at 12 kHz, water loop 18, horn 50
+at 18 kHz and gate samples 183 and 184 at 22.05 kHz. CAESoundManager owns
+the 3D voices. The engine and water ranges are 160 and 70 units. A docking
+event within 200 units of the listener requests a single horn. Check
+`SFX ferry=` and `SFX PS2` in the host log and `FERRY arrival` in the
+runtime log. Submission and audible mix quality are separate checks.
+
+### Assisted transit verification
+
+Use the sandbox LCS resume fixture with the player at the safehouse. Run the
+following from the project root in a dedicated PowerShell session.
+
+```powershell
+ninja install
+$env:STORIES_LCS_TEST = 'camera'
+$env:STORIES_TRANSIT_TEST = 'service'
+.\run.ps1 -LcsStoryTest -Probe -Strict -SaveTest resume
+```
+
+Wait for a new `SAVE verify` in `build/lcs-runtime.log`. For the initial
+safehouse fixture, trigger travel to its exit with the existing camera probe.
+
+```powershell
+Set-Content build/lcs-travel.txt '1145.44 -245.65 22.009' -Encoding ascii
+Get-Content build/lcs-runtime.log -Wait | Select-String '^TRANSIT PASS|^HALT'
+```
+
+`service` runs the pedestrian and driver tests before rail travel so a
+locked island's police response does not carry into the crossing. The
+`TRANSIT lights` log reports registered lamp masks (3 means both sides).
+`walk` uses a pedestrian task and a trip skip.
+`rail` positions the observer at the first stop on each line, calls the same
+boarding handler as the enter/exit control, and waits for the next scheduled
+stop. `crossing` places a Kuruma on the pier, applies forward speed to board
+and unload, and monitors the driver and attachment throughout a full crossing.
+`ferry` uses a trip skip instead. `both` samples the two rail arrivals and
+runs the vehicle skip. These are assisted mechanism checks. They do not
+establish story unlock, mission completion, input binding or animation fidelity.
+
+### LCS verification
+
+```powershell
+ninja all headers test
+.\run.ps1 -LcsStoryTest -TrafficTest -Probe -Strict
+python -B -m tools.Validation.check_traffic_live build/lcs-runtime.log
+```
+
+Use `-SaveTest resume` with an existing sandbox save to sample ordinary
+play after the opening. Wait for outdoor traffic before running the checker.
+The probe observes the active world. The checker identifies the game by
+the script digest and requires native node counts, mapped cruise vehicles,
+valid lane choices, link changes and measured movement by cars and walkers.
+For stock managed packages it also checks walker and occupant bindings,
+civilian driving masks and sampled taxi drivers. In `TRAFFIC_SAMPLE car`,
+`seats` lists ambient occupants as `seat:hostModel`. Seat zero is the driver.
+Check the reported taxi driver count before claiming taxi coverage.
+The unit test checks the graph when the LCS pedestrian groups are installed.
+Neither test certifies mission completion or exact PS2 traffic timing.
+
+## VCS installation and lifetime
 
 The US PS2 image is needed for initial conversion and repair. The game opens
 `update/gtavcs/data/paths/traffic.dat` once per VCS world. A verified Core 15

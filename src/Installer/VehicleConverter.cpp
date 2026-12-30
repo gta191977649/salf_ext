@@ -1,8 +1,239 @@
 #include "Installer/VehicleConverter.h"
+#include "Installer/SoundBank.h"
+#include "Installer/CollisionConverter.h"
+#include <iomanip>
 #include <locale>
 
 namespace stories::install
 {
+    namespace
+    {
+        // The package clump builder appends the scaled PS2 wheel as the last
+        // geometry of each four-wheel LCS car. Measure in the rolling plane.
+        double WheelDiameter(View dff)
+        {
+            auto chunk = [](View data, u32 type, bool last = false)
+            {
+                View found;
+                while (!data.empty())
+                {
+                    const auto length = Word(data, 4);
+                    Require(data.size() >= 12 && length <= data.size() - 12, "Invalid vehicle RW chunk");
+                    if (Word(data, 0) == type)
+                    {
+                        found = data.subspan(12, length);
+                        if (!last)
+                            break;
+                    }
+                    data = data.subspan(12 + length);
+                }
+                Require(!found.empty(), "Missing vehicle RW chunk");
+                return found;
+            };
+            const auto geometry = chunk(chunk(chunk(dff, 16), 26), 15, true);
+            const auto mesh = chunk(geometry, 1);
+            const auto flags = Word(mesh, 0), faces = Word(mesh, 4), count = Word(mesh, 8);
+            const Size start = 16ull + count * (8ull * ((flags >> 16) & 255) + (flags & 8 ? 4 : 0)) + 8ull * faces;
+            Require(count && !(flags & 0x1000000) && Word(mesh, 12) == 1 &&
+                        start + 24 + 12ull * count <= mesh.size() && Word(mesh, start + 16),
+                    "Invalid wheel geometry");
+            double radius = 0;
+            for (u32 i = 0; i < count; ++i)
+            {
+                const auto point = start + 24 + 12 * i;
+                const double y = std::bit_cast<float>(Word(mesh, point + 4));
+                const double z = std::bit_cast<float>(Word(mesh, point + 8));
+                Require(std::isfinite(y) && std::isfinite(z), "Non-finite wheel vertex");
+                radius = std::max(radius, std::hypot(y, z));
+            }
+            Require(radius > .05 && radius < 2., "Invalid tire envelope");
+            return radius * 2.;
+        }
+
+        template <typename Select, typename Process>
+        void ProcessImage(const fs::path& path, Select select, Process process, const std::function<void()>& poll)
+        {
+            std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+            const Size length = fs::file_size(path);
+            Bytes index(8);
+            Require(file.read(reinterpret_cast<char*>(index.data()), 8) && NameAt(index, 0, 4) == "VER2",
+                    "Invalid Stories IMG");
+            const u32 count = Word(index, 4);
+            Require(count && count <= 65535 && 8 + count * 32 <= length, "Invalid IMG directory");
+            index.resize(count * 32);
+            Require(bool(file.read(reinterpret_cast<char*>(index.data()), index.size())),
+                    "Truncated IMG directory");
+            unsigned processed = 0;
+            for (u32 row = 0; row < index.size(); row += 32)
+            {
+                const auto name = NameAt(index, row + 8, 24);
+                if (!select(name))
+                    continue;
+                poll();
+                const Size offset = 2048ull * Word(index, row);
+                const auto sectors = Word(index, row + 4);
+                Require(sectors && sectors <= 65535 && offset >= 8 + index.size() &&
+                            offset + sectors * 2048 <= length,
+                        "Invalid staged IMG member " + name);
+                Bytes data(sectors * 2048);
+                file.seekg(offset);
+                Require(bool(file.read(reinterpret_cast<char*>(data.data()), data.size())), "Invalid IMG payload");
+                if (process(name, data))
+                {
+                    file.seekp(offset);
+                    Require(bool(file.write(reinterpret_cast<const char*>(data.data()), data.size())),
+                            "Cannot write IMG payload");
+                }
+                ++processed;
+            }
+            file.close();
+            Require(processed && file, "Incomplete staged IMG");
+        }
+    } // namespace
+
+    void FinalizeVehiclePackage(const fs::path& work, bool lcs, const std::function<void()>& poll)
+    {
+        ProcessImage(
+            work / "models/full/world.img", [](const auto& name) { return name.ends_with(".col"); },
+            [](const auto&, Bytes& data)
+            {
+                ConvertWorldSurfaces(data);
+                return true;
+            },
+            poll);
+        if (!lcs)
+            return;
+        const auto path = work / "data/slots/vehicles.ide";
+        std::ifstream input(path);
+        std::vector<std::string> lines;
+        std::map<std::string, size_t> wheels;
+        for (std::string line; std::getline(input, line);)
+        {
+            auto fields = line;
+            std::replace(fields.begin(), fields.end(), ',', ' ');
+            std::istringstream row(fields);
+            std::string id, name, texture, type;
+            if (row >> id >> name >> texture >> type && type == "car")
+                Require(wheels.emplace(name + ".dff", lines.size()).second, "Duplicate LCS car");
+            lines.push_back(line);
+        }
+        input.close();
+        Require(wheels.size() == 62, "Incomplete LCS wheel table");
+        ProcessImage(
+            work / "models/slots/gta3.img", [&](const auto& name) { return wheels.contains(name); },
+            [&](const auto& name, Bytes& mesh)
+            {
+                auto& line = lines.at(wheels.at(name));
+                auto first = line.begin();
+                for (unsigned i = 0; i < 12; ++i)
+                {
+                    first = std::find(first, line.end(), ',');
+                    Require(first != line.end(), "Invalid LCS wheel row");
+                    ++first;
+                }
+                const auto last = line.rfind(',');
+                Require(last > size_t(first - line.begin()) && last != std::string::npos, "Invalid LCS axle");
+                std::ostringstream size;
+                size.imbue(std::locale::classic());
+                size << std::setprecision(9) << WheelDiameter(mesh);
+                line.replace(first, line.begin() + last, " " + size.str() + ", " + size.str());
+                wheels.erase(name);
+                return false;
+            },
+            poll);
+        Require(wheels.empty(), "Missing LCS wheel models");
+        std::ofstream out(path);
+        for (const auto& line : lines)
+            out << line << "\n";
+        out.close();
+        Require(bool(out), "Cannot publish LCS wheel table");
+    }
+
+    Bytes ConvertVehiclePhysics(CISOReader& disc, bool lcs)
+    {
+        const auto game = disc.GameData();
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out.precision(9);
+        out << (lcs ? "SLUS-21423" : "SLUS-21590") << " 1\n";
+        auto floats = [&](unsigned address, unsigned count)
+        {
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const float value = std::bit_cast<float>(Word(game, address + 4 * i));
+                Require(std::isfinite(value), "Invalid PS2 vehicle dynamics");
+                out << ' ' << value;
+            }
+        };
+        // LCS owns contiguous tables, VCS keeps pointers in CVehicleModelInfo.
+        const unsigned base = lcs ? Word(game, 168) + 32 : 0;
+        const unsigned bikes = base + 81 * 240, flying = bikes + 7 * 68 + 4, boats = flying + 6 * 112;
+        for (unsigned id = lcs ? 0 : 170; id < (lcs ? 81u : 281u); ++id)
+        {
+            const unsigned model = lcs ? 0 : Word(game, Word(game, 60) + id * 4);
+            const unsigned h = lcs ? base + id * 240 : Word(game, model + 0x38);
+            Require(h && h <= game.size() - (lcs ? 240 : 224) &&
+                        (lcs ? Word(game, h + 16) == id : model && game[model + 16] == 6),
+                    "Invalid handling source");
+            out << id;
+            floats(h + (lcs ? 24 : 0x98), 1);
+            floats(h + (lcs ? 32 : 0xa0), 3);
+            out << ' ' << Word(game, h + (lcs ? 48 : 0xb0)) << ' ' << (lcs ? unsigned(game[h + 164]) : 0u);
+            floats(h + (lcs ? 184 : 0x74), 6);
+            floats(h + (lcs ? 212 : 0x8c), 1);
+            out << ' ' << Word(game, h + (lcs ? 216 : 0x90)) << ' ' << Word(game, h + 0xd0)
+                << ' ' << (lcs ? 0u : Word(game, h + 0xcc)) << ' ' << unsigned(game[h + (lcs ? 220 : 0x94)])
+                << ' ' << unsigned(game[h + (lcs ? 221 : 0x95)]);
+            if (lcs)
+                floats(h + 56, 18);
+            const unsigned bike = lcs ? (id >= 65 && id <= 71 ? bikes + (id - 65) * 68 + 4 : 0)
+                                      : Word(game, model + 0x3c);
+            const unsigned flight = lcs ? (id >= 75 ? flying + (id - 75) * 112 + 4 : 0)
+                                        : Word(game, model + 0x40);
+            if (bike)
+            {
+                Require(!lcs || Word(game, bike - 4) == id, "Unexpected bike handling order");
+                out << " BIKE";
+                floats(bike, 15);
+            }
+            if (flight)
+            {
+                Require(!lcs || Word(game, flight - 4) == id, "Unexpected flight handling order");
+                out << " FLIGHT";
+                floats(flight, 12);
+                floats(flight + (lcs ? 60 : 48), 3);
+                floats(flight + (lcs ? 76 : 64), 3);
+            }
+            if (lcs && id >= 72 && id <= 74)
+            {
+                // The first water record carries the legacy ID 32. The LCS
+                // handling manager indexes these three records by table order.
+                const auto water = boats + (id - 72) * 96;
+                Require(Word(game, water) == (id == 72 ? 32u : id), "Unexpected LCS hull order");
+                out << " BOAT";
+                floats(water + 4, 8);
+                floats(water + 48, 3);
+                floats(water + 64, 3);
+            }
+            else if (!lcs && (Word(game, h + 0xd0) & 0x08000000))
+            {
+                // VCS also has a non-boat with a populated water pointer.
+                const auto water = Word(game, model + 0x44);
+                Require(water != 0, "Missing VCS hull");
+                out << " BOAT";
+                floats(water, 11);
+                floats(water + 48, 3);
+                if (const auto lean = Word(game, model + 0x48))
+                {
+                    out << " JETSKI";
+                    floats(lean, 3);
+                }
+            }
+            out << '\n';
+        }
+        return AsBytes(out.str());
+    }
+
     // SLUS-21590 CVehicleModelInfo stores padded XYZ vectors. Other chassis use different slots.
     static constexpr struct tDummy
     {
@@ -22,8 +253,7 @@ namespace stories::install
         memcpy(bytes.data() + p, &value, 4);
     }
 
-    // SLUS-21590 stores compiled data, not SA-format text files. Keep the VCS
-    // tables under data/vcs so the host cannot parse them as SA records.
+    // The supplementary vehicle table keeps PS2 slots separate from SA vehicles.ide.
     static void UpgradeVehicleIde(CGameInstaller& installer, View game, u32 table)
     {
         // Only migrate the unmodified pre-config roster. A custom IDE must
@@ -132,7 +362,9 @@ namespace stories::install
         Require(found == 111, "incorrect US vehicle config count");
         installer.Put(WeaponConfig, AsBytes(weapons.str()));
         installer.Put(HandlingConfig, AsBytes(handling.str()));
-        installer.Put(VehicleConfig, AsBytes(vehicles.str()));
+        auto metadata = vehicles.str();
+        std::replace(metadata.begin(), metadata.end(), ' ', '\t');
+        installer.Put(VehicleConfig, AsBytes(metadata));
     }
 
     static Bytes ExtractVehicles(View game)
@@ -287,6 +519,74 @@ namespace stories::install
         }
         Require(slots.empty(), "missing VCS vehicle IDE entry");
         return models;
+    }
+
+    // Move only receipt-matched decoder output. The live SA handling file and
+    // native vehicles.ide are separate resources and never enter this transaction.
+    void MigrateVehicleTables(CGameInstaller& installer, bool lcs)
+    {
+        const auto& root = installer.m_Root;
+        const auto receipt = lcs ? ".install/lcs.lst" : ReceiptPath;
+        if (!fs::exists(root / receipt) ||
+            !fs::exists(root / (lcs ? "data/handling.tsv" : "data/vcs/handling.cfg")))
+            return;
+        Safe(root / ".install");
+        Safe(root / receipt);
+        Safe(root / "data");
+        if (!lcs)
+            Safe(root / "data/vcs");
+        const auto bytes = SmallFile(root / receipt);
+        std::string inventory(bytes.begin(), bytes.end());
+        if (!lcs && !inventory.starts_with(std::string(revision) + "\n"))
+            return;
+        CGameInstaller migration(root, installer.m_Progress, installer.m_Cancelled);
+        migration.m_Work = root / ".install/vehicle-layout";
+        Directories(root, ".install/vehicle-layout");
+        std::map<std::string, std::string> old;
+        auto move = [&](const std::string& original, const std::string& target)
+        {
+            Safe(root / original);
+            auto data = SmallFile(root / original);
+            const auto hash = Hash256(data);
+            const auto size = std::to_string(data.size());
+            const auto line =
+                lcs ? "tables " + hash + " " + size + " " + original : original + " " + size + " " + hash;
+            const auto at = inventory.find(line + "\n");
+            Require(at != std::string::npos, "Modified legacy table " + original);
+            if (target == VehicleConfig)
+                std::replace(data.begin(), data.end(), ' ', '\t');
+            migration.Put(target, data);
+            if (!lcs)
+                inventory.replace(at, line.size(), target + " " + size + " " + Hash256(data));
+            old.emplace(original, hash);
+        };
+        if (lcs)
+            move("data/handling.tsv", HandlingConfig);
+        else
+        {
+            move("data/vcs/vehicles.ide", VehicleConfig);
+            move("data/vcs/weapon.dat", WeaponConfig);
+            move("data/vcs/vehaudio.dat", VehicleAudio);
+            move("data/vcs/handling.cfg", HandlingConfig);
+            migration.m_bConsent = true; // Only the validated, backed-up installer receipt.
+            migration.Put(receipt, Bytes(inventory.begin(), inventory.end()));
+        }
+        Require(SmallFile(root / receipt) == bytes, "Inventory changed during migration");
+        migration.Publish(
+            [&]
+            {
+                if (!lcs)
+                    Require(Ready(root, installer.m_Cancelled), "Migrated VCS inventory does not match");
+            });
+        auto backup = fs::path(".backups") / ("layout-" + std::to_string(GetTickCount64()));
+        for (const auto& [name, hash] : old)
+        {
+            Require(Hash256(SmallFile(root / name)) == hash, "Table changed during migration");
+            Directories(root, backup / fs::path(name).parent_path());
+            fs::rename(root / name, root / backup / name);
+        }
+        if (!lcs && fs::is_empty(root / "data/vcs"))
+            fs::remove(root / "data/vcs");
     }
 
     void InstallVehicles(CGameInstaller& installer)

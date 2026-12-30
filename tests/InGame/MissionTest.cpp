@@ -1,6 +1,7 @@
 #include "Core/Game.h"
 #include "Game/VCS/ScriptCommands.h"
 #include "Platform/SA/PedDamage.h"
+#include "Platform/SA/Pickup.h"
 #include <cctype>
 #include "Frontend/Frontend.h"
 #include "Animation/AnimBlendAssociation.h"
@@ -261,6 +262,35 @@ namespace stories
             return selected;
         }
 
+        // Sample the native pools on host frames, including frames between VM ticks.
+        void TraceHudFrame(std::ostream& out, int phase)
+        {
+            static const bool enabled = GetEnvironmentVariableA("STORIES_HUD_TRACE", nullptr, 0) != 0;
+            if (!enabled)
+                return;
+            const auto text = *reinterpret_cast<const char* const*>(sa::addr::BriefMessages);
+            const auto big = reinterpret_cast<const char*>(sa::addr::BigMessages);
+            static unsigned count = 0, sequence = 0;
+            if (*big)
+            {
+                if (++count == 1)
+                    ++sequence;
+                if (count == 12 || count == 55 || count == 100)
+                    VcsSnapshot(674000 + sequence * 100 + count);
+            }
+            else
+                count = 0;
+            out << "HUD_FRAME ms=" << *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds)
+                << " phase=" << phase;
+            for (auto& m : *reinterpret_cast<const tMarker(*)[32]>(sa::addr::MarkerArray))
+                if (m.atomic && m.active && (m.type == 1 || m.type == 5))
+                    out << " marker=" << m.id << "," << m.type << "," << m.size << "," << int(m.r) << ","
+                        << int(m.g) << "," << int(m.b);
+            if (*big)
+                out << " big=" << std::string_view(big, strnlen(big, 128));
+            out << " brief=" << (text ? text : "") << '\n';
+        }
+
         void TraceMarkers(std::ostream& out, int phase, int handle)
         {
             out << "OBJECTIVE phase=" << phase << " handle=" << handle << "\n";
@@ -409,8 +439,8 @@ namespace stories
 
     void CGame::ApplyCampaignPad()
     {
-        if (!m_bTestMission || m_bStopped || !m_pScripts || !m_pWorld ||
-            !CFileMgr::HasArgument(" -stories-campaign-test"))
+        if (m_bStopped || !m_pScripts || !m_pWorld ||
+            (!m_bTestLiberty && (!m_bTestMission || !CFileMgr::HasArgument(" -stories-campaign-test"))))
             return;
         if (*reinterpret_cast<bool*>(sa::addr::MenuActive) || m_pWorld->m_CutsceneMgr.m_bPlaying)
         {
@@ -1458,7 +1488,7 @@ namespace stories
             engine.ExecuteCommand(sa::COMMAND_GET_CURRENT_CHAR_WEAPON, actor, sa::tScriptOutput{0});
             if (engine.GetResult() != weapon)
                 engine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, actor, weapon);
-            if (weapon && campaign)
+            if ((weapon && campaign) || m_bTestLiberty)
             {
                 engine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEADING, actor, (at - from).Heading());
                 SwingWeapon(actor, target);
@@ -1501,6 +1531,7 @@ namespace stories
         const bool resumed = m_bRestored && CFileMgr::HasArgument(" -stories-campaign-resume");
         if (!m_bTestMission || (!resumed && !m_pScripts->GetMissionRequests(7)))
             return;
+        TraceHudFrame(m_Output, m_nPhase);
         auto& b = *m_pWorld;
         const auto& pager = b.m_Hud.m_Pager;
         // Observe native HUD transitions independently of the VM's decisions.
@@ -2024,5 +2055,327 @@ namespace stories
         }
         if (m_nPhase >= 30 && m_nPhase <= 90 && elapsed < 80000 && elapsed % 3000 >= 1500)
             snap(410000 + m_nPhase * 100 + unsigned(elapsed / 3000));
+    }
+} // namespace stories
+
+namespace stories
+{
+    void CGame::CampaignInputLiberty()
+    {
+        TraceHudFrame(m_Output, m_nPhase);
+        const auto now = m_pScripts->m_VM.m_nClock;
+        // Apply input after SA polls the pads so a new press has an unpressed previous frame.
+        if (now < m_nPhaseAt)
+            return;
+        m_nPhaseAt = now + (m_bTestLibertyCamera ? 100 : m_nTestOpponent >= 0 ? 175 : 500);
+        // The resident shops read GUI input while movement is locked.
+        const auto button = fs::path(CFileMgr::Build) / "lcs-button.txt";
+        std::ifstream buttonInput(button);
+        int index, duration;
+        if (buttonInput >> index >> duration && index >= 4 && unsigned(index) < m_TestButtonsUntil.size() &&
+            duration > 0 && duration <= 5000)
+        {
+            buttonInput.close();
+            std::error_code error;
+            if (fs::remove(button, error))
+            {
+                m_TestButtonsUntil[index] = now + duration;
+                m_Output << "ASSIST pad " << index << " duration=" << duration << std::endl;
+            }
+        }
+        auto& world = *m_pWorld;
+        if (m_bTestLibertyCamera)
+        {
+            if (world.m_bHandedOff && world.IsPedValid(world.m_Player.m_nActor) &&
+                world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, world.m_Player.m_nActor))
+            {
+                using namespace sa::addr;
+                auto& engine = world.m_ScriptEngine;
+                engine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, world.m_Player.m_nActor,
+                                      sa::tScriptOutput{0});
+                const int handle = engine.GetResult();
+                const auto car = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(handle);
+                if (car && *reinterpret_cast<int*>(car + VehicleSubType) == 0)
+                {
+                    const int model = *reinterpret_cast<uint16_t*>(car + EntityModelOffset);
+                    // CAutomobile uses LF, LB, RF, RB order for its contact array.
+                    constexpr int nodes[] = {5, 7, 2, 4};
+                    for (unsigned i = 0; i < 4; ++i)
+                    {
+                        if (reinterpret_cast<float*>(car + PreviousWheelCompression)[i] >= 1.f)
+                            continue;
+                        const auto point = car + AutomobileContacts + i * ContactSize;
+                        const auto normal = *reinterpret_cast<CVector*>(point + ContactNormal);
+                        if (std::abs(normal.GetLength() - 1.f) > .01f)
+                            continue;
+                        CVector center{};
+                        using Position = void(__thiscall*)(void*, int, CVector&);
+                        reinterpret_cast<Position>(AutomobileComponentPosition)(car, nodes[i], center);
+                        const auto delta = center - *reinterpret_cast<CVector*>(point);
+                        const float distance = normal.x * delta.x + normal.y * delta.y + normal.z * delta.z;
+                        const float radius = reinterpret_cast<float*>(car + AutomobileLineLength)[i] -
+                                             reinterpret_cast<float*>(car + AutomobileSpringLength)[i];
+                        m_Output << "WHEEL ms=" << now << " model=" << model << " wheel=" << i
+                                 << " surface=" << unsigned(point[ContactSurfaceB])
+                                 << " radius=" << radius << " clearance=" << distance - radius << "\n";
+                    }
+                }
+            }
+            // Sample after the engine has processed the requested camera. Do not
+            // use automatic mission travel while checking player and vehicle follow.
+            const auto request = fs::path(CFileMgr::Build) / "lcs-camera.txt";
+            std::ifstream input(request);
+            unsigned frame;
+            if (input >> frame && frame < 100)
+            {
+                std::string action;
+                input >> action;
+                tCameraShot shot{};
+                if (action == "aim")
+                {
+                    for (auto* point : {&shot.eye, &shot.aim})
+                        if (!(input >> point->x >> point->y >> point->z) || !std::isfinite(point->GetLength()) ||
+                            point->GetLength() > 5000.f)
+                            return;
+                }
+                input.close();
+                std::error_code error;
+                const auto cam = *reinterpret_cast<const u8*>(sa::addr::ActiveCam);
+                if (cam < 3 && fs::remove(request, error))
+                {
+                    const auto mode =
+                        *reinterpret_cast<const uint16_t*>(sa::addr::CameraMode + cam * sa::addr::CamSize);
+                    m_Output << "CAMERA frame=" << frame << " mode=" << mode
+                             << " pan=" << world.m_Camera.m_nDuration
+                             << " pending=" << world.m_Camera.m_bPendingPan << " ms=" << now
+                             << " fade=" << int(*reinterpret_cast<const u8*>(sa::addr::DrawFadeValue))
+                             << " playing=" << world.m_CutsceneMgr.m_bPlaying << std::endl;
+                    if (action == "aim")
+                    {
+                        world.m_Camera.Aim(world.m_ScriptEngine, shot);
+                        return;
+                    }
+                    if (action == "restore")
+                    {
+                        world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
+                        return;
+                    }
+                    using namespace sa::addr;
+                    int outside = 0, nearby = 0;
+                    const auto player = world.GetPosition(world.m_Player.m_nActor);
+                    if (const auto pool = *reinterpret_cast<u8**>(PedPool))
+                    {
+                        const auto flags = *reinterpret_cast<const u8**>(pool + PoolFlags);
+                        for (int i = 0; i < *reinterpret_cast<const int*>(pool + PoolCapacity); ++i)
+                        {
+                            const int handle = (i << 8) | flags[i];
+                            if ((flags[i] & 128) || handle == world.m_Player.m_nActor)
+                                continue;
+                            const auto ped = reinterpret_cast<const u8*(__cdecl*)(int)>(GetPed)(handle);
+                            if (!ped || ped[EntityAreaOffset] != 0)
+                                continue;
+                            ++outside;
+                            const auto p = world.GetPosition(handle);
+                            if ((player - p).GetLength() < 60.f)
+                            {
+                                ++nearby;
+                                m_Output << "EXTERIOR ped=" << handle << " xyz=" << p.x << "," << p.y << "," << p.z
+                                         << " rw=" << bool(*reinterpret_cast<void* const*>(ped + EntityRwObject)) << "\n";
+                            }
+                        }
+                    }
+                    m_Output << "INTERIOR frame=" << frame << " room=" << world.m_nArea
+                             << " host=" << *reinterpret_cast<const int*>(CurrentArea)
+                             << " visible=" << *reinterpret_cast<const int*>(VisibleEntityCount)
+                             << " outsidePeds=" << outside << " nearby=" << nearby << std::endl;
+                    VcsSnapshot(672100 + frame);
+                    if (action == "skip")
+                        ProcessKey(VK_SPACE);
+                }
+            }
+        }
+        if (!world.m_bHandedOff || world.m_CutsceneMgr.m_bPlaying || world.m_bSavePending)
+            return;
+        if (now >= m_nNextLibertyInput && m_nNextLibertyInput != 0 && now - m_nNextLibertyInput < 500)
+        {
+            const auto here = world.GetPosition(world.m_Player.m_nActor);
+            for (const auto& [handle, owner] : world.m_Pickups.Entries())
+                if (const auto* pickup = sa::tPickup::Resolve(handle))
+                {
+                    CVector point{pickup->x / 8.f, pickup->y / 8.f, pickup->z / 8.f};
+                    if ((here - point).GetLength() <= 4.f)
+                        m_Output << "TEST nearby pickup=" << handle << " model=" << pickup->model
+                                 << " object=" << bool(pickup->object) << " type=" << int(pickup->type)
+                                 << " flags=" << int(pickup->flags) << " ammo=" << pickup->ammo << std::endl;
+                }
+        }
+        const auto vehicle = fs::path(CFileMgr::Build) / "lcs-vehicle.txt";
+        std::ifstream vehicleInput(vehicle);
+        int selected;
+        if (vehicleInput >> selected)
+        {
+            vehicleInput.close();
+            std::error_code error;
+            if (fs::remove(vehicle, error))
+            {
+                auto& engine = world.m_ScriptEngine;
+                const int actor = world.m_Player.m_nActor;
+                const bool seated = engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, actor);
+                if (seated && selected == -1)
+                    engine.ExecuteCommand(sa::COMMAND_TASK_LEAVE_ANY_CAR, actor);
+                else if (!seated && world.IsVehicleValid(selected) &&
+                         !engine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, selected))
+                    engine.ExecuteCommand(sa::COMMAND_WARP_CHAR_INTO_CAR, actor, selected);
+                else
+                    return;
+                m_Output << "ASSIST vehicle request " << selected << std::endl;
+                m_nNextLibertyInput = now + 2400;
+            }
+        }
+        // Explicit combat requests select a live opponent. Use the existing SA test
+        // driver with the player's actual inventory and the engine's hit detection.
+        const auto opponent = fs::path(CFileMgr::Build) / "lcs-opponent.txt";
+        std::ifstream selection(opponent);
+        int target;
+        if (selection >> target)
+        {
+            selection.close();
+            std::error_code error;
+            if (fs::remove(opponent, error))
+            {
+                m_nTestOpponent = world.IsPedValid(target) && target != world.m_Player.m_nActor ? target : -1;
+                m_Output << "ASSIST selected opponent " << m_nTestOpponent << std::endl;
+            }
+        }
+        if (m_nTestOpponent >= 0 &&
+            world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_CONTROL_ON, world.m_Player.m_nPlayer))
+            TestCombat(now);
+        // One-shot sandbox travel requests for manual testing of unlocked contacts and interiors.
+        const auto path = fs::path(CFileMgr::Build) / "lcs-travel.txt";
+        std::ifstream input(path);
+        CVector at;
+        if (!(input >> at.x >> at.y >> at.z) || !std::isfinite(at.x) || !std::isfinite(at.y) ||
+            !std::isfinite(at.z) || std::abs(at.x) > 3000 || std::abs(at.y) > 3000 || std::abs(at.z) > 1000)
+            return;
+        float angle = 0.f;
+        const bool turn = bool(input >> angle) && std::isfinite(angle);
+        input.close();
+        std::error_code error;
+        if (!fs::remove(path, error))
+            return;
+        world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_COLLISION, at.x, at.y);
+        world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, at.x, at.y, at.z);
+        const int player = world.m_Player.m_nActor;
+        if (world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, player))
+        {
+            auto& engine = world.m_ScriptEngine;
+            engine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, player, sa::tScriptOutput{0});
+            const int car = engine.GetResult();
+            if (car > 0 && engine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, car))
+            {
+                engine.ExecuteCommand(sa::COMMAND_GET_DRIVER_OF_CAR, car, sa::tScriptOutput{0});
+                if (engine.GetResult() == player)
+                {
+                    engine.ExecuteCommand(sa::COMMAND_SET_CAR_COORDINATES, car, at.x, at.y, at.z);
+                    if (turn)
+                        engine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, car, angle);
+                    engine.ExecuteCommand(sa::COMMAND_SET_CAR_FORWARD_SPEED, car, 0.f);
+                    m_Output << "ASSIST vehicle travel " << car << " to " << at.x << "," << at.y << "," << at.z
+                             << std::endl;
+                    m_nNextLibertyInput = now + 2000;
+                    return;
+                }
+            }
+        }
+        const auto start = world.GetPosition(player);
+        // Move nearby on-foot followers with the test player, preserving their actual formation.
+        for (const auto& [ped, state] : world.m_Peds.m_State)
+            if (state.leader == player && world.IsPedValid(ped) &&
+                !world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+            {
+                const auto offset = world.GetPosition(ped) - start;
+                if (offset.GetLength() <= 8.f)
+                {
+                    world.PlacePed(ped, at + offset);
+                    m_Output << "ASSIST follower travel " << ped << std::endl;
+                }
+            }
+        world.PlacePed(player, at, true);
+        m_Output << "ASSIST requested travel " << at.x << "," << at.y << "," << at.z << std::endl;
+        m_nNextLibertyInput = now + 2000;
+    }
+
+    // Opt-in travel assistance only. Leave the observed predicate, script state and objectives alone.
+    void CGame::TestLiberty(const scm::CRunningScript& thread, const scm::tScriptCommand& command)
+    {
+        using enum scm::eOperation;
+        auto& world = *m_pWorld;
+        const auto now = m_pScripts->m_VM.m_nClock;
+        auto& engine = world.m_ScriptEngine;
+        if (command.operation == AddBlipForCar)
+            m_TestFriends[command.args[1].ptr->AsInt()] = command.args[0].AsInt();
+        if (command.operation == RemoveBlip)
+            m_TestFriends.erase(command.args[0].AsInt());
+        if (command.operation == RegisterMissionPassed)
+            m_Captures.insert(650311);
+        if (command.operation == MissionHasFinished)
+        {
+            m_TestFriends.clear();
+            m_nTestOpponent = -1;
+        }
+        if (now < m_nNextLibertyInput || !world.m_bHandedOff || world.m_CutsceneMgr.m_bPlaying ||
+            !engine.ExecuteCommand(sa::COMMAND_IS_PLAYER_CONTROL_ON, world.m_Player.m_nPlayer))
+            return;
+        const auto& args = command.args;
+        const int ped = world.m_Player.m_nActor;
+        if (command.operation == IsPlayerInCar)
+        {
+            const int car = args[1].AsInt();
+            const bool marked = std::any_of(m_TestFriends.begin(), m_TestFriends.end(), [&](const auto& pair)
+                                            { return pair.second == car && world.m_Markers.HasBlip(pair.first); });
+            if (!marked || !world.IsVehicleValid(car) ||
+                engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+                return;
+            engine.ExecuteCommand(sa::COMMAND_WARP_CHAR_INTO_CAR, ped, car);
+        }
+        else if (command.operation == HasPickupBeenCollected)
+        {
+            // Approach a live, nearby mission pickup. Only SA can issue the collection event.
+            const int handle = args[0].AsInt();
+            const auto* pickup = sa::tPickup::Resolve(handle);
+            if (!pickup || world.m_SavePickups.contains(handle) || pickup->type != 3 ||
+                engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+                return;
+            CVector at{pickup->x / 8.f, pickup->y / 8.f, pickup->z / 8.f};
+            if ((world.GetPosition(ped) - at).GetLength() > 15.f)
+                return;
+            world.PlacePed(ped, {at.x, at.y, at.z - .8f});
+        }
+        else if (command.operation == LocatePlayerInCar3D || command.operation == LocatePlayerOnFoot3D)
+        {
+            if (command.neg || thread.m_bCondition)
+                return;
+            const CVector at{args[1].AsFloat(), args[2].AsFloat(), args[3].AsFloat()};
+            const bool driving = engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped);
+            if (driving != (command.operation == LocatePlayerInCar3D))
+                return;
+            engine.ExecuteCommand(sa::COMMAND_REQUEST_COLLISION, at.x, at.y);
+            engine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, at.x, at.y, at.z);
+            if (driving)
+            {
+                engine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, ped, sa::tScriptOutput{0});
+                const int car = engine.GetResult();
+                if (!world.IsVehicleValid(car))
+                    return;
+                engine.ExecuteCommand(sa::COMMAND_SET_CAR_COORDINATES, car, at.x, at.y, at.z);
+                engine.ExecuteCommand(sa::COMMAND_SET_CAR_FORWARD_SPEED, car, 0.f);
+            }
+            else
+                world.PlacePed(ped, at);
+        }
+        else
+            return;
+        m_Output << "ASSIST travel " << Describe(thread, command) << std::endl;
+        m_nNextLibertyInput = now + 2400;
     }
 } // namespace stories

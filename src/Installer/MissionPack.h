@@ -11,5 +11,5 @@ namespace stories::install
 
     extern const tMissionPackFile MissionPackFiles[3];
     void PrepareMissionPack(const fs::path& profile);
-    void PrepareLcsBootstrap(const fs::path& profile, const fs::path& root);
+    void PrepareLcsBootstrap(const fs::path& profile, const fs::path& scriptPath, const fs::path& textPath);
 } // namespace stories::install

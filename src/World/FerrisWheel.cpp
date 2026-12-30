@@ -123,7 +123,7 @@ namespace stories
         }
         m_fAngle = std::fmod(m_fAngle + m_fSpeed * seconds, circle);
         const float distance = (m_Centre - observer).GetLength();
-        if (world.m_nArea != 0 || distance > 300.f)
+        if (!world.CanSeeOutside() || distance > 300.f)
         {
             if (m_nModel >= 0)
                 Remove(world);

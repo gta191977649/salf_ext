@@ -7,20 +7,26 @@ namespace stories
     {
         auto& engine = world.m_ScriptEngine;
         engine.ExecuteCommand(sa::COMMAND_GET_TIME_OF_DAY, sa::tScriptOutput{0}, sa::tScriptOutput{1});
-        const auto info = world.m_Zones.PopulationAt(centre, engine.GetResult());
+        const int hour = engine.GetResult();
+        const auto& paths = world.m_PathFind;
+        if (!paths.HasTrafficData() && paths.m_PedGroups.empty())
+            return;
+        const auto info = world.m_Zones.PopulationAt(centre, hour);
         sa::CTraffic::Gangs gangs{};
         for (unsigned i = 0; i < gangs.size(); ++i)
         {
             const auto& src = world.m_Zones.m_Gangs[i];
             auto& dest = gangs[i];
             for (unsigned j = 0; j < 2; ++j)
-                dest.peds[j] = src.model[j] > 0 && src.model[j] < tTrafficData::FirstVehicle
-                                 ? world.m_ModelInfo.GetModelId(src.model[j]) : -1;
-            dest.car = src.car >= tTrafficData::FirstVehicle && src.car <= 280
-                         ? world.m_ModelInfo.GetModelId(src.car) : -1;
+            {
+                const auto model = world.m_ModelInfo.GetModelId(src.model[j]);
+                dest.peds[j] = model > 0 && world.m_ModelInfo.IsStoryPed(model) ? model : -1;
+            }
+            const auto car = world.m_ModelInfo.GetModelId(src.car);
+            dest.car = world.m_ModelInfo.m_Vehicles.contains(car) ? car : -1;
         }
-        m_Traffic.SyncClosures(world.m_PathFind, world.m_Zones.m_bGenerateBoats);
-        m_Traffic.Configure(world.m_PathFind.Data(), info, gangs, world.m_ModelInfo, m_fPedDensity, m_fCarDensity);
+        m_Traffic.SyncClosures(paths, paths.HasTrafficData() && world.m_Zones.m_bGenerateBoats);
+        m_Traffic.Configure(paths, info, gangs, world.m_ModelInfo, m_fPedDensity, m_fCarDensity);
     }
 
     void CPopulation::Clear()

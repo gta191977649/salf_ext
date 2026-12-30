@@ -4,17 +4,28 @@
 
 namespace stories::lcs
 {
-    CModelStore::CModelStore(const fs::path& root) : m_Archive(root / "models/gta3.img")
+    CModelStore::CModelStore(const CGameResources& resources)
+        : m_Archive(resources.m_Manifest.Get("MODELS").absolute)
     {
-        const auto directory = install::SmallFile(root / "models/gta3.dir");
-        Require(!directory.empty() && directory.size() % 32 == 0, "Invalid LCS model directory");
+        const auto& manifest = resources.m_Manifest;
+        std::ifstream archive(m_Archive, std::ios::binary);
+        u32 header[2];
+        Require(archive.read(reinterpret_cast<char*>(header), 8) && header[0] == 0x32524556 && header[1] &&
+                    header[1] <= 65535,
+                "Invalid LCS IMG");
+        Bytes directory(header[1] * 32);
+        Require(bool(archive.read(reinterpret_cast<char*>(directory.data()), directory.size())),
+                "Truncated LCS IMG");
+        const auto lengthBytes = fs::file_size(m_Archive);
         for (size_t row = 0; row < directory.size(); row += 32)
         {
             const auto first = install::Word(directory, row), length = install::Word(directory, row + 4);
-            Require(m_Members.emplace(install::NameAt(directory, row + 8, 24), std::pair{first, length}).second,
-                    "Duplicate LCS model member");
+            Require(
+                length && (uint64_t(first) + length) * 2048 <= lengthBytes &&
+                    m_Members.emplace(install::NameAt(directory, row + 8, 24), std::pair{first, length}).second,
+                "Duplicate LCS model member");
         }
-        std::ifstream input(root / ".install/roster.tsv");
+        std::ifstream input(manifest.Get("ROSTER").absolute);
         std::string line;
         Require(bool(std::getline(input, line)), "Missing LCS roster");
         while (std::getline(input, line))
@@ -44,30 +55,14 @@ namespace stories::lcs
                         m_Textures.emplace(slot, std::stoi(columns[5])).second,
                     "Invalid LCS model slot");
         }
-        std::ifstream definitions(root / "data/maps/lcworld.ide");
-        while (std::getline(definitions, line))
-        {
-            std::istringstream row(line);
-            int model;
-            char comma;
-            std::string name;
-            if (!(row >> model >> comma >> name) || comma != ',' || !name.starts_with("lcm"))
-                continue;
-            const int slot = std::stoi(name.substr(3));
-            Require(model > 0 && model < 20000 && m_Textures.contains(slot) &&
-                        name == "lcm" + std::to_string(slot) + "," && m_ObjectModels.emplace(slot, model).second,
-                    "Invalid LCS object definition");
-        }
+        for (const auto& [source, model] : resources.m_Bindings.m_Models)
+            Require(m_Textures.contains(source) && m_ObjectModels.emplace(source, model).second,
+                    "Invalid LCS object binding");
         Require(!m_ObjectModels.empty(), "Missing LCS object definitions");
-        // Keep pickup effects in the host's native pickup model domain. The LCS-only
-        // package and other scripted props keep their own mesh and collection handle.
-        for (const auto& [name, id] : std::map<std::string, int>{
-                 {"INFO", 1239}, {"HEALTH", 1240}, {"ADRENALINE", 1241}, {"BODYARMOUR", 1242}, {"BRIBE", 1247}})
-            m_Pickups.emplace(FindModel(name), id);
         // SA's car generator requires a loaded vehicle IDE slot. Resolve the matching
         // GXT key first, then explicit host chassis for names absent from SA.
         std::map<std::string, int> chassis;
-        std::ifstream host(root.parent_path().parent_path() / "data/vehicles.ide");
+        std::ifstream host(manifest.m_Root.parent_path().parent_path() / "data/vehicles.ide");
         while (std::getline(host, line))
         {
             std::replace(line.begin(), line.end(), ',', ' ');
@@ -85,19 +80,36 @@ namespace stories::lcs
             {"PONTIAC", 603}, {"ESPRIT", 506},  {"HOTROD", 434},  {"FORELLI", 405}, {"ANGEL", 463},
             {"NOODLBO", 448}, {"SANCH2", 468},  {"FBICAR", 490},  {"TRAIN", 538},   {"BARRACK", 433}};
         chassis.insert(alternatives.begin(), alternatives.end());
-        std::ifstream vehicles(root / "data/vehicles.tsv");
+        std::ifstream vehicles(manifest.Get("VEHICLES").absolute);
         while (std::getline(vehicles, line))
         {
             std::istringstream row(line);
             std::string name;
             int slot;
-            if (row >> slot >> name && chassis.contains(name))
+            if (!(row >> slot >> name))
+                continue;
+            const auto independent = resources.m_Bindings.m_LibertyVehicles.find(slot);
+            const bool mapped = independent != resources.m_Bindings.m_LibertyVehicles.end();
+            if (mapped || chassis.contains(name))
             {
-                m_Vehicles.emplace(slot, chassis.at(name));
-                if (name == "TAXI" || name == "CABBIE" || name == "BORGNINE" || name == "KAUFMAN")
-                    m_Taxis.insert(chassis.at(name));
+                int type, wheel, handling, doors, category, frequency;
+                float scale;
+                Require((row >> type >> scale >> wheel >> handling >> doors >> category >> frequency) &&
+                            handling >= 0 && handling < 81 && category >= -1 && category <= 10 &&
+                            frequency >= 0 && frequency <= 65535 &&
+                            m_Configs.emplace(slot, tVehicleConfig{type, handling, category, frequency, name}).second,
+                        "Invalid LCS vehicle metadata");
+                const int native = mapped ? independent->second.first : chassis.at(name);
+                m_Vehicles.emplace(slot, native);
+                if (name == "TAXI" || name == "CABBIE" || name == "BORGNIN" || name == "BORGNINE" ||
+                    name == "KAUFMAN")
+                    m_Taxis.insert(native);
             }
         }
+        for (const auto& [source, binding] : resources.m_Bindings.m_LibertyVehicles)
+            Require(m_Vehicles.contains(source) && m_Members.contains("lsv" + std::to_string(source) + ".dff") &&
+                        m_Members.contains("lsv" + std::to_string(source) + ".txd"),
+                    "Missing LCS vehicle asset");
     }
 
     bool CModelStore::IsTaxi(int hostModel) const
@@ -111,11 +123,6 @@ namespace stories::lcs
             return -1;
         Require(m_Vehicles.contains(slot), "No LCS vehicle binding for " + std::to_string(slot));
         return m_Vehicles.at(slot);
-    }
-
-    int CModelStore::GetPickupModel(int slot) const
-    {
-        return m_Pickups.contains(slot) ? m_Pickups.at(slot) : GetObjectModel(slot);
     }
 
     int CModelStore::GetObjectModel(int slot) const

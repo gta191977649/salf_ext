@@ -3,13 +3,40 @@
 
 namespace stories
 {
+    // SLUS 0x3DF600 sets a display-wide pause byte, independent of clock creation.
+    void tOnscreenTimer::Freeze(uint64_t script, bool enabled)
+    {
+        freezeOwner = enabled ? script : 0;
+    }
+
+    void tOnscreenTimer::Start(int variable, bool down, uint64_t script, const std::string& text,
+                               tCounterColours style)
+    {
+        *this = {variable, down, script, text, style, freezeOwner};
+    }
+
+    void tOnscreenTimer::Clear()
+    {
+        *this = {-1, false, 0, {}, {}, freezeOwner};
+    }
+
+    void tOnscreenTimer::Release(uint64_t script)
+    {
+        if (owner == script)
+            Clear();
+        if (freezeOwner == script)
+            freezeOwner = 0;
+    }
+
     int tOnscreenTimer::Process(int value, unsigned dt)
     {
         // SLUS-21590 0x3963A4 counts up with flag zero. A countdown
         // releases the timer slot on underflow and leaves zero in SCM.
+        if (freezeOwner)
+            return value;
         const int64_t next = int64_t(value) + (countdown ? -int64_t(dt) : int64_t(dt));
         if (countdown && next < 0)
-            *this = {};
+            Clear();
         return int(std::clamp<int64_t>(next, 0, INT32_MAX));
     }
 

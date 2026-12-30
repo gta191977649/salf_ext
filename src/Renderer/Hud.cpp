@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Renderer/Hud.h"
 #include "Installer/Installer.h"
 #include <cstdio>
@@ -25,7 +26,7 @@ namespace stories
         m_bLoaded = true;
         auto load = [](void*& dictionary, const char* file, const char* name) -> void*
         {
-            auto path = fs::path(rootDir) / "models" / file;
+            auto path = ResourcePath(std::string_view(file) == "hud.txd" ? "HUD" : "FONT_TXD");
             if (auto it = host::activeMods.find(file); it != host::activeMods.end())
                 path = fs::path(CFileMgr::Lab) / it->second;
             dictionary = host::LoadDictionary(path);
@@ -35,7 +36,8 @@ namespace stories
         };
         m_pPager = load(m_pHud, "hud.txd", "pager");
         if (m_pHud)
-            m_pBinoculars = reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(m_pHud, "binox_128");
+            m_pBinoculars =
+                reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(m_pHud, "binox_128");
         if (!m_pBinoculars)
             host::LogLine("WARNING missing HUD texture binox_128");
         m_pLetters = load(m_pFonts, "fonts.txd", "pagertext");
@@ -48,7 +50,7 @@ namespace stories
     {
         if (!m_pFonts)
             return false;
-        auto path = fs::path(rootDir) / "data/fonts.dat";
+        auto path = ResourcePath("FONTS");
         if (auto it = host::activeMods.find("fonts.dat"); it != host::activeMods.end())
             path = fs::path(CFileMgr::Lab) / it->second;
         std::ifstream input(path, std::ios::binary);
@@ -69,8 +71,8 @@ namespace stories
         return m_pGameText != nullptr;
     }
 
-    bool CHud::DrawGameText(std::string_view text, float x, float y, float scale, float wrap,
-                             unsigned alignment, uint32_t colour)
+    bool CHud::DrawGameText(std::string_view text, float x, float y, float scale, float wrap, unsigned alignment,
+                            uint32_t colour)
     {
         if (!m_bLoaded)
             LoadSprites();
@@ -98,8 +100,8 @@ namespace stories
         float pen = x - (alignment == 0 ? width / 2.f : alignment == 2 ? width : 0.f);
         pen = std::max(0.f, std::min(pen, GameTextWidth - width));
         using Rect = std::array<float, 4>;
-        using Draw = void(__thiscall*)(void*, const Rect&, const uint32_t&, float, float, float, float, float, float,
-                                       float, float);
+        using Draw = void(__thiscall*)(void*, const Rect&, const uint32_t&, float, float, float, float, float,
+                                       float, float, float);
         for (unsigned char ch : text)
         {
             const auto& g = glyph(ch);
@@ -128,10 +130,11 @@ namespace stories
 
         char name[16];
         std::snprintf(name, sizeof name, "CRED%02d", id + 1);
-        const auto data = install::SmallFile(fs::path(rootDir) / "text/american.gxt");
+        const auto data = install::SmallFile(ResourcePath("GAME_TEXT"));
         const auto text = install::GxtTable(data, name);
-        const float aspect = float(*reinterpret_cast<int*>(ScreenWidth)) >
-                                     1.5f * *reinterpret_cast<int*>(ScreenHeight) ? .75f : 1.f;
+        const float aspect =
+            float(*reinterpret_cast<int*>(ScreenWidth)) > 1.5f * *reinterpret_cast<int*>(ScreenHeight) ? .75f
+                                                                                                       : 1.f;
         std::array<unsigned, 256> widths{};
         for (size_t i = 0; i < widths.size(); ++i)
         {
@@ -180,90 +183,35 @@ namespace stories
 
     void CHud::DrawScriptText(CWorld& world)
     {
-        if (world.m_Counters.empty() && world.m_DisplayText.empty() && world.m_OnscreenTimer.index < 0)
+        if (world.m_DisplayText.empty())
             return;
         const float w = float(*reinterpret_cast<int*>(ScreenWidth));
         const float h = float(*reinterpret_cast<int*>(ScreenHeight));
         auto flag = [](uintptr_t fn, int n) { reinterpret_cast<void(__cdecl*)(int)>(fn)(n); };
-        auto print = [&](float x, float y, float sx, float sy, int orient, u32 colour, const std::string& text,
-                         bool background = false)
-        {
-            if (world.m_bSecurityCamera && !background &&
-                DrawGameText(text, x * 480.f / w, y * 272.f / h, sy * 272.f / 448.f, 480.f, orient, colour))
-                return;
-            flag(SetFontStyle, 2);
-            flag(SetJustify, 0);
-            reinterpret_cast<void(__cdecl*)(int, int)>(SetBackground)(int(background), 0);
-            flag(SetProportional, 1);
-            flag(SetOrientation, orient);
-            flag(SetEdge, 1);
-            flag(SetDropColor, 0xff000000);
-            flag(SetFontColor, colour);
-            reinterpret_cast<void(__cdecl*)(float, float)>(SetFontScale)(sx * w / 640.f, sy * h / 448.f);
-            reinterpret_cast<void(__cdecl*)(float, float, const char*)>(PrintString)(x, y, text.c_str());
-        };
-        const auto& timer = world.m_OnscreenTimer;
-        const auto& vars = world.m_Scripts.m_VM.m_aScriptSpace;
-        if (timer.index >= 0)
-        {
-            const int seconds = std::max(vars.at(timer.index).AsInt(), 0) / 1000;
-            char clock[32];
-            std::snprintf(clock, sizeof(clock), " %02d:%02d", seconds / 60, seconds % 60);
-            print(.95f * w, .275f * h, .36f, .76f, 2, 0xffffffff, timer.label + clock);
-        }
-        for (auto& [index, counter] : world.m_Counters)
-        {
-            const int value = vars.at(index).AsInt();
-            const int maximum = counter.maximumIndex >= 0 ? vars.at(counter.maximumIndex).AsInt() : counter.maximum;
-            const float y = h * (.32f + .045f * counter.slot);
-            if (counter.type == 1)
-            {
-                const int percent = std::clamp(value, 0, 100);
-                static const bool monitor = CFileMgr::HasArgument(" -stories-campaign-test");
-                if (monitor)
-                {
-                    const auto clock = world.m_Scripts.m_VM.m_nClock;
-                    struct tCounterSample
-                    {
-                        uint64_t next = 0;
-                        int index = -1;
-                        unsigned draws = 0;
-                    };
-                    static std::array<tCounterSample, 4> counters{};
-                    auto& [nextSample, lastIndex, samples] = counters.at(counter.slot);
-                    ++samples;
-                    if (index != lastIndex || clock >= nextSample || clock + 1000 < nextSample)
-                    {
-                        world.m_Scripts.m_Log << "TEST counter ms=" << clock << " index=" << index
-                                              << " raw=" << value << " percent=" << percent
-                                              << " draws=" << samples << "\n" << std::flush;
-                        lastIndex = index;
-                        nextSample = clock + 1000;
-                        samples = 0;
-                    }
-                }
-                print(.81f * w, y, .36f, .76f, 2, 0xffffffff, counter.text);
-                reinterpret_cast<void(__cdecl*)(float, float, int, int, float, int, int, int, unsigned, unsigned)>(
-                    DrawBarChart)(w * .82f, y + .008f * h, int(w * .13f), int(h * .017f),
-                                  float(percent), 0, 0, 1,
-                                  std::bit_cast<u32>(counter.colour), std::bit_cast<u32>(counter.background));
-            }
-            else
-                print(.95f * w, y, .36f, .76f, 2, std::bit_cast<u32>(counter.colour),
-                      counter.text + " " + std::to_string(value) +
-                          (maximum >= 0 ? "/" + std::to_string(maximum) : ""));
-        }
         for (const auto& line : world.m_DisplayText)
         {
-            if (!line.background && DrawGameText(line.text, line.x, line.y, line.sy, line.wrap,
-                                                  line.centred ? 0 : 1, std::bit_cast<u32>(line.colour)))
-                continue;
+            flag(SetFontStyle, 2);
+            // SLUS 0x31CE84 applies left, then right, then centre. Its right
+            // edge is the wrap coordinate, whereas SA anchors right at print X.
+            const bool right = line.right && !line.centred;
+            flag(SetJustify, line.justify && !line.centred && !right);
+            reinterpret_cast<void(__cdecl*)(int, int)>(SetBackground)(int(line.background), 0);
+            flag(SetProportional, 1);
+            flag(SetOrientation, line.centred ? 0 : right ? 2 : 1);
+            if (right)
+                reinterpret_cast<void(__cdecl*)(float)>(SetRightJustifyWrap)(line.x * w / 480.f);
+            flag(SetEdge, 1);
+            flag(SetDropColor, 0xff000000);
+            flag(SetFontColor, std::bit_cast<int>(line.colour));
             reinterpret_cast<void(__cdecl*)(float)>(SetWrapX)(line.wrap * w / 480.f);
-            print(line.x * w / 480.f, line.y * h / 272.f, line.sx, line.sy,
-                  line.centred ? 0 : 1, std::bit_cast<u32>(line.colour), line.text, line.background);
+            reinterpret_cast<void(__cdecl*)(float, float)>(SetFontScale)(line.sx * w / 640.f, line.sy * h / 448.f);
+            reinterpret_cast<void(__cdecl*)(float, float, const char*)>(PrintString)(
+                (right ? line.wrap : line.x) * w / 480.f, line.y * h / 272.f, line.text.c_str());
         }
+        flag(SetJustify, 0);
+        flag(SetOrientation, 1);
+        reinterpret_cast<void(__cdecl*)(float)>(SetRightJustifyWrap)(0.f);
         reinterpret_cast<void(__cdecl*)(int, int)>(SetBackground)(0, 0);
-        world.m_DisplayText.clear();
         reinterpret_cast<void(__cdecl*)()>(DrawFonts)();
         reinterpret_cast<void(__cdecl*)(float)>(SetWrapX)(w);
     }
@@ -280,8 +228,8 @@ namespace stories
         // SLUS 0x32375C selects HUD sprite 71 (binox_128) even for a fixed camera.
         // The texture contains the top left quarter of the mask.
         using Rect = std::array<float, 4>;
-        using Draw = void(__thiscall*)(void*, const Rect&, const u32&, float, float, float, float,
-                                       float, float, float, float);
+        using Draw = void(__thiscall*)(void*, const Rect&, const u32&, float, float, float, float, float, float,
+                                       float, float);
         const float w = float(*reinterpret_cast<int*>(ScreenWidth));
         const float h = float(*reinterpret_cast<int*>(ScreenHeight));
         auto rect = [&](float x1, float y1, float x2, float y2) -> Rect
@@ -291,8 +239,8 @@ namespace stories
             {
                 const auto box = rect(x * 240.f, y * 136.f, (x + 1) * 240.f, (y + 1) * 136.f);
                 const float u = x ? .99f : .01f, v = y ? .99f : .01f;
-                reinterpret_cast<Draw>(DrawSpriteUV)(&m_pBinoculars, box, 0xffffffff, u, v, 1.f - u, v,
-                                                      u, 1.f - v, 1.f - u, 1.f - v);
+                reinterpret_cast<Draw>(DrawSpriteUV)(&m_pBinoculars, box, 0xffffffff, u, v, 1.f - u, v, u, 1.f - v,
+                                                     1.f - u, 1.f - v);
             }
         // The compass marks the closest 45-degree bearing on a 40-degree scale.
         const auto fill = reinterpret_cast<void(__cdecl*)(const Rect&, const u32&)>(DrawSolidRect);
@@ -317,14 +265,15 @@ namespace stories
             return;
         // US SA CSprite2d contains one borrowed RwTexture*. CRect stores
         // left, bottom, right, top. Keep square pixels on widescreen monitors.
-        const float scale = std::min(*reinterpret_cast<int*>(ScreenHeight) / 448.f,
-                                     *reinterpret_cast<int*>(ScreenWidth) / 600.f);
+        const float scale =
+            std::min(*reinterpret_cast<int*>(ScreenHeight) / 448.f, *reinterpret_cast<int*>(ScreenWidth) / 600.f);
         const float x = 42.5f - m_Pager.Offset();
         const float y = *reinterpret_cast<int*>(HelpMessageState) ? 87.f : 27.f;
         using Rect = std::array<float, 4>;
-        using Draw = void(__thiscall*)(void*, const Rect&, const uint32_t&, float, float, float, float, float, float,
-                                       float, float);
-        auto draw = [=](void* tex, float l, float t, float w, float h, uint32_t color, float u, float v, float r, float b)
+        using Draw = void(__thiscall*)(void*, const Rect&, const uint32_t&, float, float, float, float, float,
+                                       float, float, float);
+        auto draw =
+            [=](void* tex, float l, float t, float w, float h, uint32_t color, float u, float v, float r, float b)
         {
             const Rect rect{l * scale, (t + h) * scale, (l + w) * scale, t * scale};
             reinterpret_cast<Draw>(DrawSpriteUV)(&tex, rect, color, u, v, r, v, u, b, r, b);
@@ -338,8 +287,8 @@ namespace stories
             {
                 unsigned index = (ch < 208 ? ch : '?') - ' ';
                 float u = float(index % 16 * 16), v = float(index / 16 * 22);
-                draw(m_pLetters, left, y + 14.f, 9.f, 16.f, 0xcd070707,
-                     (u + .5f) / 256, (v + .5f) / 256, (u + 14.5f) / 256, (v + 20.5f) / 256);
+                draw(m_pLetters, left, y + 14.f, 9.f, 16.f, 0xcd070707, (u + .5f) / 256, (v + .5f) / 256,
+                     (u + 14.5f) / 256, (v + 20.5f) / 256);
             }
             left += 9.8f;
         }

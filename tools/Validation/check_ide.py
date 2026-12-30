@@ -10,6 +10,8 @@ from pathlib import Path
 from tools.Assets.city import GameData, cv
 from tools.Assets.disc import Disc, ISO, ROOT, check, sha, u32
 from tools.Assets.player_assets import DIGESTS, DiscFile
+from tools.Assets.ide import ModelDefinitions
+from tools.Assets.script_assets import SPECIAL_PICKUPS, model_name_key
 
 BUILD = ROOT / "build"
 PACK = BUILD / "sandbox/update/gtavcs"
@@ -18,6 +20,42 @@ OUTPUT = BUILD / "ide-regression"
 
 def load_json(path):
     return json.loads((BUILD / path).read_text(encoding="utf8"))
+
+
+def active_definitions(models, game):
+    """Resolve renamed city meshes and relocated script slots through the live load list."""
+    host = PACK.parents[1]
+    lines = (PACK / "data/gta.dat").read_text("ascii").splitlines()
+    roles = {row[1]: host / row[2] for line in lines if len(row := line.split()) == 3 and
+             row[0] == "#STORIES" and row[1] in ("MODEL_BINDINGS", "OBJECTS")}
+    files = [host / line[4:] for line in lines if line.startswith("IDE ") and
+             Path(line[4:]).name.lower() in ("world.ide", "baxter.ide")]
+    check(len(files) == 2 and len(roles) == 2, "missing active IDE or model table")
+    original = {m["name"]: m for m in models}
+    bindings = {}
+    for line in roles["MODEL_BINDINGS"].read_text("ascii").splitlines():
+        _, source, slot, old, active, *_ = line.split()
+        if old not in original and active in original:
+            old = active
+        check(original[old]["sourceId"] == int(source), f"unexpected city mesh {old}")
+        bindings[old] = int(slot), active
+    metadata = ModelDefinitions(game, cv)
+    for line in roles["OBJECTS"].read_text("ascii").splitlines():
+        label, slot, source = line.split()
+        name = "vco" + source
+        if name not in original and label in SPECIAL_PICKUPS:
+            # An upgraded package can contain pickups absent from the earlier build inventory.
+            check(u32(game.data, game.model(int(source)) + 8) == model_name_key(label), f"bad pickup {name}")
+            info = metadata.read(int(source), {"flags": "disable_backface_culling"}, "high")
+            original[name] = dict(id=int(slot), name=name, **info)
+        check(original[name]["sourceId"] == int(source), f"unexpected script mesh {name}")
+        bindings[name] = int(slot), name
+    active_models = {}
+    for name, model in original.items():
+        slot, alias = bindings.get(name, (model["id"], name))
+        check(slot not in active_models, f"duplicate active slot {slot}")
+        active_models[slot] = dict(model, name=alias, id=slot)
+    return files, active_models
 
 
 def audit(log):
@@ -31,16 +69,20 @@ def audit(log):
     check(len(rows) == result["buildings"] + result["dummies"], "incomplete IPL coverage")
     models = list(load_json("city/world.json")["models"].values())
     models += load_json("player/baxter.json")["models"] + load_json("script_assets/definitions.json")
-    by_slot = {m["id"]: m for m in models}
+    data = Disc(ISO).file("PS2/GAME.DTZ")
+    check(sha(data) == DIGESTS["PS2/GAME.DTZ"], "unexpected GAME.DTZ")
+    game = GameData(DiscFile({"PS2/GAME.DTZ": data}))
+    files, by_slot = active_definitions(models, game)
     mounted = {}
-    for file in ["city.ide", "baxter.ide"]:
-        for line in (PACK / "data/maps" / file).read_text().splitlines():
+    for file in files:
+        for line in file.read_text("ascii").splitlines():
             if "," not in line:
                 continue
             slot, name, txd, distance, flags, *hours = line.split(", ")
             slot = int(slot)
             check(slot not in mounted and int(flags) & 0x200000, f"bad slot or backface flag {slot}")
             mounted[slot] = (name, txd, distance, int(flags), list(map(int, hours)))
+    check(by_slot.keys() <= mounted.keys(), "missing active source definitions")
     check(len(mounted) == result["definitions"], "incomplete native definitions")
     check(sum(bool(m[-1]) for m in mounted.values()) == result["timed"], "time model count")
     check(sum(bool(m[3] & 8192) for m in mounted.values()) == result["trees"], "tree count")
@@ -61,9 +103,6 @@ def audit(log):
             visible = start <= hour < stop if start < stop else hour >= start or hour < stop
             check((slot in active) == visible, f"unexpected RwObject state for {source} at {hour}")
 
-    data = Disc(ISO).file("PS2/GAME.DTZ")
-    check(sha(data) == DIGESTS["PS2/GAME.DTZ"], "unexpected GAME.DTZ")
-    game = GameData(DiscFile({"PS2/GAME.DTZ": data}))
     names = cv.NameSources(game, cv.JSRW_TABLE, cv.LINKS.parent.parent / "storiesconv")
     timed = {i for i in range(game.model_count) if game.model(i) and game.data[game.model(i) + 16] == 3}
     links = {i for _, i in cv.linked_models(game).values()}
@@ -78,6 +117,7 @@ def audit(log):
         for slot, (name, txd, distance, flags, hours) in sorted(mounted.items()):
             m = by_slot.get(slot)
             values = ["", "", "", "cutscene"]
+            check(m or name.startswith("office"), f"unexpected model {name}")
             if m:
                 source = m["sourceId"]
                 addr = game.model(source)

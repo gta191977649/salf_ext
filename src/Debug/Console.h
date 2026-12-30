@@ -12,12 +12,20 @@
 
 namespace stories::debug
 {
+    // imgui-console accepts custom argument readers. Omission is distinct from an
+    // explicit token, including a quoted empty string (especially important for kill).
+    struct tOptionalWord : csys::Arg<csys::String>
+    {
+        using Arg::Arg;
+        void Parse(csys::String& input, size_t& start);
+    };
+
     // Upstream window and registry with a shared T and F10 command editor.
-    // Keep the command set local to the running VCS interpreter.
+    // Keep the command set local to the running Stories interpreter.
     class CDebugConsole final : public ImGuiConsole
     {
     public:
-        CDebugConsole() : ImGuiConsole("VCS SCM Console")
+        CDebugConsole() : ImGuiConsole("Stories SCM Console")
         {
             m_Buffer.clear();
         }
@@ -38,12 +46,15 @@ namespace stories::debug
         std::map<std::string, int> m_Vehicles;
         static std::string VehicleKey(std::string_view name);
         std::vector<std::string> FindVehicles(std::string_view query) const;
+        static int Number(std::string_view text, int max);
+        static int WeatherId(std::string_view text, bool vcs);
+        bool m_bVcs = true;
         void Complete(ImGuiInputTextCallbackData& data);
         void EditLine(bool quick);
         static int EditCallback(ImGuiInputTextCallbackData* data);
         bool m_bEditingQuick = false;
         std::vector<std::string> m_Matches;
-        size_t m_nMatch = 0;
+        size_t m_nMatch = 0, m_nMatchStart = 0;
         std::string m_CompletedLine;
         int m_nCompletedCursor = 0;
         std::string m_QuickBuffer;

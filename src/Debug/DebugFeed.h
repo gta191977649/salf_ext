@@ -27,14 +27,17 @@ namespace stories::debug
         static constexpr unsigned Capacity = 10, HistoryCapacity = 128, ScrollMs = 640;
         static constexpr unsigned HoldMs = 8000, FadeMs = 2000;
 
-        void Add(std::string text, eFeedTone tone, std::uint64_t now, std::uint64_t count = 1);
+        void Add(std::string text, eFeedTone tone, std::uint64_t now, std::uint64_t count = 1, bool live = true);
         void Expire(std::uint64_t now);
         static float Alpha(std::uint64_t age);
-        bool Page(bool older, std::uint64_t now);
+        bool Page(bool older, std::uint64_t now, bool quick = false);
         void SetRows(std::size_t rows);
         std::size_t Rows() const { return m_Rows; }
         float ScrollEnd(std::uint64_t now) const;
-        const std::deque<tFeedLine>& RenderLines() const { return Browsing() ? m_Snapshot : m_Lines; }
+        const std::deque<tFeedLine>& RenderLines(bool quick = false) const
+        {
+            return Browsing() ? m_Snapshot : (quick ? m_History : m_Lines);
+        }
         void Live();
         bool Browsing() const { return !m_Page.empty(); }
         bool HasHistory() const { return !m_History.empty(); }

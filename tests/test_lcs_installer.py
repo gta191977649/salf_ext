@@ -10,7 +10,8 @@ import zlib
 from tools.Installer.lcs_disc import TABLES, directory, inflate
 from tools.Installer.lcs_media import NAMED_BONES, position_sampler, records, transform
 from tools.Installer.lcs_package import IMAGE, VERSION, convert, inventory, move_stage
-from tools.Installer.lcs_runtime import Cell, PHYSICAL_DRAW_DISTANCE, local
+from tools.Installer.lcs_runtime import (Cell, PHYSICAL_DRAW_DISTANCE, PASS_FLAGS, local,
+                                         model_flags, object_profile)
 
 
 def example():
@@ -28,6 +29,86 @@ def example():
 
 
 class LcsReaderTests(unittest.TestCase):
+    def test_pc_mipmaps_extend_only_the_missing_tail(self):
+        from PIL import Image
+        from tools.Installer.lcs_runtime import pc_mipmaps
+
+        base = Image.new('RGBA', (16, 4), 'white')
+        last = Image.new('RGBA', (8, 2), (0, 255, 0, 0))
+        last.paste((255, 0, 0, 255), (0, 0, 8, 1))
+        authored = [base, last]
+        result = pc_mipmaps(authored)
+        self.assertEqual(len(authored), 2)
+        self.assertEqual(result[:2], authored)
+        self.assertEqual([layer.size for layer in result[2:]], [(4, 1), (2, 1), (1, 1)])
+        self.assertEqual(result[-1].getpixel((0, 0)), (255, 0, 0, 128))
+        self.assertEqual(pc_mipmaps(result), result)
+        self.assertEqual(pc_mipmaps([base]), [base])
+
+    def test_cell_lods_use_local_indices_and_largest_visible_batch(self):
+        from tools.Installer.lcs_runtime import link_cell_lods
+        rows = [f'{i}, lcb{i}, 0, -1' for i in range(10)]
+        batches = {i: ('indust', (32, 32, 0), layer, count) for i, layer, count in
+                   [(4, 1, 30), (5, 3, 600), (6, 1, 60), (7, 3, 1200), (8, 3, 0)]}
+        batches[9] = ('commer', (32, 32, 0), 1, 60)
+        self.assertEqual(link_cell_lods(rows, batches, 5), {7})
+        self.assertEqual(rows[7], '7, lcb7, 0, 1')
+        self.assertTrue(all(r.endswith(', -1') for i, r in enumerate(rows) if i != 7))
+
+    def test_opposite_surfaces_and_separate_layers(self):
+        from tools.Installer.lcs_runtime import paired_faces
+        p = [(0, 0, 0), (2, 0, 0), (0, 2, 0), (2, 2, 0)]
+        opaque = [(0, 1, 2, 0)]
+        glass = [(0, 1, 2, 1), (1, 2, 3, 1)]
+        paired_faces([(3, p, opaque), (6, p, glass)])
+        self.assertEqual(opaque, [(0, 1, 2, 0)])
+        self.assertEqual(glass, [(0, 2, 1, 1), (1, 2, 3, 1), (1, 3, 2, 1)])
+        back = [(0, 2, 1, 0)]
+        self.assertFalse(paired_faces([(3, p, opaque), (6, [(x, y, .1) for x, y, _ in p], back)]))
+        self.assertTrue(paired_faces([(6, p, opaque), (6, p, back)]))
+        self.assertEqual(back, [(0, 2, 1, 0)])
+
+    def test_timed_child_resource_without_instance_swap(self):
+        from types import SimpleNamespace
+        from tools.Installer.lcs_runtime import swap_groups
+        data, archive = bytearray(900), bytearray(96)
+        struct.pack_into('<II', data, 0x320, 1, 864)
+        struct.pack_into('<BBH', data, 864, 0x86, 19, 123)
+        struct.pack_into('<IH', archive, 32, 48, 1)
+        struct.pack_into('<II', archive, 48, 302, 64)
+        level = SimpleNamespace(data=data, archive=archive, sectors=[(32, 96)], swap_rows=[(0, 0x84, 20, 0)],
+                                instances=[(-1, -1, 123, 301, 5), (-1, -1, 124, 302, 5)],
+                                resource=lambda rid: (archive, 64, 0, 96))
+        self.assertEqual(swap_groups(level), ({}, {(123, 301): (19, 6), (124, 302): (20, 4)}))
+
+    def test_leeds_pass_and_damage_flags(self):
+        self.assertEqual(PASS_FLAGS[2:], (1, 0, 68, 76, 4))
+        data = bytearray(512)
+        model = 160
+        struct.pack_into('<BxH', data, model+52, 2, 0x4c1)
+        self.assertEqual(model_flags(data, model), 0x20004c)
+        self.assertEqual(model_flags(data, model, atomic=True), 0x20104c)
+        data[model+52] = 1
+        with self.assertRaises(ValueError):
+            model_flags(data, model, atomic=True)
+
+    def test_lcs_object_stride_and_effects(self):
+        data = bytearray(512)
+        struct.pack_into('<I', data, 116, 320)
+        struct.pack_into('<h', data, 160+26, 2)
+        def profile(mass, damage, flags=0):
+            struct.pack_into('<7f3B', data, 384, mass, 7000, .99, .05, 11.2, 200, 1, damage, 1, 0)
+            return object_profile(data, 160, flags)
+        self.assertIsNone(profile(99999, 0))
+        self.assertEqual(profile(700, 1, 0x1000).split()[7:10], ['1', '1', '0'])
+        self.assertAlmostEqual(float(profile(700, 1).split()[4]), 50, places=4)
+        for effect in (1, 3, 50, 60, 70, 80, 100):
+            self.assertEqual(profile(700, effect).split()[7], '20')
+        with self.assertRaises(ValueError):
+            profile(700, 200)
+        with self.assertRaises(ValueError):
+            object_profile(data[:400], 160, 0)
+
     def test_status_publish_retries_sharing_violation(self):
         with tempfile.TemporaryDirectory() as folder:
             source, target = (Path(folder)/name for name in ('status.tmp','status'))
@@ -59,6 +140,52 @@ class LcsReaderTests(unittest.TestCase):
             points = list(part.vertices)
             return [(points[a], points[b], points[c], surface) for a, b, c, surface in part.triangles]
         self.assertEqual([f for p in parts for f in faces(p)], faces(cell))
+
+    def test_flat_boxes_keep_only_real_wall_faces_after_compression(self):
+        matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        for thickness in (0, .001):
+            cell = Cell((0, 0, 0))
+            data = bytearray(148)
+            struct.pack_into('<H', data, 74, 1)
+            struct.pack_into('<I', data, 88, 116)
+            struct.pack_into('<6fBB', data, 120, 1, 2, 3, 11, 2 + thickness, 7, 10, 0)
+            cell.add(data, matrix)
+            self.assertEqual(len(cell.vertices), 4)
+            self.assertEqual(len(cell.triangles), 4)
+            vertices = list(cell.vertices)
+            for a, b, c, material in cell.triangles:
+                self.assertEqual(len({a, b, c}), 3)
+                self.assertEqual(material, 10)
+                self.assertEqual({vertices[i][1] for i in (a, b, c)}, {256})
+
+    def test_collinear_source_triangle_is_rejected_after_quantization(self):
+        cell = Cell((0, 0, 0))
+        matrix = [1, 0, 0, 0, 0, .1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        data = bytearray(152)
+        struct.pack_into('<H', data, 76, 1)
+        struct.pack_into('<2I', data, 96, 116, 140)
+        struct.pack_into('<9h', data, 120, 0, 0, 0, 128, 1, 0, 256, 0, 0)
+        struct.pack_into('<3HBB', data, 144, 0, 1, 2, 10, 0)
+        cell.add(data, matrix)
+        self.assertFalse(cell.triangles)
+        self.assertFalse(cell.vertices)
+
+    def test_shared_draw_prefers_owning_lod_without_merging_local_instances(self):
+        from tools.Installer.lcs_runtime import redundant_draws
+        copies = [('commer', 1, (0, 2.00051, 3), (False, True, True), None),
+                  ('indust', 2, (0, 2.00049, 3), (True, True, True), None),
+                  ('indust', 3, (0, 2.00049, 3), (True, True, True), None),
+                  ('commer', 4, (0, 2.001, 3), (False, True, True), None)]
+        candidates = {(3, ()): copies, (1, ()): copies[:1], (3, (20, 4)): copies[:1]}
+        self.assertEqual(redundant_draws(candidates), {('commer', 1)})
+
+    def test_shared_swap_retains_distinct_states_and_removes_untagged_copy(self):
+        from tools.Installer.lcs_runtime import redundant_draws
+        copies = [('commer', 1, (1, 2, 3), (True, True, True), None),
+                  ('indust', 2, (1, 2, 3), (True, False, True), (11, 1)),
+                  ('indust', 3, (1, 2, 3), (True, False, True), (11, 2)),
+                  ('commer', 4, (1, 2, 3), (False, False, False), (11, 2))]
+        self.assertEqual(redundant_draws({3: copies}), {('commer', 1), ('commer', 4)})
 
     def test_collision_cell_preserves_rotated_world_coordinates(self):
         matrix = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 110, 125, 5, 0]
@@ -152,7 +279,7 @@ class LcsReaderTests(unittest.TestCase):
                     (folder/key).write_bytes(b'fixture')
                 return generate
 
-            stages = ('tables', 'models', 'world', 'animations', 'scenes', 'textures',
+            stages = ('tables', 'models', 'world', 'radar_assets', 'animations', 'scenes', 'textures',
                       'particles', 'audio', 'runtime', 'host_files')
             with patch.multiple(package, LcsDisc=lambda path: object(), DISC_HASH=package.digest(image),
                                 **{key: stage(key) for key in stages}), patch.object(package.shutil, 'disk_usage') as space:
@@ -161,8 +288,8 @@ class LcsReaderTests(unittest.TestCase):
                 self.assertEqual(calls[0], 'textures')
                 records = (work/'files.lst').read_text().splitlines()[1:]
                 self.assertEqual([row.split()[0] for row in records],
-                                 ['tables', 'models', 'world', 'animation', 'animation',
-                                  'textures', 'particles', 'audio', 'runtime9', 'host7'])
+                                 ['tables', 'models2', 'world', 'radar', 'animation', 'animation',
+                                  'textures', 'particles', 'audio', 'runtime15', 'host9'])
                 calls.clear()
                 convert(image, work, None)
                 self.assertFalse(calls)

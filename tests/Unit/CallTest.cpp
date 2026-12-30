@@ -16,6 +16,7 @@
 #include "Audio/Audio.h"
 #include "World/PathFind.h"
 #include "Platform/SA/PathNetwork.h"
+#include "Entities/TransitRoute.h"
 #include <iostream>
 #include "Scripts/ScriptResources.h"
 #include "Scripts/ScriptMarkers.h"
@@ -24,6 +25,73 @@
 #include "Platform/SA/AnimInterpolator.h"
 using namespace stories;
 using enum stories::vcs::eScriptCommands;
+
+// Decode the entry of every original segment. Exercise only the outer GOSUB,
+// interrupt return, compare and branch in an isolated VM. No host calls or
+// simulated mission objectives contribute to this test.
+static void TestMissionInterrupts(const scm::CScriptImage& image)
+{
+    unsigned checked = 0, distinct = 0;
+    for (size_t segment = 0; segment + 1 < image.m_Offsets.size(); ++segment)
+    {
+        auto vm = std::make_unique<scm::CScriptVM>(image);
+        auto& scan = vm->StartNewScript(image.m_Offsets[segment], int(segment));
+        while (scan.m_nCurrentIP < image.m_Offsets[segment + 1])
+        {
+            const auto command = vm->ReadCommand(scan);
+            scan.m_nCurrentIP = command.next;
+            if (command.op == COMMAND_TERMINATE_THIS_SCRIPT)
+                break;
+            if (command.op != COMMAND_GOSUB)
+                continue;
+            const auto check = vm->ReadCommand(scan);
+            if (check.op != COMMAND_HAS_DEATHARREST_BEEN_EXECUTED)
+                break;
+            auto& normal = vm->StartNewScript(check.pc, int(segment));
+            vm->ProcessNextCommand(normal);
+            Require(!normal.m_bCondition, "unexpected death before interruption");
+            const auto branch = vm->ReadCommand(normal);
+            Require(branch.op == COMMAND_GOTO_IF_FALSE, "expected interrupt branch");
+            vm->ProcessNextCommand(normal);
+            Require(normal.m_nCurrentIP == vm->GetBranchTarget(normal, branch.args[0].AsInt()),
+                    "normal return selected the interrupt path");
+
+            auto& task = vm->StartNewScript(command.pc, int(segment));
+            vm->ProcessNextCommand(task);
+            const auto body = task.m_nCurrentIP;
+            scm::SCRIPT_VAR flag(1);
+            task.m_bDeathArrestEnabled = false;
+            Require(!vm->InterruptForDeathArrest(task, flag), "disabled interrupts");
+            task.m_bDeathArrestEnabled = true;
+            for (int state : {0, 2, -1})
+            {
+                scm::SCRIPT_VAR inactive(state);
+                Require(!vm->InterruptForDeathArrest(task, inactive) && inactive.AsInt() == state,
+                        "interrupt without an active mission");
+            }
+            Require(task.m_nCurrentIP == body && task.m_Stack.size() == 1, "rejected interrupt modified task");
+            task.m_nWake = 5000;
+            task.m_bSkipWakeTime = true;
+            task.m_nLogic = 22;
+            scm::SCRIPT_VAR untouched(19);
+            task.m_Stack.push_back({body, 0, {&untouched}, 1, true, true});
+            task.m_nBase = 7;
+            Require(vm->InterruptForDeathArrest(task, flag) && !flag.AsInt() && task.m_bDeathArrestExecuted &&
+                        task.m_nCurrentIP == check.pc && task.m_Stack.empty() && !task.m_nBase &&
+                        !task.m_nWake && !task.m_bSkipWakeTime && !task.m_nLogic && untouched.AsInt() == 19,
+                    "interrupt did not restore the original outer frame");
+            vm->ProcessNextCommand(task);
+            Require(task.m_bCondition, "009D did not observe interruption");
+            vm->ProcessNextCommand(task);
+            Require(task.m_nCurrentIP == branch.next, "interruption skipped the SCM fallthrough");
+            distinct += task.m_nCurrentIP != normal.m_nCurrentIP;
+            ++checked;
+            break;
+        }
+    }
+    std::cout << "PS2 009D entry tests=" << checked << " distinct branches=" << distinct << "\n";
+    Require(checked == 91 && distinct == 90, "unexpected death/arrest entry coverage");
+}
 
 static void TestAnimBlendInitialisation()
 {
@@ -114,9 +182,124 @@ try
         fast.Stop();
         Require(!fast.IsActive() && !roll.Start(titles, 3, widths, 14), "credits cancellation or missing table");
     }
+    const fs::path libertyPaths = "build/sandbox/update/gtalcs/data/paths";
+    if (std::ifstream transit{libertyPaths / "transit.dat"})
+    {
+        auto verify = [](std::istream& input, unsigned nodes, unsigned stops, unsigned period)
+        {
+            CTransitRoute route;
+            route.Load(input, stops);
+            Require(route.m_Nodes.size() == nodes && route.m_Intervals.size() == 4 * stops + 1,
+                    "LCS transport topology");
+            for (unsigned i = 0; i < stops; ++i)
+            {
+                auto clock = route.StopTime(i, period);
+                auto state = route.Sample(clock, period);
+                Require(state.stopped && state.speed == 0 && !route.Sample(clock - 1, period).stopped &&
+                            route.Sample(clock + period, period).distance == state.distance, "LCS station clock");
+            }
+            Require((route.Point(-5) - route.Point(route.m_fLength - 5)).GetLength() < .01f, "Track wrap");
+        };
+        verify(transit, 168, 3, 131072);
+        verify(transit, 555, 4, 262144);
+        for (int i = 0; i < 5; ++i)
+        {
+            CVector marker;
+            Require(transit >> marker.x >> marker.y >> marker.z && std::abs(marker.x) < 6 &&
+                        std::abs(marker.y) < 23 && marker.z >= 0, "LCS ferry marker");
+        }
+        std::ifstream ferry(libertyPaths.parent_path() / "maps/ferry.dat");
+        verify(ferry, 50, 2, 262144);
+    }
+    if (fs::is_regular_file(libertyPaths / "pedgrp.dat"))
+    {
+        CPathFind paths;
+        paths.Initialise(libertyPaths, std::cout);
+        sa::CPathNetwork network(paths);
+        unsigned cars = 0, pedestrians = 0, links = 0, roads = 0, signals = 0, seams = 0;
+        std::map<unsigned, uint16_t> navigation;
+        std::map<unsigned, unsigned> carComponents;
+        unsigned pedestrianSeams = 0;
+        for (unsigned i = 0; i < paths.NodeCount(); ++i)
+        {
+            const auto addr = network.addresses.at(i);
+            const bool car = i < paths.FirstPed();
+            if (addr.area == 0xffff)
+            {
+                Require(car && std::ranges::none_of(paths.Edges(i), [](const auto& e)
+                        { return e.lanes || e.opposite; }), "missing LCS road");
+                continue;
+            }
+            const auto& area = network.areas.at(addr.area);
+            const auto& node = area.nodes.at(addr.id);
+            const auto position = paths.Position(i);
+            if (car)
+                ++carComponents[node.flood];
+            Require((addr.id < area.vehicles) == car && node.x == position.x * 8 && node.y == position.y * 8 &&
+                        node.z == position.z * 8 && node.flood, "LCS node mismatch");
+            unsigned j = node.first;
+            for (const auto& edge : paths.Edges(i))
+            {
+                if (car && !(edge.lanes | edge.opposite))
+                    continue;
+                const auto other = network.addresses.at(edge.to);
+                Require(area.links.at(j) == other && area.lengths.at(j) == std::max(1u, unsigned(edge.cost)) &&
+                            network.areas.at(other.area).nodes.at(other.id).flood == node.flood,
+                        "LCS path connection mismatch");
+                const auto nav = area.indices.at(j++);
+                if (!car)
+                {
+                    Require(nav == 0xffff, "pedestrian with car link");
+                    pedestrianSeams += addr.area != other.area;
+                    ++links;
+                    continue;
+                }
+                const auto id = paths.LaneIndex(edge.index);
+                const auto& source = paths.CarLink(id);
+                const auto& lane = network.areas.at(nav >> 10).navigation.at(nav & 1023);
+                const int sign = (addr < other) == (source.anchor == i) ? 1 : -1;
+                Require(navigation.emplace(id, nav).first->second == nav &&
+                            lane.anchor == std::min(addr, other) && lane.x == source.x && lane.y == source.y &&
+                            lane.dx == sign * source.dx && lane.dy == sign * source.dy &&
+                            ((lane.lanes >> (addr < other ? 3 : 0)) & 7) == edge.lanes &&
+                            (lane.light && bool(lane.lanes & 64) == (addr > other)) == bool(edge.signal),
+                        "LCS lane direction or signal mismatch");
+                ++roads;
+                seams += addr.area != other.area;
+                signals += bool(edge.signal);
+            }
+            Require(j > unsigned(node.first) && j == node.first + (node.flags & 15), "LCS adjacency mismatch");
+            ++(car ? cars : pedestrians);
+        }
+        Require(pedestrians == 3323 && links == 6906 && pedestrianSeams == 244 && paths.m_PedGroups.size() == 37,
+                "LCS pedestrian graph");
+        std::vector<unsigned> sizes;
+        for (const auto& [component, size] : carComponents)
+            sizes.push_back(size);
+        std::ranges::sort(sizes);
+        Require(sizes == std::vector<unsigned>{4, 8, 9, 2131}, "LCS road components");
+        Require(cars == 2152 && roads == 4526 && navigation.size() == 2263 && signals == 346 && seams == 154,
+                "LCS navigation graph");
+        Require(network.bridgeLinks.size() == 3, "LCS bridge links");
+        for (const auto& [id, nav] : navigation)
+            Require(bool(paths.CarLink(id).lights & 4) ==
+                        (std::ranges::find(network.bridgeLinks, nav) != network.bridgeLinks.end()),
+                    "LCS bridge signal address");
+        paths.SetBridgeState(0);
+        Require(paths.BridgeLights(), "LCS bridge closed");
+        paths.SetBridgeState(1);
+        Require(!paths.BridgeLights(), "LCS bridge open");
+        paths.SetBridgeState(2);
+        paths.UpdateBridge(52000);
+        Require(paths.BridgeLights(), "LCS timed bridge closure");
+        paths.UpdateBridge(20000);
+        Require(!paths.BridgeLights(), "LCS timed bridge reopening");
+        std::cout << "PASS LCS native graph cars=" << cars << " pedestrians=" << pedestrians
+                  << " navigation=" << navigation.size() << " signals=" << signals << " seams=" << seams << "\n";
+    }
     {
         CPathFind roads;
-        roads.Initialise(std::cout);
+        roads.Initialise("build/sandbox/update/gtavcs/data/paths", std::cout);
         const auto& traffic = roads.Data();
         unsigned water = 0, vehicleLinks = 0, pedestrianLinks = 0, lights = 0, crossings = 0;
         for (unsigned i = 0; i < traffic.nodes.size(); ++i)
@@ -374,6 +557,19 @@ try
         debug::CDebugLog::Enable(true);
         debug::CDebugLog::Drain(feed, 200);
         Require(feed.Lines().size() == 4, "old session log");
+        debug::CDebugFeed quiet;
+        debug::CDebugLog::Created("0218 CREATE_PICKUP");
+        log << "BLOCKED worker severity=FATAL bad output\n";
+        debug::CDebugLog::Drain(quiet, 300, false);
+        debug::CDebugLog::Created("0218 CREATE_PICKUP");
+        debug::CDebugLog::Drain(quiet, 400, false);
+        quiet.Expire(20000);
+        const auto& quick = quiet.RenderLines(true);
+        Require(quiet.RenderLines().empty() && quick.size() == 2 && quick[0].count == 2 &&
+                    quick[0].tone == debug::eFeedTone::Success && quick[1].tone == debug::eFeedTone::Error,
+                "T lost hidden creation or error history");
+        quiet.Add("reply", debug::eFeedTone::Text, 21000);
+        Require(quiet.Lines().size() == 1 && quiet.RenderLines(true).size() == 3, "quiet command response");
         debug::CDebugLog::Enable(false);
     }
     {
@@ -414,6 +610,32 @@ try
         Require(handles.Release(7) == std::vector<int>{5}, "owner cleanup leaked across missions");
         Require(handles.Contains(6) && handles.Contains(12) && !handles.Contains(5), "handle reuse");
         Require(handles.Release(9).size() == 2 && handles.Entries().empty(), "release survivor");
+    }
+    {
+        tOnscreenTimer clock;
+        clock.Freeze(1, true);
+        clock.Start(7, true, 2, "time", {});
+        Require(clock.Process(123, 300) == 123 && clock.index == 7, "freeze before timer start");
+        clock.Release(3);
+        clock.Clear();
+        clock.Start(8, false, 2, "time", {});
+        Require(clock.Process(5, 100) == 5, "clock replacement reset the global pause");
+        clock.Release(1);
+        Require(clock.Process(5, 100) == 105 && clock.index == 8, "release freeze without clearing timer");
+        clock.Freeze(2, true);
+        clock.Freeze(2, false);
+        Require(clock.Process(105, 100) == 205, "unfreeze");
+        clock.Release(2);
+        Require(clock.index == -1 && !clock.freezeOwner, "timer cleanup");
+
+        CScriptMarkers markers;
+        Require(!markers.DrawRing(1, 0, {}, {}, -1.f, {}) &&
+                    markers.DrawRing(1, 0, {}, {0, 3, 4}, 6.f, {1, 2, 3}), "race hoop");
+        const auto& rings = markers.Collect(0);
+        Require(rings.size() == 1 && rings[0].ring && rings[0].radius == 6.f && rings[0].colour[2] == 3 &&
+                    std::fabs(rings[0].direction.z - .8f) < .0001f, "race hoop direction");
+        markers.BeginFrame();
+        Require(markers.Collect(0).empty(), "stale race hoop");
     }
     for (int fps : {24, 30, 60, 120, 144})
     {
@@ -855,6 +1077,26 @@ try
     }
     scm::CScriptImage im;
     im.Load("build/disc");
+    TestMissionInterrupts(im);
+    {
+        auto vm = std::make_unique<scm::CScriptVM>(im);
+        auto& t = vm->StartNewScript(0x54250, 13);
+        const auto wait = vm->ReadCommand(t);
+        vm->m_nClock = 1200;
+        Require(wait.op == COMMAND_MESSAGE_WAIT && vm->ProcessNextCommand(t) == scm::CScriptVM::Yield &&
+                    t.m_nCurrentIP == wait.next && t.m_nWake == 7200 && t.m_bSkipWakeTime,
+                "VCS message wait duration and cancellation flag");
+        for (u32 pc : {0x384F0, 0x3853F})
+        {
+            auto& debug = vm->StartNewScript(pc);
+            const auto condition = vm->ReadCommand(debug);
+            debug.m_nLogic = 22;
+            Require(condition.op == COMMAND_UNKNOWN_TIMER_COMMAND_2151 &&
+                        vm->ProcessNextCommand(debug) == scm::CScriptVM::Continue &&
+                        debug.m_bCondition == condition.neg && debug.m_nLogic == 21,
+                    "debug IF reads the instruction NOT bit exactly once");
+        }
+    }
     {
         // Execute the retail PHI_A02 temperature update in isolation. No
         // external heat input. Compare the accumulator and the SCM integer
@@ -1142,8 +1384,16 @@ try
         Require(active.size() == 1 && active.front().radius == 10.f && active.front().position.z == point.z,
                 "2D objective must take height from blip and radius from locate");
         auto renderId = active.front().id;
+        for (int i = 0; i < 8; ++i)
+        {
+            const auto& repeated = markers.Collect(0);
+            Require(repeated.size() == 1 && repeated.front().radius == 10.f && repeated.front().id == renderId,
+                    "render pass consumed the script marker");
+        }
+        markers.BeginFrame();
         markers.Highlight(100, flat, 10.f, 0);
         Require(markers.Collect(0).front().id == renderId, "unstable native pulse");
+        markers.BeginFrame();
         Require(markers.Collect(0).front().radius == 2.f, "one-frame marker persisted");
         markers.AddNativeSphere(1, 100, point);
         markers.Highlight(100, flat, 10.f, 0);
@@ -1169,6 +1419,81 @@ try
         markers.AddBlip(5, 400, nullptr, 0);
         Require(markers.Collect(0).empty() && markers.RemoveBlip(5) && !markers.RemoveBlip(5),
                 "reused blip handle");
+        CScriptMarkers::tBlipStyle style{2};
+        constexpr u32 textBlue = 0x2233ffff;
+        Require(style.Resolve(true, textBlue) == textBlue && style.Resolve(false, textBlue) == textBlue,
+                "blue objective must use the text palette");
+        style.bright = false;
+        Require(style.Resolve(false, textBlue) == 0x00007fff, "dim blue");
+        style = {6};
+        Require(style.Resolve(true, textBlue) == 0x1effffff && style.Resolve(false, textBlue) == 0x00ffffff,
+                "cyan must not alias SA red");
+        style = {5};
+        Require(style.Resolve(true, textBlue) == 0xffa5c9ff && style.Resolve(false, textBlue) == 0xff00ffff,
+                "title-specific pink");
+        style = {0x12345678};
+        Require(style.Resolve(true, textBlue) == 0x12345678, "packed blip colour");
+        CScriptMarkers contacts;
+        contacts.AddLcsPoint(7, 100, {20.f, -30.f, -100.f}, 1, CScriptMarkers::eLcsPoint::Contact);
+        contacts.AddBlip(8, 100, nullptr, 0, &point);
+        Require(contacts.Collect(1).empty(), "exterior contact in safehouse");
+        const auto& outside = contacts.Collect(0);
+        Require(outside.size() == 1 && outside.front().position.z == flat.z && outside.front().radius == 2.f,
+                "LCS contact ground marker");
+        const auto contactId = outside.front().id;
+        Require(contacts.SetOnMission(true) == std::vector<int>{7} && contacts.HasBlip(7) &&
+                    contacts.Collect(0).empty() && contacts.SetOnMission(true).empty(),
+                "contact must hide once without losing its handle");
+        Require(contacts.SetDisplay(7, 3) == 0 && contacts.SetDisplay(8, 3) == 3,
+                "mission must mask contact radar only");
+        contacts.AddLcsPoint(10, 100, point, 0, CScriptMarkers::eLcsPoint::Contact);
+        Require(contacts.SetDisplay(10, 3) == 0 && contacts.SetDisplay(10, 1) == 0,
+                "late contact appeared during mission");
+        contacts.AddLcsPoint(11, 100, point, 0, CScriptMarkers::eLcsPoint::Contact);
+        Require(contacts.RemoveBlip(11), "contact removal during mission");
+        contacts.Highlight(200, point, 4.f, 0);
+        Require(contacts.Collect(0).size() == 1 && contacts.Collect(0).front().radius == 4.f,
+                "active objective hidden by contact");
+        contacts.BeginFrame();
+        Require(contacts.SetOnMission(false) == std::vector<int>{7} && contacts.RemoveBlip(10),
+                "restore only surviving contacts with radar display requested");
+        Require(contacts.Collect(0).size() == 1 && contacts.Collect(0).front().id == contactId,
+                "contact did not resume after mission");
+        for (int display = 0; display <= 3; ++display)
+            Require(contacts.SetDisplay(7, display) == (display & 2) &&
+                        contacts.Collect(0).size() == size_t(display & 1),
+                    "contact display split between radar and cylinder");
+        Require(contacts.SetDisplay(8, 3) == 3 && contacts.RemoveBlip(7) && contacts.Collect(0).empty(),
+                "ordinary sprite or deleted contact produced a cylinder");
+        contacts.AddLcsPoint(7, 100, point, 0, CScriptMarkers::eLcsPoint::Contact);
+        Require(contacts.Collect(0).size() == 1 && contacts.Collect(0).front().position.z == point.z,
+                "explicit contact altitude lost");
+        contacts.Release(100);
+        Require(contacts.Collect(0).empty(), "orphaned contact");
+        contacts.AddLcsPoint(9, 200, point, 0, CScriptMarkers::eLcsPoint::Coordinate);
+        Require(contacts.SetOnMission(true).empty(), "ordinary coordinates are not contacts");
+        contacts.Highlight(300, {19.f, -30.f, 14.f}, 1.5f, 0);
+        Require(contacts.Collect(0).size() == 1 && contacts.Collect(0).front().radius == 1.5f,
+                "coordinate blip duplicated an offset entrance");
+        contacts.BeginFrame();
+        Require(contacts.Collect(0).empty(), "LCS coordinate invented a world marker");
+        auto& race = contacts.Checkpoint(200, 0, point);
+        race.checkpoint = true;
+        race.radius = 3.f;
+        contacts.BeginFrame();
+        Require(contacts.Collect(0).size() == 1 && contacts.Collect(0).front().checkpoint,
+                "LCS coordinate lost its explicit race checkpoint");
+        CScriptMarkers transient;
+        auto& checkpoint = transient.Checkpoint(100, 0, point);
+        checkpoint.checkpoint = true;
+        checkpoint.radius = 3.f;
+        const auto checkpointId = checkpoint.id;
+        Require(transient.Collect(0).size() == 1 && transient.Collect(0).front().id == checkpointId,
+                "standalone checkpoint disappeared on redraw");
+        transient.BeginFrame();
+        Require(transient.Checkpoint(100, 0, point).id == checkpointId, "checkpoint ID changed on renewal");
+        transient.BeginFrame();
+        Require(transient.Collect(0).empty(), "expired checkpoint");
         CScriptMarkers targets;
         Require(!targets.IsEnemyTarget(12, 5, false) && targets.IsEnemyTarget(12, 5, true), "unmarked threat");
         targets.AddPedBlip(21, 5, 12);
@@ -1177,9 +1502,11 @@ try
         Require(!targets.IsEnemyTarget(12, 5, true), "hidden objective");
         targets.SetDisplay(21, 2);
         targets.AddPedBlip(22, 5, 12);
-        targets.SetPedBlipColour(22, 2);
+        targets.BlipStyle(22).colour = 2;
         Require(!targets.IsEnemyTarget(12, 5, true), "friendly overrides duplicate red marker");
-        targets.SetPedBlipColour(22, 0);
+        targets.AddPedBlip(22, 5, 12);
+        Require(!targets.BlipStyle(22).colour, "recycled blip inherited a colour");
+        targets.BlipStyle(22).colour = 0;
         Require(targets.IsEnemyTarget(12, 5, false), "target turned hostile");
         targets.RemoveBlip(22);
         targets.AddBlip(21, 6, nullptr, 0);

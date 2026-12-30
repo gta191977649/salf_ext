@@ -40,6 +40,8 @@ namespace stories::scm
         case eOperation::UnknownCommand6141:
         case eOperation::VcsBuildWorldGeometry:
         case eOperation::Nop:
+        case eOperation::UnknownTimerCommand2151:
+        case eOperation::MessageWait:
         case eOperation::Wait:
         case eOperation::Assign:
         case eOperation::AddInteger:

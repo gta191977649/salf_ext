@@ -59,6 +59,24 @@ def stream_index(src,dest,omit):
             removed+=1
     dest.write_bytes(struct.pack('<4sI',magic,count)+buf)
     print(src.name,'excluded',removed,'host map and script entries')
+
+
+def base_list(active, placements):
+    """Produce the receipt-compatible base shared by both VCS converters."""
+    lines = [f'IMG UPDATE\\GTAVCS\\MODELS\\{key}.IMG' for key in ('GTA3', 'CITY', 'BAXTER', 'RADAR')]
+    lines += [r'IMG DATA\PATHS\CARREC.IMG', r'IMG MODELS\CUTSCENE.IMG', 'SPLASH loadsc2',
+              r'IDE UPDATE\GTAVCS\DATA\MAPS\BAXTER.IDE', r'IDE UPDATE\GTAVCS\DATA\MAPS\CITY.IDE',
+              *active, r'IPL UPDATE\GTAVCS\DATA\BAXTER.ZON', 'SPLASH loadsc2',
+              *['IPL UPDATE\\GTAVCS\\DATA\\MAPS\\' + name.upper() for name in placements], 'SPLASH loadsc4']
+    return '\n'.join(lines) + '\n'
+
+
+def story_list(base):
+    entry = r'IDE UPDATE\GTAVCS\DATA\MAPS\BAXTER.IDE'
+    lines = base.replace(r'IMG MODELS\CUTSCENE.IMG', r'IMG UPDATE\GTAVCS\MODELS\STORY.IMG')
+    return lines.replace(entry, entry + '\n' + entry.replace('BAXTER', 'STORY'))
+
+
 def verify(lab,source):
     from tools.Assets.disc import check, sha
     guest=lab/'update/gtavcs'
@@ -67,6 +85,12 @@ def verify(lab,source):
         check((pack/name).read_bytes()==data,'missing or modified VCS pack: '+name)
     for rel in ('data/gta.dat','data/default.dat','data/peds.ide','data/script/main.scm','anim/ped.ifp','data/object.dat'):
         check((source/rel).read_bytes()==(lab/rel).read_bytes(),'SA base file changed: '+rel)
+    checker = lab.parent / 'check_assets.exe'
+    if checker.is_file() and any('#STORIES GAME VCS' in p.read_text('latin1').splitlines()
+                                 for p in (lab/'update').glob('*/data/gta.dat')):
+        import subprocess
+        subprocess.run([checker, '--check-package', 'VCS', lab], check=True)
+        return
     maps=guest/'data/maps'
     for name in ('models/city.img','data/maps/city.ide','data/maps/city.ipl','data/maps/rooms.tsv',
                  'data/maps/shells.tsv','data/maps/enex.tsv','models/gta3.img','data/models.tsv',
@@ -158,12 +182,7 @@ def install(build,lab,source):
     (data/'default.dat').write_bytes(default)
     # Shared engine model definitions are not world placement records.
     # SA map placements, paths, zones and script archive are deliberately absent.
-    lines=[r'IMG UPDATE\GTAVCS\MODELS\GTA3.IMG',r'IMG UPDATE\GTAVCS\MODELS\CITY.IMG',r'IMG UPDATE\GTAVCS\MODELS\BAXTER.IMG',r'IMG UPDATE\GTAVCS\MODELS\RADAR.IMG',r'IMG DATA\PATHS\CARREC.IMG',r'IMG MODELS\CUTSCENE.IMG',
-           'SPLASH loadsc2',r'IDE UPDATE\GTAVCS\DATA\MAPS\BAXTER.IDE']
-    lines.append(r'IDE UPDATE\GTAVCS\DATA\MAPS\CITY.IDE')
-    lines.extend(active)
-    lines.extend([r'IPL UPDATE\GTAVCS\DATA\BAXTER.ZON','SPLASH loadsc2',*['IPL UPDATE\\GTAVCS\\DATA\\MAPS\\'+s.upper() for s in info['ipl']],'SPLASH loadsc4'])
-    (data/'gta_vcs.dat').write_text('\n'.join(lines)+'\n',encoding='ascii')
+    (data/'gta_vcs.dat').write_text(base_list(active, info['ipl']), 'ascii')
     (data/'baxter.zon').write_text('zone\nVCS, 3, -3000, -3000, -500, 3000, 3000, 500, 1, UNUSED\nBAXTER, 0, -3000, -3000, -500, 3000, 3000, 500, 1, BAXTER\nend\n',encoding='ascii')
 
     for rel in ('data/gta.dat','data/peds.ide','data/script/main.scm','data/object.dat','anim/ped.ifp'):

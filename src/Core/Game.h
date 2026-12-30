@@ -32,14 +32,18 @@ namespace stories
         };
         tClockWarning m_ClockWarning;
         void LogBuild(const fs::path& script);
+        void InitialiseSky();
         scm::CScriptImage m_Image;
         debug::CDebugMenu m_View;
         CPostEffects m_PostEffects;
         host::CWaterRender m_WaterRender;
         CClouds m_Clouds;
         tSunIntensity m_SunIntensity{};
+        int m_nSunSeed = 1;
+        u8 m_nSunJitter = 0;
         void* m_pSunRaster = nullptr; // Borrowed from the session's particle dictionary.
         bool m_bPostEffectsDrawn = false, m_bPostEffectsFailed = false;
+        bool m_bNativeColourDrawn = false;
         bool m_bSmoke = false, m_bSkipAll = false, m_bSkipOnce = false;
         unsigned m_nSmokePhase = 0, m_nSmokeFrame = 0;
         uint64_t m_nSmokeNext = 0;
@@ -122,6 +126,10 @@ namespace stories
         std::set<u32> m_UnboundSites;
         void AuditMission(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status);
         void MissionTest();
+        bool m_bTestLiberty = false, m_bTestLibertyCamera = false;
+        uint64_t m_nNextLibertyInput = 0;
+        void CampaignInputLiberty();
+        void TestLiberty(const scm::CRunningScript& thread, const scm::tScriptCommand& command);
 
         // Test-only. Keep the VM parked at the first controllable frame during the sweep.
         // Place the player on each trigger, then run the ordinary gate and collision code.
@@ -139,6 +147,9 @@ namespace stories
         void SampleRender();
         void WorldTest(unsigned ms);
         void IdeTest(unsigned ms);
+        void JetSkiTest(unsigned ms);
+        std::array<int, 4> m_TestFleet{};
+        CVector m_RideStart{};
         void PedTest(unsigned ms);
         int m_nProbeActor = -1;
         unsigned m_nPedIndex = 0, m_nPedStart = 0, m_nPedSample = 0;
@@ -152,12 +163,18 @@ namespace stories
         save::CPedSaveStructure CapturePlayer();
         void ProcessStorage();
         void RestorePlayer(unsigned ms);
+        unsigned m_nSaveProbeAt = 0;
         void SaveProbe(unsigned ms);
 
         void SmokeTest();
         bool m_bTrafficTest = false;
         unsigned m_nTrafficSample = 0;
         void TrafficTest(unsigned ms);
+        void TransitTest(unsigned ms);
+        unsigned m_nTransitStep = 0, m_nTransitDue = 0, m_nTransitLimit = 0;
+        int m_nTransitVehicle = 0;
+        CVector m_TransitParking{};
+        bool m_bTransitWalked = false;
         void Input();
         std::ofstream m_LogFile;
         debug::CDebugLog::CBuffer m_LogBuffer{m_LogFile.rdbuf()};
@@ -180,6 +197,7 @@ namespace stories
         unsigned m_nControlFrames = 0;
         int m_nPreviousX = 0, m_nPreviousY = 0;
         void Process(unsigned ms);
+        void Halt(const std::exception& error);
         bool m_bCutsceneUpdated = false;
         void UpdateCutscene();
     };

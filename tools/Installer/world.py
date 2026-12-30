@@ -14,15 +14,16 @@ from ps2 import GameData, MALL_SCOPE
 from tools.Assets import city, player_world, script_assets, world_index
 from tools.Assets.disc import Disc, check, u32
 from tools.Installer.entrances import shops
+from tools.Installer.model_names import lookup
 from tools.Assets.player_assets import load_disc, spawn_record
 from tools.Build.mission_pack import apply_surface_light
 
 
 class DiscNames:
-    """g3DTZ VCS name dictionary, constrained by the key at CBaseModelInfo + 8."""
+    """Use the shared Stories dictionary as a fallback for missing g3DTZ names."""
 
     def __init__(self, text, data):
-        self.names = {}
+        self.names = lookup()
         self.data = data
         for key, name in re.findall(r'\{\s*(0x[0-9a-fA-F]+),\s*"([^"]+)"', text):
             if model_hash(name) == int(key, 16):
@@ -60,15 +61,17 @@ def entrances(scan, swaps, areas, rows, stores=()):
     registers = {}
     by_key = {key: dim for key, state, dim, *_ in swaps if state == 1}
 
-    def pair(name, dim, a, b, width):
+    def pair(name, dim, a, b, width, *, model_exit=False):
         if dim not in areas:
             omitted.append(name)
             return
         for start, dest, origin, target in ((a, b, 0, areas[dim]), (b, a, areas[dim], 0)):
             x, y, z, heading = dest
-            angle = math.radians(heading)
-            # Move away from the reverse trigger along the door normal.
-            landing = (x + 2 * math.sin(angle), y - 2 * math.cos(angle), z, (heading + 180) % 360)
+            # Script headings point into the destination. A shop model's
+            # embedded exit marker instead faces the wall.
+            facing = (heading + (180 if model_exit and target else 0)) % 360
+            angle = math.radians(facing)
+            landing = (x - 2 * math.sin(angle), y + 2 * math.cos(angle), z, facing)
             routes.append([name, origin, *start[:3], width, 1.2, start[3], target, *landing])
 
     for line in scan.splitlines():
@@ -89,7 +92,7 @@ def entrances(scan, swaps, areas, rows, stores=()):
         points = [registers[1954 + i + col * 7] for col in range(8)]
         pair(f'MALL{i + 1}', MALL_SCOPE[1], points[:4], points[4:], 4)
     for shop in stores:
-        pair(shop['id'], shop['sourceDimension'], shop['entry'], shop['exit'], 2)
+        pair(shop['id'], shop['sourceDimension'], shop['entry'], shop['exit'], 2, model_exit=True)
     return routes, omitted
 
 

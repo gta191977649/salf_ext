@@ -21,9 +21,11 @@ namespace stories
             { return SamePosition(p.second, position) && (!owner || m_Spheres.Entries().at(p.first) == *owner); });
     }
 
-    void CScriptMarkers::AddBlip(int id, uint64_t owner, const CVector* objective, int area, const CVector* position)
+    void CScriptMarkers::AddBlip(int id, uint64_t owner, const CVector* objective, int area,
+                                 const CVector* position)
     {
         m_Blips.Register(id, owner);
+        m_Styles[id] = {};
         m_Destinations.erase(id);
         m_RadarPoints.erase(id);
         m_PedBlips.erase(id);
@@ -33,7 +35,18 @@ namespace stories
             return;
         // BLIP_COORD on SA only draws on the radar. Use SA's contact point size
         // for mission destinations with no authored radius.
-        m_Destinations[id] = {{*objective, 2.f, area, NextId(), owner}, true, HasNativeSphere(*objective, &owner)};
+        m_Destinations[id] = {{*objective, 2.f, area, NextId(), owner}, 3, HasNativeSphere(*objective, &owner), {}};
+    }
+
+    void CScriptMarkers::AddLcsPoint(int id, uint64_t owner, CVector point, int area, eLcsPoint type)
+    {
+        // Resident contacts can be registered during an interior save restore.
+        // Resolve LCS ground heights only once exterior collision is streamed.
+        const auto radar = point;
+        if (point.z <= -100.f)
+            point.z = -1000.f;
+        AddBlip(id, owner, &point, type == eLcsPoint::Contact ? 0 : area, &radar);
+        m_Destinations.at(id).lcsPoint = type;
     }
 
     size_t CScriptMarkers::MarkExteriorBlips(CVector centre, float radius)
@@ -55,19 +68,49 @@ namespace stories
         return count;
     }
 
+    bool CScriptMarkers::DrawRing(uint64_t owner, int area, CVector position, CVector target, float radius,
+                                  std::array<u8, 3> colour)
+    {
+        const auto delta = target - position;
+        const float length = delta.GetLength();
+        if (!std::isfinite(length) || !(radius > 0.f) || !std::isfinite(radius))
+            return false;
+        // Unlike a coordinate blip, a ring expires if the script stops drawing it.
+        const auto previous = std::ranges::find_if(m_Visible, [&](const auto& marker)
+        {
+            return marker.ring && marker.owner == owner && marker.area == area &&
+                   SamePosition(marker.position, position);
+        });
+        const u32 id = previous == m_Visible.end() ? NextId() : previous->id;
+        auto& marker = m_Highlights.emplace_back(tCylinder{position, radius, area, id, owner});
+        marker.ring = true;
+        marker.colour = colour;
+        marker.direction = length > .001f ? delta * (1.f / length) : CVector{0.f, 0.f, 1.f};
+        return true;
+    }
+
     CScriptMarkers::tCylinder& CScriptMarkers::Checkpoint(uint64_t owner, int area, CVector position)
     {
         // Coordinate blips own the race markers. Unassociated debug draws last a tick.
         for (auto& [id, dest] : m_Destinations)
         {
             auto& marker = dest.marker;
-            if (marker.owner == owner && marker.area == area && SamePosition(marker.position, position))
+            if (dest.lcsPoint != eLcsPoint::Contact && marker.owner == owner && marker.area == area &&
+                SamePosition(marker.position, position))
                 return marker;
         }
         for (auto& marker : m_Highlights)
-            if (marker.owner == owner && marker.area == area && SamePosition(marker.position, position))
+            if (!marker.ring && marker.owner == owner && marker.area == area && SamePosition(marker.position, position))
                 return marker;
-        return m_Highlights.emplace_back(tCylinder{position, 0.f, area, NextId(), owner});
+        const auto previous = std::ranges::find_if(m_Visible,
+                                                   [&](const auto& marker)
+                                                   {
+                                                       return marker.checkpoint && marker.owner == owner &&
+                                                              marker.area == area &&
+                                                              SamePosition(marker.position, position);
+                                                   });
+        const auto id = previous == m_Visible.end() ? NextId() : previous->id;
+        return m_Highlights.emplace_back(tCylinder{position, 0.f, area, id, owner});
     }
 
     bool CScriptMarkers::HasBlip(int id) const
@@ -81,10 +124,30 @@ namespace stories
         m_PedBlips.emplace(id, tPedBlip{ped});
     }
 
-    void CScriptMarkers::SetPedBlipColour(int id, int colour)
+    CScriptMarkers::tBlipStyle& CScriptMarkers::BlipStyle(int id)
     {
-        if (auto it = m_PedBlips.find(id); it != m_PedBlips.end())
-            it->second.colour = colour;
+        return m_Styles.at(id);
+    }
+
+    u32 CScriptMarkers::tBlipStyle::Resolve(bool vcs, u32 textBlue) const
+    {
+        // US VCS 0x116928 and LCS 0x119AA0. SA shares the basic indices
+        // but uses 5..7 as aliases and treats 8 as a destination.
+        const auto index = u32(colour.value());
+        switch (index)
+        {
+        case 2:
+            // SA trace 2 is light blue. Match the ~b~ text style exactly.
+            return bright ? textBlue : 0x00007fffu;
+        case 5:
+            return vcs ? (bright ? 0xffa5c9ffu : 0x6e103cffu) : (bright ? 0xff00ffffu : 0x7f007fffu);
+        case 6:
+            return vcs ? (bright ? 0x1effffffu : 0x005858ffu) : (bright ? 0x00ffffffu : 0x007f7fffu);
+        case 7:
+            return vcs ? 0x6e103cffu : 0x7f007fffu;
+        default:
+            return index;
+        }
     }
 
     bool CScriptMarkers::IsEnemyTarget(int ped, uint64_t owner, bool attackingPlayer) const
@@ -95,7 +158,7 @@ namespace stories
             if (blip.ped != ped)
                 continue;
             // VCS character blips start red. A friendly or unrelated marker takes precedence.
-            if (blip.colour != 0 || m_Blips.Entries().at(id) != owner)
+            if (m_Styles.at(id).colour.value_or(0) != 0 || m_Blips.Entries().at(id) != owner)
                 return false;
             marked = true;
             visible |= blip.visible;
@@ -103,12 +166,30 @@ namespace stories
         return marked ? visible : attackingPlayer;
     }
 
-    void CScriptMarkers::SetDisplay(int id, int display)
+    int CScriptMarkers::SetDisplay(int id, int display)
     {
         if (auto it = m_PedBlips.find(id); it != m_PedBlips.end())
             it->second.visible = display != 0;
         if (auto it = m_Destinations.find(id); it != m_Destinations.end())
-            it->second.enabled = (display & 1) != 0;
+        {
+            it->second.display = display;
+            // SA uses its own mission flag. Only let it draw the radar half of LCS contacts.
+            if (it->second.lcsPoint == eLcsPoint::Contact)
+                return m_bOnMission ? 0 : display & 2;
+        }
+        return display;
+    }
+
+    std::vector<int> CScriptMarkers::SetOnMission(bool onMission)
+    {
+        // LCS keeps contact handles alive. Only the radar bit needs a native
+        // update on a transition, and the script may change it while hidden.
+        std::vector<int> changed;
+        if (std::exchange(m_bOnMission, onMission) != onMission)
+            for (const auto& [id, dest] : m_Destinations)
+                if (dest.lcsPoint == eLcsPoint::Contact && (dest.display & 2))
+                    changed.push_back(id);
+        return changed;
     }
 
     std::vector<int> CScriptMarkers::ClearBlips()
@@ -126,6 +207,7 @@ namespace stories
         m_Destinations.erase(id);
         m_RadarPoints.erase(id);
         m_PedBlips.erase(id);
+        m_Styles.erase(id);
         return m_Blips.Remove(id);
     }
 
@@ -142,7 +224,16 @@ namespace stories
 
     bool CScriptMarkers::RemoveNativeSphere(int id)
     {
-        m_NativePositions.erase(id);
+        auto it = m_NativePositions.find(id);
+        if (it == m_NativePositions.end())
+            return false;
+        // Removing an explicit sphere must not reveal a duplicate locate from this tick.
+        const auto owner = m_Spheres.Entries().at(id);
+        std::erase_if(
+            m_Highlights, [&](const auto& marker)
+            { return marker.owner == owner && !marker.checkpoint && !marker.ring &&
+                       SamePosition(marker.position, it->second); });
+        m_NativePositions.erase(it);
         return m_Spheres.Remove(id);
     }
 
@@ -176,6 +267,11 @@ namespace stories
             m_AreaSpheres.erase(id);
     }
 
+    void CScriptMarkers::BeginFrame()
+    {
+        m_Highlights.clear();
+    }
+
     void CScriptMarkers::Highlight(uint64_t owner, CVector position, float radius, int area)
     {
         // Reuse the render ID while a loop renews the same marker every tick.
@@ -197,6 +293,7 @@ namespace stories
             m_Destinations.erase(id);
             m_RadarPoints.erase(id);
             m_PedBlips.erase(id);
+            m_Styles.erase(id);
         }
         for (int id : result.spheres)
             m_NativePositions.erase(id);
@@ -238,9 +335,11 @@ namespace stories
                     }
             submit(m);
         }
-        m_Highlights.clear();
+        // LCS BLIP_COORD anchors explicit race markers and height lookups only.
+        // The actual locate volume can be offset from the radar icon.
         for (const auto& [id, dest] : m_Destinations)
-            if (dest.enabled && !dest.hasSphere)
+            if ((dest.display & 1) && !dest.hasSphere && dest.lcsPoint != eLcsPoint::Coordinate &&
+                !(m_bOnMission && dest.lcsPoint == eLcsPoint::Contact))
                 submit(dest.marker);
         return m_Visible;
     }

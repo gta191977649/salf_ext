@@ -5,7 +5,13 @@ namespace stories::install
 {
     class CGameInstaller;
     inline constexpr char EffectsBank[] = "audio/sfx/VCS";
-    inline constexpr char VehicleAudio[] = "data/vcs/vehaudio.dat";
+    inline constexpr char VehicleAudio[] = "data/vehaudio.dat";
+    inline constexpr char DoorProfiles[] = ".install/source/doors.tsv";
+    inline constexpr char VehicleAudioTuning[] = ".install/source/engine-v1.dat";
+    Bytes ConvertVehicleAudioTuning(CISOReader& disc, bool lcs);
+    Bytes ConvertDoorProfiles(CISOReader& disc, bool lcs);
+    inline constexpr char LibertyEngines[] = "audio/sfx/lcs_vehicles";
+    std::pair<Bytes, Bytes> ConvertLibertyEngines(CISOReader& disc);
     // PC SFX bank header. The loop point counts mono PCM samples.
     struct tSoundEntry
     {

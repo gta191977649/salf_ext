@@ -1,5 +1,6 @@
 #include "Installer/Overrides.h"
 #include "Installer/RuntimeFiles.h"
+#include "Installer/PackageLocator.h"
 #include "Installer/SpeechBank.h"
 namespace stories::install
 {
@@ -11,16 +12,20 @@ namespace stories::install
         return text;
     }
 
-    Folders GetOverrides()
+    Folders GetOverrides(bool lcs)
     {
         Folders list;
         auto module = GetModuleHandleA("vcs.modloader.dll");
         if (!module)
             return list;
-        auto enumerate = reinterpret_cast<Enumerate>(GetProcAddress(module, "VcsOverrides"));
-        if (enumerate)
-            enumerate([](void* dst, const char* name, unsigned priority)
-                      { static_cast<Folders*>(dst)->emplace(name, priority); }, &list);
+        const auto visit = +[](void* dst, const char* name, unsigned priority)
+        { static_cast<Folders*>(dst)->emplace(name, priority); };
+        using StoriesEnumerate = void (*)(bool, decltype(+visit), void*);
+        if (auto enumerate = reinterpret_cast<StoriesEnumerate>(GetProcAddress(module, "StoriesOverrides")))
+            enumerate(lcs, visit, &list);
+        else if (!lcs)
+            if (auto legacy = reinterpret_cast<Enumerate>(GetProcAddress(module, "VcsOverrides")))
+                legacy(visit, &list);
         return list;
     }
 
@@ -29,7 +34,7 @@ namespace stories::install
         return Lower(std::string(name, strnlen(name, sizeof name)));
     }
 
-    bool IsMemberPath(const fs::path& game, const std::string& relative)
+    bool IsMemberPath(const fs::path& game, const std::string& relative, eStory story)
     {
         fs::path p(relative);
         if (p.has_root_path())
@@ -38,7 +43,7 @@ namespace stories::install
         if (it == p.end() || Lower(it->string()) != "modloader" || ++it == p.end() ||
             it->string().starts_with("."))
             return false;
-        if (++it == p.end() || Lower(it->string()) != "gtavcs")
+        if (++it == p.end() || Lower(it->string()) != (story == eStory::LCS ? "gtalcs" : "gtavcs"))
             return false;
         auto cursor = game;
         for (const auto& part : p)
@@ -54,17 +59,19 @@ namespace stories::install
 
     static bool IsFrontendSample(const std::string& key)
     {
-        return key.ends_with(".wav") && std::any_of(std::begin(frontendSamples), std::end(frontendSamples),
-            [&](const auto& s) { return key == std::string(s.name) + ".wav"; });
+        return key.ends_with(".wav") &&
+               std::any_of(std::begin(frontendSamples), std::end(frontendSamples),
+                           [&](const auto& s) { return key == std::string(s.name) + ".wav"; });
     }
 
-    Overrides Resolve(const fs::path& game, const Folders& folders)
+    static Overrides ResolveFiles(const fs::path& game, const Folders& folders, eStory story,
+                                  const CModelBindings* bindings)
     {
         Overrides result;
         std::map<std::string, unsigned> ranks;
         for (const auto& [dir, priority] : folders)
         {
-            if (!priority || !IsMemberPath(game, dir))
+            if (!priority || !IsMemberPath(game, dir, story))
                 continue;
             auto root = game / dir;
             if (!fs::is_directory(root))
@@ -80,8 +87,17 @@ namespace stories::install
                     continue;
                 }
                 auto key = Lower(path.filename().string());
+                if (bindings)
+                    key = bindings->Member(key);
+                else if (key != "timecyc.dat")
+                    continue;
+                const bool radio = key == "radio.dat" || key.ends_with(".vb");
+                if (!radio && story == eStory::LCS && key != "timecyc.dat" && key != "handling.cfg" &&
+                    !key.ends_with(".dff") && !key.ends_with(".txd"))
+                    continue;
                 if (!i->is_regular_file() ||
-                    (!key.ends_with(".dff") && !key.ends_with(".txd") && key != "timecyc.dat" && !IsFrontendSample(key)))
+                    (!radio && !key.ends_with(".dff") && !key.ends_with(".txd") && key != "timecyc.dat" &&
+                     key != "handling.cfg" && !IsFrontendSample(key)))
                     continue;
                 auto source = path.lexically_relative(game).string();
                 if (priority > ranks[key] || (priority == ranks[key] && source < result[key]))
@@ -92,6 +108,22 @@ namespace stories::install
             }
         }
         return result;
+    }
+
+    Overrides Resolve(const fs::path& game, const Folders& folders, const CGameResources& resources)
+    {
+        return ResolveFiles(game, folders, resources.m_Manifest.m_Story, &resources.m_Bindings);
+    }
+
+    fs::path TimeCyclePath(const fs::path& game, eStory story)
+    {
+        // Never activate another world, mount its archives or inspect its disc.
+        const auto root = CPackageLocator::Find(game, story, true);
+        const auto manifest = CResourceManifest::Load(root, story);
+        auto files = ResolveFiles(game, GetOverrides(story == eStory::LCS), story, nullptr);
+        if (auto it = files.find("timecyc.dat"); it != files.end())
+            return game / it->second;
+        return manifest.Get("TIMECYCLE").absolute;
     }
 
     bool ChunkValid(const fs::path& path, const std::string& name)
@@ -120,11 +152,12 @@ namespace stories::install
         return structure;
     }
 
-    bool OverlayArchive(const fs::path& base, const std::string& archive, const Overrides& choices,
-                        Overrides& used, const std::function<void(const std::string&)>& warn)
+    bool OverlayArchive(const CGameResources& resources, const fs::path& original, const fs::path& dest,
+                        const Overrides& choices, Overrides& used,
+                        const std::function<void(const std::string&)>& warn)
     {
+        const auto& base = resources.m_Manifest.m_Root;
         const auto game = base.parent_path().parent_path();
-        const auto original = base / "models" / archive;
         std::ifstream src(original, std::ios::binary);
         u32 header[2];
         Require(src.read((char*)header, 8) && header[0] == 0x32524556 && header[1] > 0 && header[1] <= 40000,
@@ -144,7 +177,8 @@ namespace stories::install
             auto& path = it->second;
             try
             {
-                if (!IsMemberPath(game, path) || Lower(fs::path(path).filename().string()) != name ||
+                if (!IsMemberPath(game, path, resources.m_Manifest.m_Story) ||
+                    resources.m_Bindings.Member(Lower(fs::path(path).filename().string())) != name ||
                     !ChunkValid(game / path, name))
                 {
                     warn("Invalid RenderWare resource: " + path);
@@ -164,8 +198,7 @@ namespace stories::install
         }
         if (files.empty())
             return false;
-        auto dest = base / ".mods" / archive;
-        Directories(base, ".mods");
+        Directories(base, dest.parent_path().lexically_relative(base));
         Safe(dest);
         std::ofstream out(dest, std::ios::binary | std::ios::trunc);
         Bytes buffer(256 * 1024);
@@ -209,38 +242,56 @@ namespace stories::install
         return true;
     }
 
-    Overrides MountOverrides(const fs::path& base, const Overrides& choices,
+    Overrides MountOverrides(CGameResources& resources, const Overrides& choices,
                              const std::function<void(const std::string&)>& warn)
     {
         Overrides used;
         if (choices.empty())
             return used;
-        bool story = fs::is_regular_file(base / "data/story.dat");
-        auto dat = SmallFile(base / (story ? "data/story.dat" : "data/gta_vcs.dat"));
-        std::string lines(dat.begin(), dat.end());
-        for (auto name : {"GTA3.IMG", "CITY.IMG", "BAXTER.IMG", "STORY.IMG"})
+        auto& manifest = resources.m_Manifest;
+        const auto& base = manifest.m_Root;
+        if (auto cfg = choices.find("handling.cfg"); cfg != choices.end())
         {
-            if (!story && !strcmp(name, "STORY.IMG"))
-                continue;
-            if (!OverlayArchive(base, name, choices, used, warn))
-                continue;
-            const auto path = std::string("UPDATE\\GTAVCS\\MODELS\\") + name;
-            auto pos = lines.find(path);
-            Require(pos != std::string::npos, "archive missing in DAT");
-            lines.replace(pos, path.size(), std::string("UPDATE\\GTAVCS\\.MODS\\") + name);
+            const auto game = base.parent_path().parent_path();
+            Require(IsMemberPath(game, cfg->second, manifest.m_Story), "Invalid handling override");
+            const auto path = game / cfg->second;
+            resources.m_Handling = CHandlingDataMgr::Load(path, manifest.m_Story, base);
+            used.insert(*cfg);
+            manifest.m_Signature += std::to_string(fs::last_write_time(path).time_since_epoch().count());
         }
-        if (!used.empty())
+        for (const auto& [name, file] : choices)
+            if (name == "radio.dat" || name.ends_with(".vb"))
+            {
+                const auto game = base.parent_path().parent_path();
+                Require(IsMemberPath(game, file, manifest.m_Story), "Invalid radio override");
+                used.emplace(name, file);
+                manifest.m_Signature +=
+                    file + std::to_string(fs::last_write_time(game / file).time_since_epoch().count());
+            }
+        auto folder = base / ".mods" / "a";
+        if (auto active = CGameResources::Current();
+            active && fs::path(active->m_Manifest.Get("WORLD").absolute).parent_path() == folder)
+            folder = base / ".mods" / "b";
+        std::map<size_t, fs::path> replacements;
+        for (size_t i = 0; i < manifest.m_Archives.size(); ++i)
         {
-            auto dest = base / ".mods/gta_vcs.dat";
-            Safe(dest);
-            std::ofstream out(dest, std::ios::binary);
-            out << lines;
-            out.close();
-            Require(bool(out), "unable to write overlay DAT");
-            ValidateOverlay(base);
+            const auto& img = manifest.m_Archives[i];
+            if (!img.owned)
+                continue;
+            auto target = folder / (std::to_string(i) + ".img");
+            if (OverlayArchive(resources, img.path.absolute, target, choices, used, warn))
+            {
+                CheckArchive(target, false);
+                replacements.emplace(i, target);
+            }
         }
-        if (auto icons = choices.find("vcsicons.txd"); icons != choices.end() &&
-            ChunkValid(base.parent_path().parent_path() / icons->second, icons->first))
+        if (!replacements.empty())
+        {
+            Safe(folder / "gta.dat");
+            manifest.Overlay(replacements, folder / "gta.dat");
+        }
+        if (auto icons = choices.find(manifest.m_Story == eStory::VCS ? "vcsicons.txd" : "lcsicons.txd");
+            icons != choices.end() && ChunkValid(base.parent_path().parent_path() / icons->second, icons->first))
             used.insert(*icons);
         for (auto& [key, path] : choices)
             if (IsFrontendSample(key))

@@ -12,7 +12,7 @@ namespace stories::host::mesh
 
     bool Active()
     {
-        if (!booted || !selected || *reinterpret_cast<const bool*>(sa::addr::MenuActive) ||
+        if (!booted || (!selected && !lcsSelected) || *reinterpret_cast<const bool*>(sa::addr::MenuActive) ||
             *reinterpret_cast<const bool*>(sa::addr::NightVision) ||
             *reinterpret_cast<const bool*>(sa::addr::InfraredVision))
             return false;

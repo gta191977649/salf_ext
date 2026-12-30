@@ -30,7 +30,8 @@ def check_lcs(log, pid, asi):
             'SESSION taxiPickups=6',
             r'67B2 +041C +VM +LOAD_AND_LAUNCH_MISSION_INTERNAL next=67B5 ip=67B5',
             r'42950 +02A0 +MISSING +CREATE_OBJECT_NO_OFFSET next=42966 ip=42950',
-            'STOP unsupported LCS command', 'live INITOB 0 42950',
+            r'BLOCKED INITOB ip=42950 severity=FATAL unsupported engine command after INITOB .* op=02a0 .*',
+            'STOP unsupported engine command', 'missing 2a0 1', 'live INITOB 0 42950',
             'ISOLATED .* op=0170 camera=0 condition=0 branch=7b2a',
             'ISOLATED .* op=8170 camera=0 condition=1',
             'ISOLATED .* op=016f 1000 0 fading=1',
@@ -64,7 +65,7 @@ def check_install(host, pid, asi):
     sessions = re.split(r'^HOST attaching pid=', host, flags=re.M)
     session = next((s for s in reversed(sessions[1:]) if s.startswith(f'{pid} ')), '')
     ordered(session, r'MENU select LCS installation row=\d+', 'LCS SPLASH loadsc1 pixels=1048576',
-            r'LCS INSTALL verified=9898 written=\d+ reused=\d+ root=.*\\update\\gtalcs',
+            r'LCS INSTALL verified=12856 written=\d+ reused=\d+ root=.*\\update\\gtalcs',
             r'LCS RenderWare loaded txd/loadsc1\.txd', r'LCS RESULT .* restored=1 report=.+')
     path = Path(re.search(r'^LCS RESULT .* restored=1 report=(.+)$', session, re.M)[1])
     check(path.resolve().parent == (BUILD/'reports/lcs').resolve() and
@@ -87,14 +88,15 @@ def check_story_splash(host, pid):
                        r'INSTALL ready title=LCS reuse=1 ms=\d+']
     else:
         preparation = ['LCS SPLASH loadsc1 pixels=1048576', r'PROBE frame ms=610001 sample=\d+ size=\d+x\d+',
-                       r'LCS INSTALL verified=9898 written=\d+ reused=\d+ root=.*\\update\\gtalcs',
+                       r'LCS INSTALL verified=12856 written=\d+ reused=\d+ root=.*\\update\\gtalcs',
                        r'INSTALL ready title=LCS reuse=0 ms=\d+']
     ordered(session, r'MENU select LCS installation row=\d+', *preparation,
             r'FRONTEND select MPACK5 Liberty City Stories',
             r'SPLASH slot=[1-6] file=loadsc[1-3]\.txd selected=1 loaded=1 root=.*\\update\\gtalcs',
             r'TEST splash slot=[1-6] source=LCS pack=5',
             r'PROBE frame ms=62020[1-6] sample=\d+ size=\d+x\d+',
-            'PACK world LCS id=5', 'PACK LCS bootstrap opened', 'INIT begin id=5 scr=1 world=1',
+            r'PACK world id=5 request=DATA\\GTA\.DAT mounted=update\\gtalcs\\data\\gta\.dat mods=\d+',
+            'PACK LCS bootstrap opened', 'INIT begin id=5 scr=1 world=1',
             'INIT LCS player ready')
     check(not re.search(r'^(?:TEST splash .*source=VCS|SPLASH .*root=.*\\gtavcs|HOST FAIL)', session, re.M),
           'Unexpected title texture or host failure in LCS startup')

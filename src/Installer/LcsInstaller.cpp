@@ -1,6 +1,7 @@
 #include "Installer/LcsInstaller.h"
 #include "Installer/DiscConversion.h"
 #include "Installer/RuntimeFiles.h"
+#include "Installer/VehicleConverter.h"
 #include "Installer/SoundBank.h"
 #include "Scripts/ScriptImage.h"
 
@@ -17,17 +18,26 @@ namespace stories::install
             std::string name;
         };
 
-        std::vector<tOutput> ReadInventory(const Bytes& bytes)
+        std::vector<tOutput> ReadInventory(const Bytes& bytes, bool allowPrevious = false)
         {
-            Require(Hash256(bytes) == "2805c03fc5e8cd664124785aa427563190f45919bcb909a280d27912fffaa718",
+            const auto digest = Hash256(bytes);
+            const bool runtime11 = digest == "be294b3cd0149b86ae25d8db17d393c823c2fcaa91520a14e358b07c29f94ab3";
+            const bool runtime12 = digest == "76e029af5988aa4c003fe3f1b6e7717bd4d6e4da7ae50875b79663f04487dfb4";
+            const bool runtime13 = digest == "d07666a5236861e24f64a8def5672e05df392fe8db14e3f2c5557a91858e0c5b";
+            const bool runtime14 = digest == "85c8e3f62a9fa5abc6f3aceab5b75d25c8e93f7be105539b7cfe345765399551";
+            const bool current = digest == "2629f579408f0b4bff9a832bc101c314920255eeee0035b6ae3dca73e50bf656";
+            Require(current || (allowPrevious && (runtime11 || runtime12 || runtime13 || runtime14)),
                     "LCS inventory does not match this converter");
             std::istringstream input(std::string(bytes.begin(), bytes.end()));
             std::string line;
             Require(std::getline(input, line) && line == LcsRevision, "Outdated LCS installation");
             std::vector<tOutput> files;
             std::set<std::string> found;
-            const std::set<std::string> groups{"tables", "models",   "world", "animation", "textures",
-                                               "audio",  "runtime9", "host7", "pcm",       "particles"};
+            const std::set<std::string> groups{
+                "tables", "models2", "world", "animation", "textures", "audio",
+                runtime11 ? "runtime11" : runtime12 ? "runtime12" : runtime13 ? "runtime13" :
+                    runtime14 ? "runtime14" : "runtime15",
+                current ? "host9" : "host8", "pcm", "particles", "radar"};
             while (std::getline(input, line))
             {
                 std::istringstream row(line);
@@ -48,18 +58,22 @@ namespace stories::install
                          name == ".install/timecyc.bin" || name.starts_with(".install/host/")) &&
                         found.insert(name).second,
                     "Invalid LCS output path");
+                // Keep the signed-off decoder inventory intact. Only the installed destination differs.
+                if (name == "data/handling.tsv")
+                    name = HandlingConfig;
                 files.push_back(std::move(entry));
             }
             for (auto file : {"data/main.scm",      "data/script/missions.sha256",
-                              "data/city.dat",      "models/gta3.img",
+                              "data/object.dat",   "data/city.dat",      "models/gta3.img",
                               "models/gta3.dir",    "data/maps/city.col",
                               "anim/blocks.tsv",    "anim/cuts.img",
                               "audio/streams.tsv",  "text/english.gxt",
                               "txd/fonts.txd",      "data/timecyc.dat",
                               "data/water.dat",     "data/paths/roads.dat",
-                              "data/paths/ped.dat", "audio/sfx/pcm.tsv",
+                              "data/paths/ped.dat", "data/paths/pedgrp.dat", "audio/sfx/pcm.tsv", "audio/sfx/speech.tsv",
                               "data/map.zon",       "data/info.zon",
                               "data/radar.tsv",     "models/radar.img",
+                              "data/lcsicons.tsv",  "models/lcsicons.txd",
                               "data/lcworld.dat",   "data/maps/lcworld.ide",
                               "models/lcworld.img", "models/lcparticle.txd",
                               "txd/loadsc0.txd",    "txd/loadsc1.txd",
@@ -93,7 +107,9 @@ namespace stories::install
             for (u32 i = 0; i < image.Profile().count; ++i)
                 image.LoadMission(i);
             unsigned members = CheckArchive(root / "models/gta3.img", true);
-            members += CheckArchive(root / "models/radar.img", false);
+            const auto tiles = CheckArchive(root / "models/radar.img", false);
+            Require(tiles == 144, "Incomplete LCS radar grid");
+            members += tiles;
             members += CheckArchive(root / "models/lcworld.img", false);
             members += CheckArchive(root / "models/lcplayer.img", false);
             std::ifstream lists(root / "data/city.dat");
@@ -126,7 +142,7 @@ namespace stories::install
                 return false;
             try
             {
-                auto files = ReadInventory(SmallFile(receipt));
+                auto files = ReadInventory(SmallFile(receipt), !task.m_bConsent);
                 task.m_Total = 0;
                 task.m_Done = 0;
                 for (const auto& file : files)
@@ -174,7 +190,7 @@ namespace stories::install
             // The small signed-off inventory pins the converter and the exact file set.
             // Check parent directories once. FileStamp rejects reparse points on the files.
             std::set<fs::path> checked;
-            for (const auto& entry : ReadInventory(SmallFile(receipt)))
+            for (const auto& entry : ReadInventory(SmallFile(receipt), true))
             {
                 const auto path = root / entry.name;
                 for (auto dir = path.parent_path(); dir != root && !dir.empty() && checked.insert(dir).second;
@@ -205,11 +221,13 @@ namespace stories::install
     {
         const auto root = fs::absolute(task.m_Root);
         const auto host = root.parent_path().parent_path();
-        Require(root.filename() == "gtalcs" && root.parent_path().filename() == "update", "Bad LCS install root");
+        Require(root.parent_path().filename() == "update", "Bad LCS install root");
         Safe(host);
         Safe(root.parent_path());
         Safe(root);
         Safe(root / ".install");
+        if (!verifyOnly)
+            MigrateVehicleTables(task, true);
         ShowSplash(task, root);
         if (Installed(task))
         {
@@ -218,7 +236,7 @@ namespace stories::install
             return;
         }
         Require(!verifyOnly, "Missing, outdated or damaged LCS installation");
-        const auto source = root / LcsDiscName;
+        const auto source = task.m_SourcePath.empty() ? root / LcsDiscName : task.m_SourcePath;
         Safe(source);
         Require(fs::is_regular_file(source), std::string("Place this ISO in update\\gtalcs\n") + LcsDiscName);
         CISOReader disc(source, eStory::LCS);
@@ -286,7 +304,8 @@ namespace stories::install
         {
             if (file.group == "pcm")
                 continue;
-            const auto path = decoder / file.group / file.name;
+            const auto path =
+                decoder / file.group / (file.name == HandlingConfig ? "data/handling.tsv" : file.name);
             Safe(path);
             std::ifstream input(path, std::ios::binary);
             task.Stage(

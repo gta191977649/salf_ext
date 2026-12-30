@@ -1,12 +1,22 @@
-param([switch]$LcsTest,[switch]$LcsInstallTest,[switch]$LcsStoryTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$WorldTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
+param([switch]$LcsTest,[switch]$LcsInstallTest,[switch]$BackupAndRepair,[switch]$LcsStoryTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$GraphicsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$FailureTest,[switch]$WorldTest,[switch]$JetSkiTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC','LCS')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
 $ErrorActionPreference='Stop'
 if ($LcsStoryTest) { $LcsInstallTest = $true }
+if ($BackupAndRepair -and !$LcsInstallTest) {throw 'BackupAndRepair requires LcsInstallTest or LcsStoryTest.'}
 if ($LcsTest -and $LcsInstallTest) {throw "Select a single LCS test."}
 if ($LcsTest -or $LcsInstallTest) {
-    $allowed = @('LcsTest', 'LcsInstallTest', 'LcsStoryTest', 'Probe', 'Build', 'Test', 'NoLaunch', 'BackgroundTest', 'DebugConsole', 'Strict', 'MenuTest')
+    $allowed = @('LcsTest', 'LcsInstallTest', 'LcsStoryTest', 'BackupAndRepair', 'GraphicsTest', 'Probe', 'Build', 'Test', 'NoLaunch', 'BackgroundTest', 'DebugConsole', 'Strict', 'MenuTest')
+    if ($LcsStoryTest) { $allowed += 'TrafficTest' }
+    if ($LcsStoryTest -and $SaveTest -in 'store','resume','resume-cycle') { $allowed += 'SaveTest' }
     if ($PSBoundParameters.Keys | Where-Object { $_ -notin $allowed }) {throw 'Use one LCS test without other conversion or gameplay options.'}
     $MenuTest = $true
+    $DebugConsole = $true
     $Strict = $true
+}
+if ($SwitchTest -eq 'LCS') {
+    if ($SaveTest -or $ConsoleTest -or $WorldTest -or $Smoke -or $TrafficTest -or $WeatherTest) {throw 'Use a separate session for Stories switching.'}
+    $FromVCS=$true
+    $DebugConsole=$true
+    $Strict=$true
 }
 if ($FromVCS -and (!$SwitchTest -or $SaveTest)) {throw 'Use FromVCS with SwitchTest and no SaveTest.'}
 if ($SwitchCycles -gt 1 -and !$FromVCS) {throw 'SwitchCycles requires FromVCS.'}
@@ -15,11 +25,20 @@ if ($SwitchTest) {
     $Probe=$true
 }
 if($TrafficTest){$Probe=$true;$MenuTest=$true}
+if($GraphicsTest){$BackgroundTest=$true;$Probe=$true;$MenuTest=$true}
 if($TrailsTest){$BackgroundTest=$true;$Probe=$true}
 if($WidescreenTest){$BackgroundTest=$true;$Probe=$true}
 if($CampaignResume){
     if(!(Test-Path -LiteralPath "$PSScriptRoot\build\campaign-lab\GTAVCSsf1.b" -PathType Leaf)){throw 'No campaign lab checkpoint.'}
     $CampaignTest=$true
+}
+if($FailureTest){
+    if($CampaignTest -or $StoryTest -or $SaveTest -or $MapTest -or $Exploration -or $SwitchTest -or $AutoVCS){
+        throw 'FailureTest requires a separate strict new game.'
+    }
+    $MissionTest=$true
+    $Strict=$true
+    $MenuTest=$true
 }
 if($CampaignTest){$StoryTest=$true;$Strict=$true;$MenuTest=$true}
 if($StoryTest -or $MapTest){$MissionTest=$true}
@@ -28,7 +47,7 @@ if($PedTest){
     $WorldTest=$true
     $MenuTest=$true
 }
-if($IdeTest){
+if($IdeTest -or $JetSkiTest){
     if($AutoVCS -or $WeatherTest -or $SaveTest){throw 'IdeTest needs a separate session.'}
     $WorldTest=$true
     $MenuTest=$true
@@ -50,7 +69,7 @@ if($SaveTest){
     if($AutoVCS -or $Smoke -or $ConsoleTest -or $MissionTest -or $WorldTest -or $WeatherTest -or $MissionTail -or $OfficeAt -ge 0){throw 'SaveTest needs a separate session.'}
     $Probe=$true
     if($SaveTest -eq 'reload' -and !$SwitchTest){$MenuTest=$true}
-    if($SaveTest -eq 'store'){$MissionTest=$true;$MenuTest=$true}
+    if($SaveTest -eq 'store' -and !$LcsStoryTest){$MissionTest=$true;$MenuTest=$true}
 }
 Set-Location -LiteralPath $PSScriptRoot
 if ($PSScriptRoot -ne 'D:\dev\salf_ext') {throw "This build is bound to D:\dev\salf_ext"}
@@ -82,7 +101,7 @@ $launchLock = [IO.File]::Open((Join-Path $PSScriptRoot 'build\sandbox-launch.loc
 try {
     if (Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw 'Sandbox already running.'}
     # The frontend must be reachable before a player has converted the DLC.
-    $checkMode = if ($Smoke -or $MissionTest -or $WeatherTest -or $WorldTest -or $Scene -or $ConsoleTest -or $SaveTest -or $AutoVCS -or $MissionTail -or $OfficeAt -ge 0) { '--check' } else { '--check-host' }
+    $checkMode = if ($Smoke -or $MissionTest -or $WeatherTest -or $WorldTest -or $Scene -or $ConsoleTest -or ($SaveTest -and !$LcsStoryTest) -or $AutoVCS -or $MissionTail -or $OfficeAt -ge 0) { '--check' } else { '--check-host' }
     Invoke-LabTool python @('-B','-m','tools.Build.sandbox',$checkMode)
     $plugin=Join-Path $game 'scripts\SALF.STORIES.asi'
     if (Test-Path -LiteralPath (Join-Path $game 'scripts\SALF.VCS.asi')) {throw 'Use .\run.ps1 -Build to migrate the sandbox.'}
@@ -118,8 +137,10 @@ try {
     if($Exploration){$launch.ArgumentList=($launch.ArgumentList+' -stories-exploration').Trim()}
     if($WorldTest){$launch.ArgumentList+=' -stories-world-test'}
     if($PedTest){$launch.ArgumentList+=' -stories-ped-test'}
+    if($JetSkiTest){$launch.ArgumentList+=' -stories-jetski-test'}
     if($IdeTest){$launch.ArgumentList+=' -stories-ide-test'}
     if($MissionTest){$launch.ArgumentList+=' -stories-mission-test'}
+    if($FailureTest){$launch.ArgumentList+=' -stories-failure-test'}
     if($ConsoleTest){$launch.ArgumentList+=' -stories-console-test'}
     if($PagerTest){$launch.ArgumentList+=' -stories-pager-test'}
     if($TrafficTest){$launch.ArgumentList+=' -stories-traffic-test'}
@@ -127,19 +148,22 @@ try {
     if($DebugConsole){$launch.ArgumentList=($launch.ArgumentList+' -stories-debug').Trim()}
     if($WidescreenTest){$launch.ArgumentList+=' -stories-wide-test'}
     if($WeatherTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-weather-test').Trim()}
+    if($GraphicsTest){$launch.ArgumentList+=' -stories-graphics-test'}
     if($TrailsTest){$launch.ArgumentList+=' -stories-trails-test'}
     if($LcsStoryTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-story').Trim()}
     if($LcsInstallTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-install').Trim()}
+    if($BackupAndRepair){$launch.ArgumentList+=' -stories-backup-and-repair'}
     if($LcsTest){$launch.ArgumentList=($launch.ArgumentList+' -stories-lcs-test').Trim()}
     if($VerifyCommands){$launch.ArgumentList=($launch.ArgumentList+' -stories-verify-commands').Trim()}
     if($MenuTest){$launch.ArgumentList=($launch.ArgumentList+" -stories-menu-test").Trim()}
-    if($SwitchTest){$launch.ArgumentList+=' -stories-trace-only -stories-switch='+@{SA=0;III=1;VC=2}[$SwitchTest]}
+    if($SwitchTest){$launch.ArgumentList+=' -stories-trace-only -stories-switch='+@{SA=0;III=1;VC=2;LCS=5}[$SwitchTest]}
     if($FromVCS){$launch.ArgumentList+=" -stories-from-vcs=$SwitchCycles"}
     if($AutoVCS){$launch.ArgumentList=($launch.ArgumentList+" -stories-auto").Trim()}
     if($TraceOnly){$launch.ArgumentList+=' -stories-trace-only'}
     if($ShowLogos){$launch.ArgumentList=($launch.ArgumentList+" -stories-show-logos").Trim()}
     if($SaveTest){
         $scratch=Join-Path $PSScriptRoot 'build\save-regression'
+        if($LcsStoryTest){$scratch=Join-Path $PSScriptRoot 'build\lcs-save-regression'}
         if(!(Test-Path -LiteralPath $scratch)){New-Item -ItemType Directory -Path $scratch|Out-Null}
         if((Get-Item -LiteralPath $scratch).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unsafe test path'}
         $launch.ArgumentList+=" -stories-save-$SaveTest"

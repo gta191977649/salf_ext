@@ -12,6 +12,13 @@ namespace stories
     public:
         CScriptHandles m_Cars;
         std::set<int> m_Boats;
+        struct tRider
+        {
+            int handle = 0;
+            unsigned mounted = 0;
+            unsigned leaving = 0;
+            bool right = false;
+        } m_Rider;
         // Released script vehicles may occupy a newly requested parking spot.
         std::map<int, CVector> m_Released;
         struct tFlight
@@ -35,7 +42,6 @@ namespace stories
         std::map<int, int> m_LastCollision;
         std::map<int, int> m_HealthLimits;
         bool IsValid(sa::CScriptEngine& sa, int h) const;
-        const char* SpawnForPlayer(CWorld& world, int saModel, int& handle);
         bool StartCruise(CWorld& world, int handle);
         void Process(CWorld& world, unsigned dt);
     };

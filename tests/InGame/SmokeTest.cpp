@@ -1,4 +1,5 @@
 #include "Core/Game.h"
+#include "Audio/StoriesDecoder.h"
 #include "Game/VCS/ScriptCommands.h"
 #include "Entities/Weapon.h"
 #include "Platform/SA/GameAudio.h"
@@ -28,12 +29,10 @@ namespace stories
             for (const auto& [type, w] : world.m_ModelInfo.m_Weapons)
             {
                 auto info = reinterpret_cast<u8*(__cdecl*)(int, int)>(GetWeaponInfo)(type, 1);
-                Require(
-                    info && *reinterpret_cast<int*>(info + WeaponModel) == world.m_ModelInfo.GetModelId(w.model) &&
-                        *reinterpret_cast<float*>(info + WeaponRange) == w.range &&
-                        *reinterpret_cast<float*>(info + WeaponTargetRange) == w.range &&
-                        *reinterpret_cast<u32*>(info + WeaponClipDamage) == (u32(w.clip) | u32(w.damage) << 16),
-                    "live weapon profile mismatch");
+                const int visual = world.m_ModelInfo.GetModelId(w.model);
+                Require(info && visual >= 20000 && *reinterpret_cast<int*>(info + WeaponModel) != visual &&
+                            w.range > 0.f && w.damage > 0 && w.clip > 0,
+                        "weapon profile is not isolated");
                 ++profiles;
             }
             out << "SMOKE profiles=" << profiles << " handling=" << slot << " gears=" << h.gears
@@ -69,6 +68,7 @@ namespace stories
                 {
                     scm::tScriptCommand q;
                     q.op = op;
+                    q.operation = world.m_Scripts.m_VM.m_Image.Lookup(q.op).operation;
                     const int subject =
                         op >= 0x304 ? object : ((op >= 0x100 && op <= 0x105) || first == 0x53 ? bike : player);
                     q.args.push_back({scm::SCRIPT_VAR(subject)});
@@ -144,11 +144,28 @@ namespace stories
             ++m_nSmokePhase;
         }
         // A high refresh rate must not change command order or switch
-        // stations faster than waveOut returns a pair of buffers.
+        // stations faster than the SA streaming channel can retune.
         if (b.m_bHandedOff && ms >= m_nSmokeNext)
         {
             m_nSmokeNext = ms + 33;
+            if (m_nSmokeFrame == 590)
+            {
+                const auto& radio = b.m_Radio;
+                Require(ms - m_nPhaseAt < 12000, "Radio bulletin did not resume the station");
+                if (radio.m_nNews != -1 || !radio.IsStreamPlaying(radio.m_nChannel) || !radio.m_bAnnounced)
+                    return;
+                m_Output << "SMOKE bulletin resumed channel=" << radio.m_nChannel << "\n" << std::flush;
+            }
             ++m_nSmokeFrame;
+            if (m_nSmokeFrame == 590)
+            {
+                // Exercise the final 3.584 seconds of a real one-shot stream.
+                auto& radio = b.m_Radio;
+                radio.m_nNews = 33;
+                auto& news = radio.m_aStations[radio.m_nNews];
+                news.offset = news.size - std::min(news.size, 8 * CStoriesDecoder::Pair);
+                m_nPhaseAt = ms;
+            }
             if (m_nSmokeFrame == 104)
             {
                 m_View.m_bConsole = false;
@@ -196,14 +213,19 @@ namespace stories
                 ProcessKey(VK_OEM_4);
             if (m_nSmokeFrame >= 275 && m_nSmokeFrame < 555 && (m_nSmokeFrame - 275) % 40 == 0)
                 ProcessKey(VK_OEM_6);
+            if (m_nSmokeFrame == 495)
+                VcsSnapshot(210007); // Fresh 105 FM, distinct from the entry station Flash FM.
             if (m_nSmokeFrame == 555)
                 ProcessKey(VK_OEM_6);
             if (m_nSmokeFrame == 595)
                 ProcessKey(VK_OEM_6);
-            if (m_nSmokeFrame >= 275 && m_nSmokeFrame < 275 + b.m_ModelInfo.m_Models.size())
+            // Batch the independent model scan so all entries are exercised
+            // while the player still has control in the original script.
+            const unsigned index = (m_nSmokeFrame - 275) * 4;
+            for (unsigned i = index; m_nSmokeFrame >= 275 && i < index + 4 && i < b.m_ModelInfo.m_Models.size(); ++i)
             {
                 auto it = b.m_ModelInfo.m_Models.begin();
-                std::advance(it, m_nSmokeFrame - 275);
+                std::advance(it, i);
                 auto [source, id] = *it;
                 m_Output << "STREAM " << source << " => " << id << std::flush;
                 bool loaded = b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, id);
@@ -224,12 +246,14 @@ namespace stories
                 b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_WARP_CHAR_FROM_CAR_TO_COORD, b.m_Player.m_nActor,
                                                 -1614.15f, -132.33f, 14.79f);
                 b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
+                Require(CWeapon::Resolve(b.m_ScriptEngine, 19) == 22, "missing SA pistol action");
                 int pistol = b.m_ModelInfo.GetModelId(346);
                 b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, pistol);
                 b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
                 if (b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, pistol))
                 {
                     b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GIVE_WEAPON_TO_CHAR, b.m_Player.m_nActor, 22, 30);
+                    Require(b.m_ModelInfo.RecordWeapon(b.m_Player.m_nActor, 22, 19) >= 0, "pistol slot");
                     b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, b.m_Player.m_nActor, 22);
                 }
             }
@@ -239,11 +263,12 @@ namespace stories
                 const int type = CWeapon::Resolve(b.m_ScriptEngine, 34);
                 Require(type == 31, "missing heavy weapon model");
                 b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GIVE_WEAPON_TO_CHAR, b.m_Player.m_nActor, type, 100);
+                Require(b.m_ModelInfo.RecordWeapon(b.m_Player.m_nActor, type, 34) >= 0, "heavy weapon slot");
                 b.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, b.m_Player.m_nActor, type);
             }
             // SA finishes changing the active weapon on subsequent frames.
             if (m_nSmokeFrame == 695)
-                CWeapon::ApplyModel(b.m_Player.m_nActor, 34);
+                b.m_ModelInfo.RefreshWeapon(b.m_Player.m_nActor, 34);
             if (m_nSmokeFrame == 620 || m_nSmokeFrame == 645 || m_nSmokeFrame == 696)
             {
                 // Exercise the actual SA weapon sound event, without firing a projectile.

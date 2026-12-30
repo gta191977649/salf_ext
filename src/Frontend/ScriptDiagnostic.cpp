@@ -59,8 +59,9 @@ namespace stories::host::setup
         std::unique_ptr<lcs::CModelStore> models;
         if (!m_bDiagnostic)
         {
-            models = std::make_unique<lcs::CModelStore>(CFileMgr::LcsGame);
-            auto dictionary = LoadDictionary(fs::path(CFileMgr::LcsGame) / "txd/loadsc1.txd");
+            models = std::make_unique<lcs::CModelStore>(*m_Candidate);
+            auto dictionary =
+                LoadDictionary(fs::path(m_Candidate->m_Manifest.Get("SPLASHES").absolute) / "loadsc1.txd");
             Require(dictionary, "Cannot load LCS splash dictionary");
             const auto texture =
                 reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(dictionary, "loadsc1");

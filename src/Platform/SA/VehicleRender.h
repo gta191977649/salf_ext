@@ -4,5 +4,5 @@ namespace stories::host
 {
     void InstallVehicleRender();
     void CaptureVehicleReflection();
-    void CloseVehicleRender();
+    void CloseVehicleRender(bool releaseMaterials = false);
 } // namespace stories::host

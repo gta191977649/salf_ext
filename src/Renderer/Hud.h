@@ -25,6 +25,7 @@ namespace stories
         CCredits m_Credits;
         void DrawBinoculars();
         uint64_t m_nBinocularOwner = 0;
+        static void InstallMissionTimers();
         void DrawScriptText(CWorld& world);
 
         // SLUS-21590 CHud flags at 0x243C. A hidden component belongs to its script.

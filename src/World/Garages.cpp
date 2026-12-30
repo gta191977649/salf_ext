@@ -117,6 +117,32 @@ namespace stories
         }
     }
 
+    float CGarages::CrusherDropHeight(float x, float y, float hook) const
+    {
+        for (const auto& slot : m_Slots)
+        {
+            if (slot.sourceType != 13)
+                continue;
+            const auto& g = *Native(slot.native);
+            const float dx = x - g.x, dy = y - g.y;
+            const float u = dx * g.ax + dy * g.ay, v = dx * g.bx + dy * g.by;
+            // The script supplies the hook height. Lower the vehicle into the
+            // chamber so SA can test the full collision volume before crushing.
+            if (u >= 0.f && u <= g.width && v >= 0.f && v <= g.depth && hook >= g.z && hook <= g.top)
+                return (g.z + g.top) * .5f;
+        }
+        return hook;
+    }
+
+    bool CGarages::InsideCrusher(void* vehicle) const
+    {
+        const auto inside = reinterpret_cast<bool(__cdecl*)(short, void*)>(IsCarWithinGarageArea);
+        for (const auto& slot : m_Slots)
+            if (slot.sourceType == 13 && inside(short(slot.native), vehicle))
+                return true;
+        return false;
+    }
+
     void CGarages::RestoreDefinitions(scm::CScriptVM& live, u32 index, std::ostream& log)
     {
         // Old saves have script variables but no native SA garages. The disc skips
@@ -137,6 +163,51 @@ namespace stories
         };
         if (read().operation != scm::eOperation::ScriptName || thread.m_nCurrentIP >= end)
             return;
+        if (image.Profile().story == eStory::LCS)
+        {
+            // LCS saves persist garage handles, interleaving the declarations with object creation.
+            // Read constant geometry only. Never replay the surrounding script or write live globals.
+            using enum scm::eOperation;
+            std::vector<scm::tScriptCommand> definitions;
+            std::vector<scm::SCRIPT_VAR*> handles;
+            while (thread.m_nCurrentIP < end)
+            {
+                auto d = read();
+                if (d.operation == SetGarage)
+                {
+                    if (d.args[9].type < 0xcc || d.args[9].type >= 0xe6 || !d.args[9].ptr ||
+                        d.args[9].AsInt() != int(handles.size()))
+                        return;
+                    for (size_t i = 0; i < 9; ++i)
+                        if (d.args[i].ptr)
+                            return;
+                    handles.push_back(d.args[9].ptr);
+                }
+                else if (d.operation == RotatingGarageDoor || d.operation == DisableGarageCamera ||
+                         d.operation == GarageCapacity || d.operation == LockGarage)
+                {
+                    if (std::find(handles.begin(), handles.end(), d.args[0].ptr) == handles.end() ||
+                        (d.args.size() > 1 && d.args[1].ptr))
+                        return;
+                }
+                else
+                    continue;
+                definitions.push_back(std::move(d));
+            }
+            if (handles.empty() || thread.m_nCurrentIP != end)
+                return;
+            for (auto& d : definitions)
+            {
+                scm::SCRIPT_VAR restored;
+                if (d.operation == SetGarage)
+                    d.args[9].ptr = &restored;
+                Require(ProcessCommand(thread, d, log), "LCS garage restoration failed");
+                if (d.operation == SetGarage)
+                    Require(restored.AsInt() == d.args[9].val.AsInt(), "LCS garage handle changed");
+            }
+            log << "SAVE garages rebuilt=" << handles.size() << " script=" << index << std::endl;
+            return;
+        }
         const auto guard = read();
         if (guard.operation != scm::eOperation::EqualInt || guard.neg || !guard.args[0].ptr ||
             !guard.args[0].AsInt() || guard.args[1].AsInt() || thread.m_nCurrentIP >= end)
@@ -247,11 +318,6 @@ namespace stories
                 return false;
             slot.capacity = a[1].AsInt();
             return true;
-        case scm::eOperation::LockGarage:
-            g->flags = (g->flags & ~2u) | (a.at(1).AsInt() ? 2u : 0u);
-            if (a[1].AsInt())
-                reinterpret_cast<void(__thiscall*)(tGarage*)>(CloseThisGarage)(g);
-            return true;
         default:
             break;
         }
@@ -286,9 +352,11 @@ namespace stories
         case scm::eOperation::IsGarageClosed:
             t.UpdateCompareFlag(g->door == 0, d.neg);
             return true;
+        case scm::eOperation::LockGarage:
         case scm::eOperation::VcsLockGarage:
         {
-            // SLUS 0x25CD30 closes immediately, then starts opening on unlock.
+            // Both Stories titles close immediately and start opening on unlock.
+            // An active, closed SA bomb shop would bill the player for a completed installation.
             constexpr u8 Inactive = 2, Closed = 0, Opening = 3;
             if (a.at(1).AsInt())
             {

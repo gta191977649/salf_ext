@@ -1,23 +1,85 @@
 #include "Platform/SA/Addresses.h"
-#include "Game/VCS/ScriptCommands.h"
 #include "Debug/DebugMenu.h"
 #include <cctype>
+#include <utility>
 #include "Debug/DebugLog.h"
 #include "Core/FileMgr.h"
 namespace stories::debug
 {
-    using enum stories::vcs::eScriptCommands;
-    void CDebugMenu::Initialise(fs::path data, fs::path build)
+    namespace
     {
-        m_Out = build / "opcodes.tsv";
+        // Presentation preferences live across menu transitions. The command registry,
+        // input, handles, opcode rows and messages belong to one running VM.
+        struct tDebugSettings
+        {
+            bool feed = CFileMgr::HasArgument(" -stories-debug");
+            bool showFps = feed;
+            CFrameCounter fps;
+        };
+
+        tDebugSettings& Settings()
+        {
+            static tDebugSettings settings;
+            return settings;
+        }
+    } // namespace
+
+    bool CDebugMenu::FeedEnabled()
+    {
+        return Settings().feed;
+    }
+
+    void CDebugMenu::DrawFrame(IDirect3DDevice9* device, CDebugMenu* session)
+    {
+        auto& display = Settings();
+        if (device && display.showFps)
+        {
+            tFrameInfo info{};
+            const bool live = session && session->m_pWorld && session->m_bHasPosition &&
+                              !*reinterpret_cast<bool*>(sa::addr::MenuActive);
+            if (live)
+            {
+                const auto& p = session->m_PlayerPos;
+                const auto& world = *session->m_pWorld;
+                info = {p.x, p.y, p.z, world.m_Weather.m_State.next, world.m_nArea};
+            }
+            display.fps.Draw(device, GetTickCount64(), live ? &info : nullptr);
+        }
+        if (session)
+            session->Draw(device);
+    }
+
+    CDebugMenu::~CDebugMenu()
+    {
+        if (!m_pCtx)
+            return;
+        auto previous = ImGui::GetCurrentContext();
+        ImGui::SetCurrentContext(m_pCtx);
+        m_Ui.reset();
+        if (m_bReady)
+            ImGui_ImplDX9_Shutdown();
+        ImGui::DestroyContext(m_pCtx);
+        ImGui::SetCurrentContext(previous == m_pCtx ? nullptr : previous);
+    }
+
+    void CDebugMenu::Initialise(const scm::CScriptImage& image, std::ostream& logger, const fs::path& build,
+                                const fs::path& overrides)
+    {
+        const bool vcs = image.Profile().story == eStory::VCS;
+        m_Title = vcs ? "VCS" : "LCS";
+        m_pLogger = &logger;
+        m_Out = build / (vcs ? "opcodes.tsv" : "lcs-opcodes.tsv");
         m_Commands.clear();
-        m_PendingCar.clear();
+        m_TextBox.clear();
         m_Inspection.clear();
-        m_bKillEnemiesRequested = false;
+        for (u32 id = 0; id < image.m_aArity.size(); ++id)
+            if (const auto name = image.Lookup(id).name; !name.empty())
+                m_Names.emplace(id, name);
         auto read = [&](const char* file, auto& names)
         {
-            names.clear();
-            std::ifstream input(data / file);
+            if (overrides.empty())
+                return;
+            std::ifstream input(overrides / file);
             std::string line;
             while (getline(input, line))
             {
@@ -28,22 +90,24 @@ namespace stories::debug
                 if (error != std::errc() || end != line.data() + 4 || id >= 0x8000)
                     continue;
                 names[id] = line.substr(5);
-                m_Commands.emplace(names[id], id);
             }
         };
         read("opcodes.txt", m_Names);
         read("opcode_aliases.txt", m_Aliases);
+        for (const auto* table : {&m_Names, &m_Aliases})
+            for (const auto& [id, name] : *table)
+                m_Commands.emplace(name, id);
         m_bConsole = false;
-        m_bFeed = CFileMgr::HasArgument(" -stories-debug");
-        CDebugLog::Enable(m_bFeed);
-        m_bShowFps = m_bFeed;
-        m_Fps = {};
+        m_bFeed = FeedEnabled();
+        CDebugLog::Enable(true);
         m_Feed = {};
         m_Pending.clear();
         m_nWatchOp = m_nWatchStatus = -1;
         CloseQuick();
-        if (m_pLogger && CFileMgr::HasArgument(" -stories-debug"))
-            *m_pLogger << "DEBUG F10 console closed\n";
+        if (m_bFeed || Settings().showFps)
+            logger << "DEBUG F10 console closed\n";
+        logger << "DEBUG title=" << m_Title << " commands=" << m_Names.size() << " feed=" << m_bFeed
+               << " fps=" << Settings().showFps << " export=" << m_Out.filename().string() << "\n";
     }
 
     int CDebugMenu::Lookup(std::string query) const
@@ -65,36 +129,45 @@ namespace stories::debug
 
     // These handlers commit their allocated handle to the last output argument.
     // Commands without an observable allocation (e.g. random parking) are excluded.
-    static bool CreatedElement(const scm::tScriptCommand& command)
+    static bool CreatesElement(scm::eOperation operation)
     {
-        switch (command.op)
+        using enum scm::eOperation;
+        switch (operation)
         {
-        case COMMAND_CREATE_PLAYER:
-        case COMMAND_CREATE_CHAR:
-        case COMMAND_CREATE_CHAR_AS_PASSENGER:
-        case COMMAND_CREATE_CHAR_INSIDE_CAR:
-        case COMMAND_CREATE_CAR:
-        case COMMAND_CREATE_CAR_GENERATOR:
-        case COMMAND_CREATE_OBJECT:
-        case COMMAND_CREATE_OBJECT_NO_OFFSET:
-        case COMMAND_CREATE_PICKUP:
-        case COMMAND_CREATE_PICKUP_WITH_AMMO:
-        case COMMAND_CREATE_MONEY_PICKUP:
-        case COMMAND_START_SCRIPT_FIRE:
-        case COMMAND_START_CAR_FIRE:
-        case COMMAND_ADD_SPHERE:
-        case COMMAND_ADD_SPHERE_0172:
-        case COMMAND_ADD_BLIP_FOR_PICKUP:
-        case COMMAND_ADD_BLIP_FOR_COORD_OLD:
-        case COMMAND_ADD_BLIP_FOR_CAR:
-        case COMMAND_ADD_BLIP_FOR_CHAR:
-        case COMMAND_ADD_BLIP_FOR_OBJECT:
-        case COMMAND_ADD_BLIP_FOR_COORD:
-        case COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_CONTACT_POINT:
-        case COMMAND_ADD_SPRITE_BLIP_FOR_CONTACT_POINT:
-        case COMMAND_ADD_SPRITE_BLIP_FOR_COORD:
-        case COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD:
-            return !command.args.empty() && command.args.back().ptr && command.args.back().ptr->AsInt() != -1;
+        case CreatePlayer:
+        case VcsCreatePlayer:
+        case CreateChar:
+        case CreateCharAsPassenger:
+        case CreateCharInsideCar:
+        case CreateRandomChar:
+        case CreateRandomCharAsDriver:
+        case CreateCar:
+        case CreateCarGenerator:
+        case CreateObject:
+        case CreateObjectNoOffset:
+        case VcsCreateObject:
+        case VcsCreateObjectNoOffset:
+        case CreatePickup:
+        case CreatePickupWithAmmo:
+        case VcsCreatePickup:
+        case VcsCreatePickupWithAmmo:
+        case CreateMoneyPickup:
+        case StartScriptFire:
+        case StartCarFire:
+        case StartCharFire:
+        case AddSphere:
+        case AddSphere0172:
+        case AddBlipForPickup:
+        case AddBlipForCoordOld:
+        case AddBlipForCar:
+        case AddBlipForChar:
+        case AddBlipForObject:
+        case AddBlipForCoord:
+        case AddShortRangeSpriteBlipForContactPoint:
+        case AddSpriteBlipForContactPoint:
+        case AddSpriteBlipForCoord:
+        case AddShortRangeSpriteBlipForCoord:
+            return true;
         default:
             return false;
         }
@@ -103,6 +176,8 @@ namespace stories::debug
     void CDebugMenu::Record(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status,
                             scm::eScriptSeverity severity)
     {
+        if (status == scm::eOpcodeStatus::Host && d.operation == scm::eOperation::MaxWanted)
+            m_Trainer.ScriptSetWantedLimit();
         auto& row = m_Rows[{d.op, status, severity}];
         if (!row.hits++)
         {
@@ -120,15 +195,19 @@ namespace stories::debug
         row.thread = t.m_Name;
         row.mission = t.m_nMissionId;
         row.neg = d.neg;
-        if (m_bFeed && status == scm::eOpcodeStatus::Host && CreatedElement(d))
+        if (status == scm::eOpcodeStatus::Host && CreatesElement(d.operation) &&
+            !d.args.empty() && d.args.back().ptr)
         {
             const auto name = m_Names.find(d.op);
             char text[256];
             snprintf(text, sizeof(text), "%04X %s  %s @%06X", unsigned(d.op),
                      name != m_Names.end() ? name->second.c_str() : "?", t.m_Name.c_str(), unsigned(d.pc));
-            CDebugLog::Created(text);
+            if (d.args.back().ptr->AsInt() == -1)
+                CDebugLog::Warning(std::string("CREATE FAILED ") + text);
+            else
+                CDebugLog::Created(text);
         }
-        if ((m_bFeed && status >= scm::eOpcodeStatus::Missing) ||
+        if (status >= scm::eOpcodeStatus::Missing ||
             (!m_bConsole && (int(d.op) == m_nWatchOp || int(status) == m_nWatchStatus)))
             QueueOpcode(t, d, status, severity);
     }
@@ -159,11 +238,12 @@ namespace stories::debug
               << '\t' << scm::CScriptOpcodePolicy::Name(severity) << '\n';
         }
         if (manual && f.flush())
-            Say("Saved build/opcodes.tsv");
+            Say("Saved build/%s", m_Out.filename().string().c_str());
     }
 
     void CDebugMenu::Freeze(bool on)
     {
+        m_TextBox = on ? "Opcode table frozen" : "Opcode table live";
         if (m_bFrozen == on)
             return;
         m_bFrozen = on;
@@ -343,6 +423,7 @@ namespace stories::debug
         m_Pending.clear();
         m_Search.Clear();
         Freeze(false);
+        m_TextBox = "Opcode watch on";
         if (m_bConsole)
             SwitchTab(true);
         else if (code >= 0)
@@ -370,7 +451,7 @@ namespace stories::debug
         {
             const int id = models.FindModel(name);
             const int slot = models.GetModelId(id);
-            if (id >= 0 && slot >= 400 && slot <= 611)
+            if (id >= 0 && models.m_Vehicles.contains(slot))
                 vehicles.emplace(name, id);
         }
         // Common display names whose original model keys are abbreviated or misspelled.
@@ -385,45 +466,56 @@ namespace stories::debug
         return vehicles;
     }
 
-    void CDebugMenu::ProcessCarRequest()
+    void CDebugMenu::Notify(const std::string& text)
     {
-        // ImGui runs during rendering. Do streaming and entity work on the next game tick.
-        std::string name;
-        name.swap(m_PendingCar);
-        const int vcsId = m_Ui->m_Vehicles.at(name);
-        auto& world = *m_pWorld;
-        const int model = world.m_ModelInfo.GetModelId(vcsId);
-        int handle = -1;
-        const auto error = world.m_Vehicles.SpawnForPlayer(world, model, handle);
-        if (error)
-            Say("%s", error);
-        else
-            Say("Spawned %s (VCS %d, SA %d, handle %d)", name.c_str(), vcsId, model, handle);
-        // Keep pool handles out of the quick feed so repeated requests coalesce.
+        Say("%s", text.c_str());
+        m_TextBox = text;
+    }
+
+    void CDebugMenu::Reply(const std::string& text, eFeedTone tone)
+    {
+        Notify(text);
         if (!m_bConsole)
-            m_Feed.Add(error ? error : "Spawned " + name, error ? eFeedTone::Warning : eFeedTone::Success,
-                       GetTickCount64());
+            m_Feed.Add(text, tone, GetTickCount64());
+    }
+
+    bool CDebugMenu::ProcessInput()
+    {
+        if (!m_Inspection.empty())
+            ProcessInspection();
+        m_Trainer.Process(*this);
+        if (m_nSelectRadio >= 0)
+        {
+            auto& radio = m_pWorld->m_Radio;
+            if (radio.m_bInCar)
+                radio.Tune(m_nSelectRadio, -1, false);
+            m_nSelectRadio = -1;
+        }
+        return std::exchange(m_bSkipRequested, false);
+    }
+
+    void CDebugMenu::Update(unsigned dt)
+    {
+        auto& world = *m_pWorld;
+        m_Trainer.Update(*this, dt);
+        m_bHasPosition = (Settings().showFps || m_bConsole || m_bQuick) && world.m_Player.m_bSpawned &&
+                         world.IsPedValid(world.m_Player.m_nActor);
+        if (m_bHasPosition)
+            m_PlayerPos = world.GetPosition(world.m_Player.m_nActor);
+        if (!m_TextBox.empty() && !world.m_CutsceneMgr.m_bPlaying)
+        {
+            // SA copies the text. Do not add a debug response to mission briefs.
+            reinterpret_cast<void(__cdecl*)(const char*, bool, bool, bool)>(sa::addr::SetHelpMessage)(
+                m_TextBox.c_str(), true, false, false);
+            m_TextBox.clear();
+        }
     }
 
     void CDebugMenu::ProcessKillEnemies()
     {
-        m_bKillEnemiesRequested = false;
-        auto reply = [this](const std::string& text)
-        {
-            Say("%s", text.c_str());
-            if (!m_bConsole)
-                m_Feed.Add(text, eFeedTone::Text, GetTickCount64());
-        };
-        if (!m_pWorld || !m_Assertion.empty() || !m_pWorld->m_bHandedOff || m_pWorld->m_CutsceneMgr.m_bPlaying)
-            return reply("Wait until you have control of the player.");
-
         auto& world = *m_pWorld;
         auto& engine = world.m_ScriptEngine;
         const int player = world.m_Player.m_nActor;
-        if (!world.m_Player.m_bSpawned || !world.IsPedValid(player) ||
-            engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, player))
-            return reply("No active player.");
-
         std::set<uint64_t> owners;
         for (const auto& script : world.m_Scripts.m_VM.m_Active)
             if (script->m_bMissionScoped && !script->m_bFinished && !script->m_bSuspended)
@@ -451,7 +543,7 @@ namespace stories::debug
             engine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEALTH, ped, 0);
             ++count;
         }
-        reply(count ? "Mission enemies targeted: " + std::to_string(count) : "No active mission enemies.");
+        Reply(count ? "Mission enemies targeted: " + std::to_string(count) : "No active mission enemies.");
     }
 
     void CDebugMenu::ProcessInspection()
@@ -469,7 +561,7 @@ namespace stories::debug
                 m_Feed.Add(line, eFeedTone::Text, GetTickCount64());
         };
         if (!m_pWorld || !m_pWorld->m_Player.m_bSpawned)
-            return reply("%s", "No active VCS player.");
+            return reply("%s", "No active player.");
         auto& world = *m_pWorld;
         auto& engine = world.m_ScriptEngine;
         const int player = world.m_Player.m_nActor;
@@ -593,7 +685,7 @@ namespace stories::debug
         if (query == "remote")
         {
             const int car = world.GetRemoteVehicle();
-            reply("RC fire detonation=%s  VCS camera=%d  SA CCTV=%d",
+            reply("RC fire detonation=%s  script camera=%d  SA CCTV=%d",
                   *reinterpret_cast<const bool*>(sa::addr::DisableRemoteDetonation) ? "disabled" : "enabled",
                   int(world.m_bSecurityCamera), int(*reinterpret_cast<const bool*>(sa::addr::CCTV)));
             return car < 0 ? reply("%s", "No remote vehicle.") : inspectCar(car);
@@ -630,43 +722,30 @@ namespace stories::debug
     {
         auto& sys = m_Ui->System();
         sys.RegisterCommand(
-            "source", "Show active VCS resource override, e.g. source landstal.dff",
+            "source", "Show active Stories resource override, e.g. source landstal.dff",
             [this](const csys::String& name)
             { Say("%s -> %s", name.m_String.c_str(), VcsSource(name.m_String.c_str())); },
             csys::Arg<csys::String>("filename"));
-        if (m_pWorld)
+        if (m_pWorld && m_pWorld->IsVcs())
             m_Ui->m_Vehicles = VehicleNames(m_pWorld->m_ModelInfo);
-        sys.RegisterCommand("car", "Spawn by VCS name or fragment, e.g. car fern. Tab cycles matches.",
-            [this](const csys::String& value)
+        else if (m_pWorld)
+        {
+            auto& names = m_Ui->m_Vehicles;
+            for (const auto& [id, config] : m_pWorld->m_ModelInfo.Store().m_Configs)
             {
-                const auto key = CDebugConsole::VehicleKey(value.m_String);
-                const auto matches = m_Ui->FindVehicles(value.m_String);
-                if (key.empty() || matches.empty())
-                    return Say("Unknown VCS vehicle. Use car <name> or press Tab after car and a space.");
-                if (matches.size() > 1 && matches.front() != key)
-                {
-                    std::string options;
-                    for (size_t i = 0; i < std::min<size_t>(4, matches.size()); ++i)
-                        options += (i ? ", " : "") + matches[i];
-                    return Say("%u matches: %s%s (Tab to cycle)", unsigned(matches.size()), options.c_str(),
-                               matches.size() > 4 ? ", ..." : "");
-                }
-                if (!m_pWorld || !m_Assertion.empty() || !m_pWorld->m_bHandedOff || m_pWorld->m_CutsceneMgr.m_bPlaying)
-                    return Say("Wait until you have control of the player.");
-                if (!m_PendingCar.empty())
-                    return Say("A vehicle request is already pending.");
-                m_PendingCar = matches.front();
-            }, csys::Arg<csys::String>("name"));
-        sys.RegisterCommand(
-            "kill", "kill enemy - target current mission enemies once (test assistance)",
-            [this](const csys::String& target)
-            {
-                if (target.m_String != "enemy")
-                    return Say("Usage: kill enemy");
-                // Both editors submit during rendering. Resolve live handles on the next game tick.
-                m_bKillEnemiesRequested = true;
-            },
-            csys::Arg<csys::String>("enemy"));
+                const int slot = m_pWorld->m_ModelInfo.GetModelId(id);
+                if (!m_pWorld->m_ModelInfo.m_Vehicles.contains(slot) || config.name.empty())
+                    continue;
+                const auto key = CDebugConsole::VehicleKey(config.name);
+                // LCS uses the same text keys for two DODO and two HELI entries.
+                if (!names.emplace(key, id).second)
+                    names.emplace(key + std::to_string(id), id);
+            }
+            if (auto it = names.find("inferns"); it != names.end())
+                names.emplace("infernus", it->second);
+        }
+        m_Ui->m_bVcs = m_pWorld && m_pWorld->IsVcs();
+        m_Trainer.Register(*this);
         for (const auto& [name, description] : std::initializer_list<std::pair<const char*, const char*>>{
                  {"player", "Show position, health, armour, vehicle and weapon"},
                  {"peds", "List the nearest eight scripted NPC handles"},
@@ -690,53 +769,43 @@ namespace stories::debug
             sys.RegisterCommand(name, "Read a global or mission local by absolute index",
                 [this, name](int id) { m_nInspectionHandle = id; m_Inspection = name; }, csys::Arg<int>("index"));
         sys.RegisterCommand("stats", "Opcode counts", [this]() { Stats(); });
-        sys.RegisterCommand("fps", "Show or hide the frame counter (on/off)",
+        sys.RegisterCommand("fps", "Show or hide coordinates, FPS, weather and interior ID (on/off)",
             [this](const csys::String& value)
             {
                 if (value.m_String != "on" && value.m_String != "off")
-                    return Say("Usage: fps on or fps off");
-                m_bShowFps = value.m_String == "on";
-                m_Fps = {};
-                Say("FPS %s", m_bShowFps ? "on" : "off");
+                    return Notify("Usage: fps on or fps off");
+                auto& display = Settings();
+                display.showFps = value.m_String == "on";
+                display.fps = {};
+                Notify(display.showFps ? "FPS on" : "FPS off");
             }, csys::Arg<csys::String>("mode"));
         sys.RegisterCommand("feed", "Show or hide live warnings, errors and created elements (on/off)",
             [this](const csys::String& value)
             {
                 if (value.m_String != "on" && value.m_String != "off")
-                    return Say("Usage: feed on or feed off");
-                m_bFeed = value.m_String == "on";
-                CDebugLog::Enable(m_bFeed);
+                    return Notify("Usage: feed on or feed off");
+                Settings().feed = m_bFeed = value.m_String == "on";
                 if (!m_bFeed)
                 {
                     m_nWatchOp = m_nWatchStatus = -1;
                     m_Pending.clear();
                     m_Feed = {};
                 }
-                Say("Debug feed %s", m_bFeed ? "on" : "off");
+                Notify(m_bFeed ? "Debug feed on" : "Debug feed off");
             }, csys::Arg<csys::String>("mode"));
-        sys.RegisterCommand("timecyc", "Current VCS weather and palette",
-                            [this]()
-                            {
-                                if (!m_pWorld)
-                                    return;
-                                auto& c = m_pWorld->m_Weather;
-                                Say("VCS %d -> %d %s | forced %d | palette %d | far %.1f fog %.1f", c.m_State.old,
-                                    c.m_State.next, c.names[c.m_State.next], c.m_State.forced, c.m_nExtra,
-                                    c.m_Current[33], c.m_Current[34]);
-                            });
-        sys.RegisterCommand(
-            "weather", "Set VCS weather 0..7, -1 releases",
-            [this](int id)
-            {
-                if (!m_pWorld || id < -1 || id > 7)
-                {
-                    Say("Use weather -1 through 7");
-                    return;
-                }
-                m_pWorld->m_Weather.Set(m_pWorld->m_ScriptEngine, id, id >= 0);
-                Say("VCS weather %s", id < 0 ? "released" : CWeather::names[id]);
-            },
-            csys::Arg<int>("id"));
+        if (m_pWorld && m_pWorld->IsVcs())
+        {
+            sys.RegisterCommand("timecyc", "Current VCS weather and palette",
+                                [this]()
+                                {
+                                    if (!m_pWorld)
+                                        return;
+                                    auto& c = m_pWorld->m_Weather;
+                                    Say("VCS %d -> %d %s | forced %d | palette %d | far %.1f fog %.1f", c.m_State.old,
+                                        c.m_State.next, c.names[c.m_State.next], c.m_State.forced, c.m_nExtra,
+                                        c.m_Current[33], c.m_Current[34]);
+                                });
+        }
         sys.RegisterCommand("missing", "Decoded without a handler", [this]() { List(2); });
         sys.RegisterCommand("warnings", "List recoverable warnings", [this]() { List(-1, -1, scm::eScriptSeverity::Warning); });
         sys.RegisterCommand("errors", "List isolated errors", [this]() { List(-1, -1, scm::eScriptSeverity::Error); });
@@ -753,11 +822,11 @@ namespace stories::debug
             [this](const csys::String& arg)
             {
                 if (!m_pWorld || m_pWorld->m_Scripts.m_Mode != scm::eScriptMode::Gameplay)
-                    return Say("Test and launch modes are locked.");
+                    return Notify("Test and launch modes are locked.");
                 if (arg.m_String != "on" && arg.m_String != "off")
-                    return Say("Usage: strict on/off");
+                    return Notify("Usage: strict on/off");
                 m_pWorld->m_Scripts.m_bStrictOverride = arg.m_String == "on";
-                Say("Strict %s", arg.m_String.c_str());
+                Notify("Strict " + arg.m_String);
             }, csys::Arg<csys::String>("mode"));
         sys.RegisterCommand("unknown", "Unknown opcode signatures", [this]() { List(3); });
         sys.RegisterCommand("faults", "Execution faults", [this]() { List(4); });
@@ -781,12 +850,13 @@ namespace stories::debug
                                 m_Pending.clear();
                                 m_Search.Clear();
                                 Freeze(false);
+                                m_TextBox = "Opcode table live";
                                 if (m_bConsole)
                                     SwitchTab(true);
                                 else
                                     Say("Watch cleared");
                             });
-        sys.RegisterCommand("dump", "Write build/opcodes.tsv", [this]() { Dump(true); });
+        sys.RegisterCommand("dump", "Export the current Stories opcode table", [this]() { Dump(true); });
         sys.RegisterCommand(
             "op", "Inspect an opcode or Sanny command",
             [this](const csys::String& code)
@@ -832,38 +902,48 @@ namespace stories::debug
                                     return;
                                 Say("X %.3f   Y %.3f   Z %.3f", m_PlayerPos.x, m_PlayerPos.y, m_PlayerPos.z);
                             });
-        sys.RegisterCommand("radio", "Inspect VCS radio playback",
-                            [this]()
-                            {
-                                if (!m_pWorld)
-                                    return;
-                                auto& r = m_pWorld->m_Radio;
-                                Say("%d  %s  %s  byte=%u  played=%d", r.m_nChannel,
-                                    r.m_aLabels[r.m_nChannel].c_str(), r.m_Device ? "playing" : "idle",
-                                    r.GetPosition(), r.m_nCompleted);
-                            });
+        if (m_pWorld)
+        {
+            sys.RegisterCommand("radio", "Inspect Stories radio playback",
+                                [this]()
+                                {
+                                    if (!m_pWorld)
+                                        return;
+                                    auto& r = m_pWorld->m_Radio;
+                                    Say("%d  %s  %s  byte=%u  played=%d", r.m_nChannel,
+                                        r.m_aLabels[r.m_nChannel].c_str(), r.IsStreamPlaying(r.m_nStream) ? "playing" : "idle",
+                                        r.GetPosition(), r.m_nCompleted);
+                                });
+        }
         sys.RegisterCommand(
             "model", "Show a model's SA slot",
             [this](int id)
             {
                 if (m_pWorld)
-                    Say("VCS %d -> SA %d", id, m_pWorld->m_ModelInfo.GetModelId(id));
+                    Say("%s %d -> SA %d", m_Title, id, m_pWorld->m_ModelInfo.GetModelId(id));
             },
             csys::Arg<int>("id"));
-        sys.RegisterCommand(
-            "tune", "Select VCS station 0..8, 9 off (in vehicle)",
-            [this](int id)
-            {
-                if (!m_pWorld || !m_pWorld->m_Radio.m_bInCar || id < 0 || id > 9)
+        if (m_pWorld)
+        {
+            sys.RegisterCommand(
+                "tune", "Select a Stories station (in vehicle)",
+                [this](int id)
                 {
-                    Say("Enter a vehicle and use tune 0 through tune 9");
-                    return;
-                }
-                m_nSelectRadio = id;
-                Say("Tuned: %s", m_pWorld->m_Radio.m_aLabels[id].c_str());
-            },
-            csys::Arg<int>("station"));
-        sys.RegisterCommand("skip", "Skip current opening segment", [this]() { m_bSkipRequested = true; });
+                    if (!m_pWorld || !m_pWorld->m_Radio.m_bInCar || id < 0 || id > m_pWorld->m_Radio.RadioOff())
+                    {
+                        Say("Enter a vehicle and use tune 0 through tune %d", CAERadioTrackManager::RadioOff());
+                        return;
+                    }
+                    m_nSelectRadio = id;
+                    Notify("Tuned: " + m_pWorld->m_Radio.m_aLabels[id]);
+                },
+                csys::Arg<int>("station"));
+        }
+        sys.RegisterCommand("skip", "Skip current opening segment", [this]()
+        {
+            m_bSkipRequested = true;
+            m_TextBox = "Skip requested";
+        });
     }
 
     void CDebugMenu::Mouse()
@@ -963,7 +1043,7 @@ namespace stories::debug
             return true;
         }
         if (!m_bConsole && (k == VK_PRIOR || k == VK_NEXT))
-            return m_Feed.Page(k == VK_PRIOR, GetTickCount64());
+            return m_Feed.Page(k == VK_PRIOR, GetTickCount64(), m_bQuick);
         if (!m_bConsole && !m_bQuick && k == VK_END && m_Feed.Browsing())
         {
             m_Feed.Live();
@@ -1009,8 +1089,8 @@ namespace stories::debug
             pixels = std::min(viewport.x / client.right, viewport.y / client.bottom);
         const float desired = float(dpi ? dpi : 96u) / 96.f * pixels;
         const float fit = std::min(viewport.x / 650.f, viewport.y / 380.f);
-        const float fontPx = std::round(13.f * std::clamp(std::min(desired, fit), 1.f, 4.f));
-        const float scale = fontPx / 13.f;
+        const float fontPx = std::round(16.f * std::clamp(std::min(desired, fit), 1.f, 4.f));
+        const float scale = fontPx / 16.f;
         const bool resized = m_Viewport.x != viewport.x || m_Viewport.y != viewport.y;
         if (resized && m_Viewport.x > 0 && m_Viewport.y > 0)
         {
@@ -1028,6 +1108,8 @@ namespace stories::debug
         io.Fonts->Clear();
         ImFontConfig font;
         font.SizePixels = fontPx;
+        font.OversampleH = 2;
+        font.OversampleV = 2;
         io.FontDefault = io.Fonts->AddFontDefault(&font);
         auto& style = ImGui::GetStyle();
         style = ImGuiStyle{};
@@ -1124,7 +1206,7 @@ namespace stories::debug
                     m_bLmb = GetKeyState(VK_LBUTTON) < 0;
                     m_bRmb = GetKeyState(VK_RBUTTON) < 0;
                 }
-                Draw(dev);
+                DrawFrame(dev, this);
                 if (SUCCEEDED(dev->Present(nullptr, nullptr, nullptr, nullptr)) && !presented)
                 {
                     if (m_pLogger)
@@ -1138,6 +1220,8 @@ namespace stories::debug
 
     void CDebugMenu::CloseQuick()
     {
+        if (m_bQuick)
+            m_Feed.Live();
         m_bQuick = m_bIgnoreT = m_bLockText = false;
         m_bCancel = m_bSubmit = m_bFocusQuick = false;
         m_Events.clear();
@@ -1151,7 +1235,7 @@ namespace stories::debug
     void CDebugMenu::FlushFeed(uint64_t now)
     {
         m_Feed.Expire(now);
-        CDebugLog::Drain(m_Feed, now);
+        CDebugLog::Drain(m_Feed, now, m_bFeed);
         for (const auto& [site, count] : m_Pending)
         {
             const auto& [raw, status, severity, pc, thread] = site;
@@ -1168,7 +1252,7 @@ namespace stories::debug
                 snprintf(text, sizeof(text), "%s %04X %s  %s @%06X", level, raw, label, thread.c_str(), pc);
             else
                 snprintf(text, sizeof(text), "%s %04X %s  %s", level, raw, label, thread.c_str());
-            m_Feed.Add(text, tone, now, count);
+            m_Feed.Add(text, tone, now, count, m_bFeed || int(raw & 0x7fff) == m_nWatchOp || int(status) == m_nWatchStatus);
         }
         m_Pending.clear();
     }
@@ -1223,8 +1307,8 @@ namespace stories::debug
 
         auto draw = ImGui::GetForegroundDrawList();
         m_Feed.SetRows(size_t(std::max(1.f, height * .34f / step)));
-        const auto& lines = m_Feed.RenderLines();
-        const float end = m_Feed.ScrollEnd(now);
+        const auto& lines = m_Feed.RenderLines(m_bQuick);
+        const float end = m_bQuick && !m_Feed.Browsing() ? float(lines.size()) : m_Feed.ScrollEnd(now);
         const float top = bottom - float(m_Feed.Rows()) * step;
         draw->PushClipRect({left - 4.f, top - 2.f}, {left + span + 4.f, bottom + 2.f}, true);
         const float outline = std::max(1.f, std::round(font / 16.f));
@@ -1233,7 +1317,7 @@ namespace stories::debug
         {
             const float y = bottom + (float(i) - end) * step;
             const auto& line = lines[i];
-            const int a = int(255 * m_Feed.Opacity(line, now));
+            const int a = m_bQuick ? 255 : int(255 * m_Feed.Opacity(line, now));
             const auto color = line.tone == eFeedTone::Error ? IM_COL32(255, 103, 87, a)
                              : line.tone == eFeedTone::Warning ? IM_COL32(255, 174, 52, a)
                              : line.tone == eFeedTone::Success ? IM_COL32(88, 235, 120, a)
@@ -1263,10 +1347,13 @@ namespace stories::debug
 
     void CDebugMenu::Draw(IDirect3DDevice9* dev)
     {
-        if (dev && m_bShowFps)
-            m_Fps.Draw(dev, GetTickCount64());
         const auto now = GetTickCount64();
         FlushFeed(now);
+        // Keep the native centre title readable. Preserve the event history
+        // and allow explicit console, quick input and scrollback requests.
+        if (!m_bConsole && !m_bQuick && !m_Feed.Browsing() &&
+            *reinterpret_cast<const char*>(sa::addr::BigMessages))
+            return;
         if (!dev || (!m_bConsole && !m_bQuick && m_Feed.Lines().empty()))
             return;
         if (!m_bConsole && (*reinterpret_cast<bool*>(sa::addr::MenuActive) ||
@@ -1320,8 +1407,7 @@ namespace stories::debug
             {
                 m_bFitConsole = false;
                 ImGui::SetNextWindowSize({w * .94f, h * .82f});
-                ImGui::SetNextWindowPos(
-                    {std::min(w * .03f, 18.f * m_fUiScale), std::min(h * .05f, 24.f * m_fUiScale)});
+                ImGui::SetNextWindowPos({std::min(w * .03f, 18.f * m_fUiScale), h * .14f});
             }
             if (m_bConsole)
                 m_Ui->Tabs(m_bShowOpcodes, m_bSelectTab, [this]() { Table(); });

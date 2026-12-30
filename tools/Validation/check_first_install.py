@@ -35,7 +35,7 @@ def install(root, *args, expected=0):
 
 def check_config(root, game, roster_ready=False):
     """Compare every consumed field to the original US compiled tables."""
-    base = root / 'data/vcs'
+    base = root / 'data'
     data = game.data
 
     def rows(name, ids):
@@ -54,8 +54,8 @@ def check_config(root, game, roster_ready=False):
                 and list(map(int, row[2:])) == [struct.unpack_from('<i', data, p+k)[0]
                                                 for k in (12,16,20,24,96,104)], f'Weapon {i}')
 
-    configs = rows('vehicles.ide', range(170, 281))
-    handling = rows('handling.cfg', range(170, 281))
+    configs = rows('vehicles.tsv', range(170, 281))
+    handling = rows('../.install/source/handling.ps2', range(170, 281))
     for i, row in configs.items():
         m = game.model(i)
         require(len(row) == 7 and data[m+16] == 6
@@ -110,7 +110,7 @@ def check_effects(root, disc, game):
     require(hashlib.sha256(bank).hexdigest() == '68fd901da8c5ae3a31734a9081e8e3b8b8cca0e864af9ea22e25bf2fefe66793',
             'Unexpected SLUS-21590 gameplay PCM')
     elf = disc.file('SLUS_215.90')
-    lines = (root / 'data/vcs/vehaudio.dat').read_text('ascii').splitlines()
+    lines = (root / 'data/vehaudio.dat').read_text('ascii').splitlines()
     for model, line in zip(range(170, 281), lines, strict=True):
         p = game.model(model)
         rev, near, horn, pitch, siren, frequency = struct.unpack_from('<6I', game.data, p + 0x284)

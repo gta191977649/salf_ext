@@ -112,7 +112,7 @@ def bind_quad(source):
     return rig.serialize()
 
 
-def resident_wheel(game, model, converter, workspace):
+def resident_wheel(game, model, converter, workspace, *, lcs=False):
     """Export LOD 0 of a GAME.DTZ simple model with the same PS2 converter as the body."""
     import subprocess
     import tempfile
@@ -124,9 +124,9 @@ def resident_wheel(game, model, converter, workspace):
         return struct.unpack_from('<I', data, offset)[0]
 
     base = game.model(model)
-    if not base or data[base + 16] != 1 or not data[base + 56]:
+    if not base or data[base + 16] != 1 or not data[base + (52 if lcs else 56)]:
         raise ValueError(f'Expected a resident wheel model at {model}')
-    atomic = word(word(base + 40))
+    atomic = word(word(base + (36 if lcs else 40)))
     if not atomic or data[atomic] != 1:
         raise ValueError('Missing wheel atomic')
     geometry = word(atomic + 20)
@@ -158,12 +158,17 @@ def resident_wheel(game, model, converter, workspace):
             raise ValueError('Invalid wheel texture name')
         struct.pack_into('<I', chunk, mat, texture + 16)
         if name not in textures:
-            textures[name] = vehicle_native_raster(data, name, texture)
+            if lcs:
+                from leeds import raster
+                from renderware import txd_texture
+                textures[name] = txd_texture(name, raster(data, word(texture)-8, 0))
+            else:
+                textures[name] = vehicle_native_raster(data, name, texture)
     with tempfile.TemporaryDirectory(dir=workspace) as temp:
         path = Path(temp)
         (path / 'wheel.mdl').write_bytes(chunk)
         subprocess.run([str(converter), '-v', '36003', 'wheel.mdl', 'wheel.dff'],
-                       cwd=path, check=True, timeout=30, capture_output=True)
+                       cwd=path, check=True, timeout=30, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
         model_data = (path / 'wheel.dff').read_bytes()
     rig = Rig(model_data)
     if len(rig.parts) != 1 or vehicle_material_textures(model_data) != textures.keys():
@@ -288,15 +293,16 @@ CAR_DUMMIES = {'headlights': 0x60, 'taillights': 0x70, 'ped_frontseat': 0xA0,
                'ped_backseat': 0xB0, 'exhaust': 0xC0}
 
 
-def restore_car_dummies(rig, game, model):
-    """Recover stripped attachment frames from SLUS-21590 CVehicleModelInfo."""
+def restore_car_dummies(rig, game, model, *, lcs=False):
+    """Recover stripped attachment frames from the title's CVehicleModelInfo."""
     import math
     base = game.model(model)
-    if not base or game.data[base + 16] != 6 or struct.unpack_from('<I', game.data, base + 84)[0]:
+    if not base or game.data[base + 16] != 6 or (not lcs and struct.unpack_from('<I', game.data, base + 84)[0]):
         raise ValueError(f'Invalid vehicle model {model}')
     # The PS2 dummy table stores padded vectors. These are chassis-local
     # coordinates in the identity chassis checked by wheel_rig.
-    for name, offset in CAR_DUMMIES.items():
+    positions = dict(zip(CAR_DUMMIES, range(0x50, 0xa0, 16))) if lcs else CAR_DUMMIES
+    for name, offset in positions.items():
         if name in rig.names:
             continue
         position = struct.unpack_from('<3f', game.data, base + offset)
@@ -310,7 +316,7 @@ def restore_car_dummies(rig, game, model):
         rig.names.append(name)
 
 
-def wheel_rig(source,donor,mesh,game,model):
+def wheel_rig(source,donor,mesh,game,model, *, lcs=False):
     ps,sa=Rig(source),Rig(donor)
     wheels={f'wheel_{side}{end}_dummy' for side in 'lr' for end in 'fb'}
     if not wheels.issubset(ps.names) or not wheels.issubset(sa.names) or 'wheel' in ps.names:
@@ -322,7 +328,8 @@ def wheel_rig(source,donor,mesh,game,model):
     chassis=ps.names.index('chassis_dummy')
     # These two hierarchies are interchangeable only for identity chassis.
     matrix=struct.unpack_from('<12f',ps.records[chassis])
-    if max(abs(a-b) for a,b in zip(matrix,(1,0,0,0,1,0,0,0,1,0,0,0)))>.001:return None
+    if max(abs(a-b) for a,b in zip(matrix,(1,0,0,0,1,0,0,0,1,0,0,0))) > (.002 if lcs else .001):
+        return None
     for i,name in enumerate(ps.names):
         parent=struct.unpack_from('<i',ps.records[i],48)[0]
         if name.startswith('wheel_') and name.endswith('_dummy') and parent==chassis:
@@ -331,6 +338,9 @@ def wheel_rig(source,donor,mesh,game,model):
             struct.pack_into('<i',ps.records[i],48,chassis)
     f,g,atom=wheel[0]
     frame=sa.records[f]
+    if lcs:
+        # The source dummy already contains the complete Leeds wheel offset.
+        struct.pack_into('<12f', frame, 0, 1,0,0, 0,1,0, 0,0,1, 0,0,0)
     struct.pack_into('<i',frame,48,ps.names.index('wheel_rf_dummy'))
     mapped=bytearray(atom)
     struct.pack_into('<II',mapped,24,len(ps.records),len(ps.geometry))
@@ -339,7 +349,7 @@ def wheel_rig(source,donor,mesh,game,model):
     ps.extensions.append(sa.extensions[f])
     ps.records.append(frame)
     ps.extension=sa.extension
-    restore_car_dummies(ps, game, model)
+    restore_car_dummies(ps, game, model, lcs=lcs)
     bind_forks(ps, sa)
     return ps.serialize()
 

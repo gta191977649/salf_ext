@@ -1,3 +1,5 @@
+#include "Installer/PackageLocator.h"
+#include "Core/GameResources.h"
 #include "Frontend/LoadingScreen.h"
 #include "Core/Game.h"
 #include "Frontend/Frontend.h"
@@ -40,7 +42,7 @@ namespace stories::host::setup
         try
         {
             auto file = name + ".txd";
-            auto path = m_Root / "txd" / file;
+            auto path = ResourcePath("SPLASHES") / file;
             if (m_Story == eStory::VCS && selected)
                 if (auto mod = activeMods.find(file); mod != activeMods.end())
                     path = fs::path(CFileMgr::Lab) / mod->second;
@@ -62,6 +64,12 @@ namespace stories::host::setup
     // rectangle and RGBA. SA retains ownership of its own seven sprites.
     static void __fastcall DrawSplash(void* sprite, void*, const void* rect, const u32* colour)
     {
+        // SA draws both loading progress and fades without returning to its
+        // window loop. Service sent messages, leaving the entire posted queue
+        // (including input, WM_CLOSE and WM_QUIT) for the normal loop.
+        MSG message{};
+        PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+
         auto draw = reinterpret_cast<void(__thiscall*)(void*, const void*, const u32*)>(sa::addr::DrawSpriteRect);
         const auto slot = unsigned((uintptr_t(sprite) - sa::addr::SplashSprites) / sizeof(void*));
         // SALF owns the shared startup screen, even when logo cards are skipped.
@@ -207,32 +215,14 @@ namespace stories::host::setup
     {
         m_Changes.reset();
         const bool lcs = m_Story == eStory::LCS;
-        if (!lcs)
-        {
-            try
-            {
-                const auto cached = m_Root / "txd/loadsc0.txd";
-                if (fs::is_regular_file(cached) && fs::file_size(cached) == 1048576 + 168)
-                {
-                    auto data = install::SmallFile(cached);
-                    if (install::Word(data, 0) == 22 && install::Word(data, 140) == 1048576)
-                    {
-                        std::lock_guard guard(m_Lock);
-                        m_Pixels.assign(data.begin() + 144, data.begin() + 144 + 1048576);
-                    }
-                }
-            }
-            catch (const std::exception& e)
-            {
-                LogLine("INSTALL splash unavailable %s", e.what());
-            }
-        }
         install::CGameInstaller task(
             m_Root, [this](const auto& label, uint64_t done, uint64_t total)
             { Update(label, int(done * 100 / std::max<uint64_t>(total, 1))); },
             [this] { return m_Cancel.load(); });
         if (!lcs)
             task.m_Host = m_Root.parent_path().parent_path();
+        if (!fs::exists(m_Root / (lcs ? ".install/lcs.lst" : ".install/core.sha256")))
+            task.m_SourcePath = install::CPackageLocator::Disc(m_Root, m_Story);
         task.m_bConsent = consent;
         task.m_Background = [this, lcs](Bytes pixels)
         {
@@ -245,7 +235,7 @@ namespace stories::host::setup
         {
             install::InstallLcs(task);
             LogLine("LCS INSTALL verified=%u written=%u reused=%u root=%s", task.m_nVerifiedMembers,
-                    task.m_nWritten, task.m_nReused, CFileMgr::LcsGame);
+                    task.m_nWritten, task.m_nReused, m_Root.string().c_str());
         }
         else
         {
@@ -258,34 +248,75 @@ namespace stories::host::setup
     void CLoadingScreen::PrepareLcs(bool story)
     {
         if (story)
-            install::PrepareLcsBootstrap(CFileMgr::Profile, m_Root);
-        auto data = m_Root / "data";
-        if (m_bDiagnostic && !fs::is_regular_file(data / "main.scm"))
-            data = fs::path(CFileMgr::Build) / "disc/lcs";
+            install::PrepareLcsBootstrap(CFileMgr::Profile, m_Candidate->m_Manifest.Get("BOOT_SCM").absolute,
+                                         m_Candidate->m_Manifest.Get("BOOT_TEXT").absolute);
         auto image = std::make_unique<scm::CScriptImage>();
-        image->Load(data, !m_bDiagnostic, eStory::LCS);
+        if (m_bDiagnostic)
+        {
+            const auto fixture = fs::path(CFileMgr::Build) / "disc/lcs";
+            if (fs::is_regular_file(fixture / "main.scm"))
+                image->Load(fixture, false, eStory::LCS);
+            else
+            {
+                const auto root = install::CPackageLocator::Find(CFileMgr::Lab, eStory::LCS);
+                const auto manifest = CResourceManifest::Load(root, eStory::LCS);
+                image->LoadFiles(manifest.Get("MAIN_SCM").absolute, {}, false, eStory::LCS);
+            }
+        }
+        else
+        {
+            const auto& manifest = m_Candidate->m_Manifest;
+            image->LoadFiles(manifest.Get("MAIN_SCM").absolute, manifest.Get("MISSION_INDEX").absolute, true,
+                             eStory::LCS);
+        }
         m_Image = std::move(image);
     }
 
-    void CLoadingScreen::PrepareVcs(const install::Folders& choices)
+    void CLoadingScreen::PrepareResources(const install::Folders& choices, bool consent)
     {
-        install::PrepareMissionPack(m_Root.parent_path().parent_path() / "userfiles");
+        const auto game = m_Root.parent_path().parent_path();
+        if (m_Story == eStory::VCS)
+            install::PrepareMissionPack(game / "userfiles");
+        install::CPackageLocator::Publish(
+            m_Root, m_Story,
+            [this]
+            {
+                if (m_Cancel)
+                    throw install::Cancelled();
+            },
+            consent);
+        m_Candidate = std::make_unique<CGameResources>(m_Root, m_Story);
+        Require(!m_Candidate->m_Bindings.m_bExtended || SupportsExtendedModels(),
+                "This Stories package requires the SALF 32000-slot model table");
+        auto& manifest = m_Candidate->m_Manifest;
         if (!choices.empty())
         {
-            Update("Loading VCS mods", 99);
-            auto game = m_Root.parent_path().parent_path();
-            auto files = install::Resolve(game, choices);
+            Update("Loading Stories mods", 99);
+            auto files = install::Resolve(game, choices, *m_Candidate);
             auto palette = files.extract("timecyc.dat");
             m_NextMods =
-                install::MountOverrides(m_Root, files, [](const auto& s) { LogLine("MOD %s", s.c_str()); });
+                install::MountOverrides(*m_Candidate, files, [](const auto& s) { LogLine("MOD %s", s.c_str()); });
             if (!palette.empty())
             {
                 auto path = game / palette.mapped();
-                CTimeCycle().LoadTimeCycle(path);
+                CTimeCycle().LoadTimeCycle(path, m_Story);
                 m_NextMods["timecyc.dat"] = path.string();
             }
             for (auto& [name, path] : m_NextMods)
                 LogLine("MOD %s <- %s", name.c_str(), path.c_str());
+        }
+        LogLine("MANIFEST title=%s list=%s IMG=%u IDE=%u IPL=%u script=%s", m_Story == eStory::VCS ? "VCS" : "LCS",
+                manifest.Get("WORLD").engine.c_str(), unsigned(manifest.m_Archives.size()),
+                unsigned(manifest.m_Definitions.size()), manifest.m_nPlacements,
+                manifest.Get("MAIN_SCM").engine.c_str());
+        for (const auto& img : manifest.m_Archives)
+            LogLine("MANIFEST line=%u IMG %s bind=%s", unsigned(img.line), img.path.engine.c_str(),
+                    img.role.c_str());
+        if (m_Story == eStory::VCS)
+        {
+            scm::CScriptImage check;
+            check.LoadFiles(manifest.Get("MAIN_SCM").absolute, manifest.Get("MISSION_INDEX").absolute, true,
+                            m_Story);
         }
     }
 
@@ -296,10 +327,12 @@ namespace stories::host::setup
         ReleaseSplashes();
         const bool lcs = story == eStory::LCS;
         m_Story = story;
-        m_Root = lcs ? CFileMgr::LcsGame : CFileMgr::Game;
+        m_Candidate.reset();
         m_bDiagnostic = lcs && CFileMgr::HasArgument(" -stories-lcs-test");
+        m_bAudit = lcs && CFileMgr::HasArgument(" -stories-lcs-install") &&
+                   !CFileMgr::HasArgument(" -stories-lcs-story");
         if (!booted)
-            debug::CDebugLog::Enable(CFileMgr::HasArgument(" -stories-debug"));
+            debug::CDebugLog::Enable(debug::CDebugMenu::FeedEnabled());
         m_bHeld = true;
         m_bNeedsConsent = m_bOpcodes = m_bF10 = false;
         m_Cancel = false;
@@ -307,9 +340,12 @@ namespace stories::host::setup
         m_Result.clear();
         m_Image.reset();
         m_NextMods.clear();
-        if (lcs && (booted || selected || *reinterpret_cast<int*>(sa::addr::GameState) != 7))
+        // The isolated verifier temporarily owns SA statistics. A real MPACK5 start
+        // can use the same full world restart as MPACK4.
+        if ((m_bDiagnostic || m_bAudit) &&
+            (booted || *reinterpret_cast<int*>(sa::addr::GameState) != 7))
         {
-            Update("Select LCS from the main menu", 0);
+            Update("Run the LCS diagnostic from the main menu", 0);
             m_Phase = Error;
             return;
         }
@@ -318,9 +354,8 @@ namespace stories::host::setup
         try
         {
             install::Folders choices;
-            if (!lcs)
             {
-                choices = install::GetOverrides();
+                choices = install::GetOverrides(lcs);
                 LogLine("MODLOADER present=%d plugin=%d selected=%u", GetModuleHandleA("modloader.asi") != nullptr,
                         GetModuleHandleA("vcs.modloader.dll") != nullptr, unsigned(choices.size()));
             }
@@ -329,21 +364,25 @@ namespace stories::host::setup
                 {
                     try
                     {
-                        const bool audit = lcs && CFileMgr::HasArgument(" -stories-lcs-install") &&
-                                           !CFileMgr::HasArgument(" -stories-lcs-story");
                         if (!m_bDiagnostic)
                         {
                             const auto start = GetTickCount64();
-                            const bool reuse = !consent && !audit && CanReuseInstallation();
+                            m_Root = install::CPackageLocator::Find(CFileMgr::Lab, m_Story);
+                            const bool reuse = !consent && !m_bAudit && CanReuseInstallation();
                             if (!reuse)
+                            {
+                                if (booted && CGameResources::Current() &&
+                                    CGameResources::Active().m_Manifest.m_Root == m_Root)
+                                    throw std::runtime_error(
+                                        "Return to the main menu before repairing a mounted package");
                                 Install(consent);
+                            }
+                            PrepareResources(choices, consent);
                             LogLine("INSTALL ready title=%s reuse=%d ms=%llu", lcs ? "LCS" : "VCS", int(reuse),
                                     static_cast<unsigned long long>(GetTickCount64() - start));
                         }
                         if (lcs)
-                            PrepareLcs(!m_bDiagnostic && !audit);
-                        else
-                            PrepareVcs(choices);
+                            PrepareLcs(!m_bDiagnostic && !m_bAudit);
                         m_Phase = m_Cancel ? Cancelled : Complete;
                     }
                     catch (const install::Cancelled&)

@@ -55,7 +55,7 @@ namespace stories
                              : device->DrawPrimitive(mesh.primitive, mesh.baseIndex, mesh.numPrimitives));
         }
 
-        bool DrawDual(IDirect3DDevice9* device, const tMesh& mesh)
+        bool DrawAlpha(IDirect3DDevice9* device, const tMesh& mesh, eVisualStyle pipeline)
         {
             // Bind has flushed RenderWare's texture and vertex alpha state. Only split
             // ordinary blended meshes. Additive and opaque submissions keep their own tests.
@@ -71,6 +71,11 @@ namespace stories
             if (dst != D3DBLEND_INVSRCALPHA || (src != D3DBLEND_SRCALPHA && !fading))
                 return Submit(device, mesh);
 
+            // Custom keeps the resolved Rendering-Pipeline even when the vehicle and sky differ.
+            const bool dual = pipeline == eVisualStyle::LcsPS2 || pipeline == eVisualStyle::VcsPS2;
+            if (!dual && !fading)
+                return Submit(device, mesh);
+
             DWORD write, test, func, ref;
             if (FAILED(device->GetRenderState(D3DRS_ZWRITEENABLE, &write)) ||
                 FAILED(device->GetRenderState(D3DRS_ALPHATESTENABLE, &test)) ||
@@ -78,11 +83,13 @@ namespace stories
                 FAILED(device->GetRenderState(D3DRS_ALPHAREF, &ref)))
                 return false;
 
-            // BuildingPS returns straight RGB even when SA fades a premultiplied atomic.
+            // Both Stories shaders return straight RGB when SA fades a premultiplied atomic.
             if (fading && FAILED(device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA)))
                 return false;
             bool drawn = false;
-            if (write)
+            if (!dual)
+                drawn = Submit(device, mesh);
+            else if (write)
             {
                 // VCSPC D3D9RenderDual. The two tests partition the final shader alpha.
                 drawn = SUCCEEDED(device->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE)) &&
@@ -152,7 +159,7 @@ namespace stories
     }
 
     bool CPipelineCommon::Draw(const tMesh& mesh, const tTransform& transform, const tVector* constants,
-                               unsigned count, const tPixel& pixel, eAlphaMode alphaMode,
+                               unsigned count, const tPixel& pixel, eVisualStyle pipeline,
                                IDirect3DTexture9* reflection)
     {
         static_assert(sizeof(tTransform) == 13 * sizeof(tVector) && sizeof(tPixel) == 2 * sizeof(tVector));
@@ -175,7 +182,7 @@ namespace stories
                  SUCCEEDED(device->SetSamplerState(1, D3DSAMP_MINFILTER, D3DTEXF_LINEAR)) &&
                  SUCCEEDED(device->SetSamplerState(1, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR));
         if (ok)
-            ok = alphaMode == eAlphaMode::DualPass ? DrawDual(device, mesh) : Submit(device, mesh);
+            ok = DrawAlpha(device, mesh, pipeline);
         saved.Restore(device, reflection != nullptr, m_nFogEnabled, 13 + count);
         return ok;
     }

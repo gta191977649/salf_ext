@@ -88,10 +88,10 @@ class Level:
         check(count <= 2048 and header >= count*22, 'Bad LCS geometry header')
         cursor = p + 4 + header
         for i in range(count):
-            material, length, u, v = fields(raw, p+4+i*22, '2H2e')
+            material, length, u, v, k = fields(raw, p+4+i*22, '2H2eh')
             stop = cursor + (length & 0x7fff)
             check(stop <= end, 'Truncated LCS geometry')
-            yield material, mesh(raw, cursor, stop, (u, v))
+            yield material, k, mesh(raw, cursor, stop, (u, v))
             cursor = stop
 
     def raster(self, rid):
@@ -130,7 +130,7 @@ def geometry(level, rid, axes, key, textures):
     points, uvs, colors, faces, materials = [], [], [], [], []
     needed = {}
     vertices = {}
-    for tid, (positions, uv, rgba) in level.mesh(rid):
+    for tid, _, (positions, uv, rgba) in level.mesh(rid):
         if tid not in textures:
             levels = level.raster(tid)
             tex = f'lc{level.region}{tid}'

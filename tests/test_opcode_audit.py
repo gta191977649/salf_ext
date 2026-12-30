@@ -238,7 +238,7 @@ class OpcodeAudit(unittest.TestCase):
         self.assertIn("ScriptCommands.cpp:", found[0x33A][1])
         self.assertIn("CommandsLocate.cpp:", found[0x83][1])
         for op in (0x21D, 0x356, 0x417, 0x418):
-            self.assertIn("Audio.cpp:", found[op][1])
+            self.assertIn("RadioTrackManager.cpp:", found[op][1])
 
     def test_extended_dispatch_routes(self):
         scripts = BUILD.parent / "src/Scripts"
@@ -376,6 +376,9 @@ class OpcodeAudit(unittest.TestCase):
         for op, row in rules.items():
             if row['scope'] == 'Variant':
                 self.assertEqual(bound[op][0], 'HOST')
+        for op in (0x1ad, 0x3ba):
+            self.assertEqual(bound[op][0], 'VM')
+            self.assertNotIn(op, rules)
         for op, severity in ((0x41f, 'INFO'), (0x205, 'WARNING'), (0x24e, 'WARNING'), (0x356, 'WARNING'),
-                             (0x3f0, 'ERROR'), (0x118, 'FATAL'), (0x1ad, 'FATAL')):
+                             (0x3f0, 'ERROR'), (0x118, 'FATAL'), (0x22d, 'FATAL')):
             self.assertEqual(rules[op]['severity'], severity)

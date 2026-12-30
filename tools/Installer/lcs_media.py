@@ -259,6 +259,74 @@ def write_radar(out, tiles, rows, decoder):
     write_rows(out/'data/radar.tsv', [('region', 'index', 'offset', 'bytes', 'tile'), *rows])
 
 
+def radar_grid(tiles):
+    # Both games use 500-unit squares, numbered from the north-west corner.
+    # SLUS-21423 omits water tile 04. Its neighbours 03 and 05 are identical.
+    check(set(tiles) == {f'radar{i:02}.txd' for i in range(64) if i != 4}, 'Unexpected LCS radar grid')
+    water = tiles['radar03.txd']
+    check(water[144:144+65536] == b'\xff\xff\xff\0' * 16384, 'Expected a water tile')
+    for i in range(144):
+        x, y = i % 12 - 2, i // 12 - 2
+        source = y*8+x if 0 <= x < 8 and 0 <= y < 8 else -1
+        tile = tiles.get(f'radar{source:02}.txd', water)
+        key = f'radar{i:02}'
+        check(fields(tile, 132, 'HH') == (128, 128) and u32(tile, 140) == 65536, 'Bad LCS radar raster')
+        yield key+'.txd', tile[:60] + key.encode('ascii').ljust(32, b'\0') + tile[92:]
+
+
+def radar_assets(disc, work, out):
+    from leeds import raster
+    from renderware import img, txd, txd_texture
+    from tools.Installer.models import archive_members
+
+    (out/'models').mkdir()
+    (out/'data').mkdir()
+    tiles = archive_members(work/'world/models/radar.img', trim=True)
+    img(out/'models/radar.img', list(radar_grid(tiles)))
+
+    game = disc.game
+    slot, = [i for i in range(disc.texture_count) if disc.texture_name(i) == 'hud']
+    head = u32(game, disc.textures + 28*slot) + 8
+    link = u32(game, head)
+    images = {}
+    while link != head:
+        check(8 <= link <= len(game)-40 and u32(game, link-4) == head-8, 'Invalid LCS HUD link')
+        key = name(game[link+8:link+40]).lower()
+        ptr = u32(game, link-8)
+        check(8 <= ptr <= len(game)-8 and key not in images and len(images) < 60, 'Bad LCS HUD raster')
+        images[key] = ptr
+        link = u32(game, link)
+
+    gxt = disc.small('TEXT/ENGLISH.GXT')
+    start = u32(gxt, 16) + 8
+    end = start + u32(gxt, start-4)
+    check(gxt[end:end+4] == b'TDAT', 'Invalid LCS main text table')
+    labels = {}
+    for pos in range(start, end, 12):
+        offset, key = fields(gxt, pos, 'I8s')
+        if key.startswith(b'LG_'):
+            text = gxt[end+8+offset:end+8+offset+256].decode('utf-16le', errors='replace')
+            labels[name(key)] = text.split('\0', 1)[0]
+    legends = {1: 1, 16: 13, 19: 16, 27: 22, 30: 25, 45: 53}
+    legends.update({i: i+7 for i in range(31, 43)})
+    # Use the US executable's SetTexture calls. IDs 54..61 are animated
+    # pause arrows. SA draws its own waypoint and pause-map cursor.
+    exe = disc.small('SLUS_214.23')
+    textures, rows = [], []
+    for i in range(1, 54):
+        high, obj, addr, call, low = fields(exe, 0x1656c+(i-1)*20, '5I')
+        check(high >> 16 == 0x3c05 and obj == 0x3c04003e and addr == 0x24849470 + i*8 and
+              call == 0x0c0c829e and low >> 16 == 0x24a5, 'Invalid LCS radar sprite binding')
+        offset = ((high & 65535) << 16) + ((low & 65535) ^ 32768) - 32768 - 0xff000
+        key = name(fields(exe, offset, '32s')[0]).lower()
+        if key in images:
+            textures.append(txd_texture(key, raster(game, images[key]-8, 0)))
+        rows.append((i, key, int(key in images), labels[f'LG_{legends[i]:02}'] if i in legends else ''))
+    check(len(textures) == 36, 'Incomplete LCS radar sprite set')
+    (out/'models/lcsicons.txd').write_bytes(txd(textures))
+    write_rows(out/'data/lcsicons.tsv', rows)
+
+
 def audio(disc, out):
     folder = out/'audio'
     rows = [('group', 'name', 'source', 'bytes')]

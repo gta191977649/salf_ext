@@ -13,6 +13,9 @@ namespace stories::salf::offset
     inline constexpr std::uintptr_t ReadWorldReload = 0x162E5A;
     inline constexpr std::uintptr_t ReloadWorld = 0xA6;
     inline constexpr std::uintptr_t CurrentTitle = 0x32DF54;
+    // SALF 1.0.0 CHostTextureDetail per-atomic pass, shared by both primitive types.
+    inline constexpr std::uintptr_t DetailPrimitive = 0x3FB20, DetailIndexed = 0x3FB70;
+    inline constexpr std::uintptr_t DetailActive = 0x1647F28;
     inline constexpr std::uintptr_t GetTrails = 0x4D570;
     inline constexpr std::uintptr_t GetConfig = 0x29AC0;
     inline constexpr std::uintptr_t SaveConfigCleanupCall = 0x2AAB0;

@@ -26,6 +26,15 @@ def zones(game, folder):
         write_rows(folder/(label+'.zon'), rows)
 
 
+def pedestrian_groups(game, folder):
+    # SLUS-21423 ResourceImage::pedGroups, 37 groups of 16 PS2 model slots.
+    groups = u32(game, 0x20 + 37 * 4)
+    rows = [fields(game, groups + 64*i, '16i') for i in range(37)]
+    check(all(0 < slot < 130 for row in rows for slot in row), 'Invalid LCS pedestrian group')
+    folder.mkdir(parents=True, exist_ok=True)
+    write_rows(folder/'pedgrp.dat', rows)
+
+
 def paths(game, folder):
     # LCS CPathFind owns five arrays. Connections carry two flags in the high bits.
     folder.mkdir(exist_ok=True)

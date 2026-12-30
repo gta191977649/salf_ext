@@ -15,7 +15,7 @@ def inspect(log):
     check('PED_TEST end' in text, 'incomplete PedTest')
     rest = rotation(neutral((ROOT / 'build/sandbox/anim/ped.ifp').read_bytes()))
     samples = re.findall(r'^PED_TEST model=(\d+) ms=(\d+) y=(\S+) relative (.+)$', text, re.M)
-    for model in (14, 15, 27):
+    for model in (25014, 25015, 25027):
         rows = [np.fromstring(f'{t} {y} {values}', sep=' ')
                 for actor, t, y, values in samples if int(actor) == model]
         check(len(rows) > 12, f'missing samples for model {model}')

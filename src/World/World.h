@@ -5,6 +5,7 @@
 
 #include "Scripts/Script.h"
 #include "Platform/SA/ScriptEngine.h"
+#include "Platform/SA/PlayerRules.h"
 #include "Renderer/Weather.h"
 #include "Renderer/UserDisplay.h"
 #include "Renderer/Camera.h"
@@ -14,6 +15,7 @@
 #include "Entities/Ped.h"
 #include "Entities/Vehicle.h"
 #include "Entities/Ferry.h"
+#include "Entities/Train.h"
 #include "Entities/Object.h"
 #include "Entities/Weapon.h"
 #include "Streaming/ModelInfo.h"
@@ -37,15 +39,27 @@ namespace stories
         sa::CScriptEngine m_ScriptEngine;
         CWeather m_Weather;
         scm::CTheScripts& m_Scripts;
-        const fs::path m_Root;
         CPlayerPed m_Player;
+        sa::CPlayerRules m_PlayerRules;
         CModelInfo m_ModelInfo;
+        void UpdateElementBindings();
+        void UpdateStreamedObjects(unsigned dt);
+        unsigned m_nPlacementDelay = 0;
         CPed m_Peds;
         CVehicle m_Vehicles;
         CObject m_Objects;
         CGarages m_Garages;
         CRubbish m_Rubbish;
         CDollarParticle m_DollarParticle;
+        struct tParticleEmitter
+        {
+            CVector origin, velocity;
+            float size;
+            bool smoke;
+            uint64_t next, end;
+        };
+        std::vector<tParticleEmitter> m_ParticleEmitters;
+        void ProcessParticleEmitters();
         void* m_pDollarRaster = nullptr;
         std::array<void*, 8> m_apCoronaTextures{};
         void* m_pExplosionShadow{}; // Borrowed from the VCS particle dictionary.
@@ -57,6 +71,7 @@ namespace stories
         CPopulation m_Population;
         CBuilding m_Buildings;
         CFerry m_Ferry;
+        CTrain m_Trains;
         CFerrisWheel m_FerrisWheel;
         CWinch m_Winch;
         CCamera m_Camera;
@@ -66,10 +81,9 @@ namespace stories
         CCutsceneMgr m_CutsceneMgr;
         CAERadioTrackManager m_Radio;
         bool m_bHandedOff = false, m_bControlReady = false;
-        bool IsVcs() const
-        {
-            return m_Scripts.m_VM.m_Image.Profile().story == eStory::VCS;
-        }
+        const tStoryProfile& Profile() const { return m_Scripts.m_VM.m_Image.Profile(); }
+        bool IsVcs() const { return Profile().story == eStory::VCS; }
+        bool IsLcs() const { return Profile().story == eStory::LCS; }
         explicit CWorld(scm::CTheScripts& owner);
         ~CWorld();
         void RestoreTimeScale();
@@ -94,6 +108,8 @@ namespace stories
         bool IsPedValid(int id);
         bool IsVehicleValid(int id);
         void Process(unsigned dt, bool restored = true);
+        bool IsRestartingAfterDeath() const;
+        bool IsRestartingAfterArrest() const;
         void CheckDeathArrest();
         // Read the PS2 building swap and ENEX registries for this DLC only.
         struct Room
@@ -117,6 +133,14 @@ namespace stories
         void HideStaticCopy(int slot, int area, CVector position);
         void SwapShells(int id, CVector at);
         void LoadWorld();
+        // Keep the SCM room for saves, markers and gates even when SA streams the street.
+        std::set<int> m_DetachedAreas;
+        int m_nSharedArea = 0;
+        std::set<CElementStore::tInstance> m_SharedEntities;
+        bool CanSeeOutside() const;
+        int ApplySceneArea(int id);
+        int EntityArea(eElement kind, int handle, int area);
+        void RestoreSharedArea();
         void SetVisibleArea(int id);
         void SelectArea(int id, CVector at);
         int GetActiveArea(CVector at) const;
@@ -149,21 +173,16 @@ namespace stories
             bool triggered;
         };
         tClockEvent m_ClockEvent{};
+        bool m_bDeveloperFlag = false;
         int m_nMissionFlag = -1;
         tOnscreenTimer m_OnscreenTimer;
-        struct tCounterStyle
-        {
-            std::array<u8, 4> colour{255, 255, 255, 255}, background{0, 0, 0, 180};
-            std::string text;
-            int type = 0, slot = 0, maximum = -1, maximumIndex = -1;
-            uint64_t owner = 0;
-        } m_CounterStyle;
+        tCounterColours m_NextCounterColours;
         std::map<int, tCounterStyle> m_Counters;
         struct tScriptText
         {
             float x{}, y{}, sx = .5f, sy = 1.f, wrap = 480.f;
             std::array<u8, 4> colour{255, 255, 255, 255};
-            bool centred = false, background = false;
+            bool centred = false, background = false, justify = false, right = false;
             std::string text;
         } m_TextStyle;
         std::vector<tScriptText> m_DisplayText;
@@ -191,6 +210,8 @@ namespace stories
         };
         std::map<int, Pickup> m_SavePickups;
         CScriptHandles m_Pickups;
+        std::array<int, sa::addr::CollectedPickupCount> m_ObservedPickups{};
+        void ObservePickupRewards();
         std::set<int> m_StreetPickups, m_CarGenerators;
         bool m_bSkipPending = false;
         bool m_bPauseDisabled = false;
@@ -200,6 +221,9 @@ namespace stories
         CScriptHandles m_Fires;
         bool m_bPadWasDown = false, m_bPadRead = false, m_bPadPressed = false;
         void BeginPadFrame();
+        void SampleWeaponUse();
+        int CurrentWeaponType(int actor);
+        bool m_bDetonatorReady = false, m_bDetonatorUsed = false;
         bool AddExplosion(const CVector& position, int type);
         CVector GetPosition(int h, bool vehicle = false);
         int GetRemoteVehicle();
@@ -247,7 +271,11 @@ namespace stories
             CVector pickupMin, pickupMax, dropoff;
             float heading = 0.f;
             bool active = false;
+            int vehicle = -1, crushed = -1;
+            CVector start{};
+            unsigned elapsed = 0;
         };
+        void ProcessCranes(unsigned dt);
         std::vector<tCrusherCrane> m_Cranes;
         void ActivateCrusher(const scm::tScriptCommand& command);
         size_t m_nAllocatedPhones = 0;

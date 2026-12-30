@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <filesystem>
 #include <istream>
 #include <map>
 #include <span>
@@ -33,6 +34,17 @@ namespace stories
         };
         using tVariants = std::map<int, tAssociation>;
 
+        struct tWaitAnimation
+        {
+            int block;
+            const char* clip;
+            bool loop;
+        };
+        static const tWaitAnimation* LibertyWait(int state);
+        static std::string LibertyBlockName(int block);
+        static bool IsLibertyBlockLoaded(int block);
+        bool RequestLibertyBlock(const std::filesystem::path& directory, int block, int state);
+        void ReleaseLibertyBlock(int state);
         void Load(std::istream& input);
         void BindStyles(std::span<const CAnimationStyleDescriptor> styles);
         static std::span<const CAnimationStyleDescriptor> HostStyles();
@@ -53,6 +65,7 @@ namespace stories
             std::string name, block;
             unsigned movement = 0;
         };
+        std::map<int, int> m_LibertyWaitBlocks;
         std::map<int, tVariants> m_Actions;
         std::map<int, tStyle> m_Styles;
         std::map<int, int> m_ToHost, m_ToScript;

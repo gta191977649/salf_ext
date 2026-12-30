@@ -3,6 +3,28 @@ import argparse, json, re
 from pathlib import Path
 from tools.Assets.disc import ROOT,EXPECTED
 
+def victor_model():
+    """Resolve the original player slot through the installed VCS binding table."""
+    host = ROOT / 'build/sandbox'
+    package = host / 'update/gtavcs'
+    manifest = package / 'data/gta.dat'
+    if not manifest.is_file():
+        return 9
+    for line in manifest.read_text('ascii').splitlines():
+        fields = line.split()
+        if fields[:2] != ['#STORIES', 'LEGACY_SLOTS']:
+            continue
+        table = (host / fields[2]).resolve()
+        if not table.is_relative_to(package.resolve()):
+            raise ValueError('player bindings outside the active VCS package')
+        for row in table.read_text('ascii').splitlines():
+            source, slot, kind = row.split()
+            if source == '9' and kind == 'ped':
+                return int(slot)
+        raise ValueError('missing VCS player binding')
+    return 9
+
+
 def inspect(path,require_input=False):
     log=path.read_text(encoding='utf8',errors='replace')
     if 'HALT ' in log or 'BLOCKED ' in log:raise ValueError('game bridge halted')
@@ -26,7 +48,9 @@ def inspect(path,require_input=False):
     else:
         expect('^scm_sha256='+EXPECTED)
     expect('INITPLA m=4 ip=0x3fb03 op=0028')
-    expect('^HOST Victor model=9 actor=[1-9]')
+    player = int(expect(r'^HOST Victor model=(\d+) actor=[1-9]')[1])
+    if player != 9 and player != victor_model():
+        raise ValueError(f'unexpected Victor model {player}')
     if pack:
         for index in (5,6):expect('^SEGMENT id='+str(index)+' ')
     expect('MAIN m=-1 ip=0x7a96 op=0289 7')

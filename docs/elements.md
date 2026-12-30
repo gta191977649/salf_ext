@@ -1,0 +1,151 @@
+# Stories element bindings
+
+This work connects source identities to the existing single-player adapter. The two titles share one ASI. Only the selected title places its world. Both mount the stock SA model catalog. Stock placements stay out of the selected world. Individual PS2 behavior still needs verification.
+
+## Identity and lifetime
+
+`CElementStore` belongs to one `CWorld`. A definition uses `(game, kind, source)`. A live binding is keyed by element kind, engine handle including its pool generation, and a slot when the owner contains multiple elements. The host model or weapon action validates a lookup. An ambiguous native ID alone cannot establish which source was spawned.
+
+| Kind | Implemented binding | Remaining verification or work |
+| --- | --- | --- |
+| Vehicle | Explicit SCM and console sources, per-source handling, pool generation and restoration | Traffic, special chassis and garage round trips |
+| Ped | Scripted actors, drivers and passengers | Ambient actors, skeletons and equipment |
+| Player | Active actor under the session player identity | Death, respawn, control and outfit restoration in both titles |
+| Weapon | Actor and inventory slot, source IDs and clips in saves | Verify per-shooter ranges, clip sizes and damage on all native firing paths |
+| Pickup | Registered pickup handles and observation of SA collection events | Verify repeat collection and exact rewards with VCS geometry and SA effect IDs |
+| Projectile | Scripted rockets record the launching actor or vehicle, expiry and source | Native firing paths and impact attribution after a weapon switch |
+| Building | Resolve current placement by generation and reverse model binding. LCS swaps retain handles | Aggregated LCS geometry has no unique PS2 model. Verify per-placement changes |
+| Dummy | Resolve mapped dummy handles and their active objects | Verify stream-out and return for the 2,337 LCS dummy placements |
+| Object | Script objects and active scenery keyed to the parent dummy generation | Persistent state, collision and damage checks after streaming |
+
+## Installation and slots
+
+The installer writes ordinary IDE, IPL and table files. The live `data/gta.dat` selects them. For previously generated, unedited sandbox packages, run these commands from the project root with the sandbox closed.
+
+```powershell
+python -B -m tools.Installer.sa_package --upgrade-elements build/sandbox/update/gtavcs build/sandbox/update/gtalcs
+python -B -m tools.Installer.model_slots build/sandbox/update/gtavcs build/sandbox/update/gtalcs
+python -B -m tools.Installer.upgrade_pickups build/sandbox/update/gtavcs
+python -B -m tools.Installer.vehicle_slots build/sandbox/update/gtavcs
+python -B -m tools.Installer.stock_slots build/sandbox/update/gtavcs build/sandbox/update/gtalcs
+python -B -m tools.Validation.check_element_slots --require-coexistence
+```
+
+Keep manual manifest changes and Mod Loader overrides separate from generated tables. The upgrades preserve the private installation receipts. Old Mod Loader copies of `handling.cfg` may lack the optional `;BOAT` rows.
+
+The observed SALF build initializes 32,000 model pointers and occupies IDs 31815 through 31999. The adapter checks the initialization instructions and relocated table address before accepting extended packages. The converter allocates conflicting VCS Baxter objects and LCS world models in the interval 20000 through 31814. It updates only model references in the relevant lists, preserving source IDs, coordinates and archive member names. The two games reuse this interval across world restarts.
+
+The converter uses the verified combined name table when the bundled VCS dictionary lacks a model. This matters for tree and palm flags. The slot upgrade applies missing flags only to definitions matching the installation receipt, leaving the original IDE intact. The IDE probe follows the live manifest for both the renamed world and the active Baxter archive.
+
+### Remaining stock registrations
+
+The [stock installer](../tools/Installer/stock_slots.py) adds only SA's missing IDE lines from the installed load list. It keeps SA's DFF and collision directory entries at their original sectors. It disambiguates world archive names, COL names, IDE and IPL references and title-scoped Mod Loader aliases together. A new installation includes this step. The standalone upgrade expects the VCS vehicle slots and the LCS revision 3 roster first. It publishes separate files and replaces the live manifest last. Back up custom overrides before upgrading.
+
+The reference SA collision pool has 255 entries. One generic slot and 251 SA files leave three for the active title. VCS combines its 25 world COL3 groups into one IMG entry, preserving record boundaries and removing intermediate sector padding. Two auxiliary files fill the remaining slots. LCS uses one world collision entry. Adding a VCS collision archive requires repartitioning first. The strict audit checks numeric definitions, names, host DFF and COL extents, duplicate stock archive keys and this capacity limit. It does not measure streaming memory or per-object behavior.
+
+The sandbox uses 25xxx for VCS ped registrations, 26xxx for title-specific weapon clumps, 27xxx for LCS vehicles and 28xxx for LCS peds. VCS resolves migrated office actors through the legacy slot table before requesting models or checking facial tracks. The LCS converter preserves atomic object models and provides separate weapon clumps. The engine reads the pickup action from the title-owned weapon model. Inventory bindings restore the held model after an active slot change. SA weapons keep their own model IDs and shot samples.
+
+The [vehicle installer](../tools/Installer/vehicle_slots.py) retains SA's 212 vehicle definitions and publishes a separate VCS roster. Stable IDs use `22000 + source` for 111 vehicles. The VCS archive uses `vs<source>.dff` keys. The original host directory entries remain available to SA. `MODEL_TABLE` selects the active slots, while `VEHICLE_BASES` supplies audio lookup and legacy model aliases for VCS-specific mods. At the SA 1.0 US audio lookup the adapter translates just the index, keeping the entity ID intact. JETSKI borrows DINGHY audio.
+
+The assisted test creates JETSKI 22233, VCS DINGHY 22247, SA DINGHY 473 and SA BAGBOXA 606 in one pool. The trailer is frozen in this offshore test. This exercises four live models. The remaining VCS vehicles have offline registration checks. The separate switch probe covers both titles and checks stock pedestrian and weapon isolation.
+
+## Pickup models
+
+Both games resolve pickup visuals and native effects through `CModelInfo`. LCS maps five source slots from its object bindings. The VCS converter resolves `INFO`, `HEALTH`, `BODYARMOUR`, `BRIBE`, `KILLFRENZY` and `PICKUPSAVE` through the disc model table. Numeric and named script references share one visual ID per source. The installer keeps them in the Baxter IMG and publishes the object table through `#STORIES OBJECTS`. The optional upgrade above extends a generated package using its local US ISO. It stages a replacement archive and lists under separate paths, then publishes `gta.dat` last. It does not add an IMG bank.
+
+SA selects the reward using the pickup and object model indices. Both retain their native values. For each live special pickup the adapter validates the reference generation, object pool membership and effect ID. It requests the disc visual through asynchronous SA streaming, then assigns its geometry to the cloned atomic through `RpAtomicSetGeometry`. The native geometry can be visible until the visual streams. The adapter leaves shared model templates and unrelated objects alone. A stream check alone does not demonstrate that the visible instance changed or that a reward was collected.
+
+## Vehicle dynamics and sound
+
+The package publisher reads the local US disc for each installed title. It writes the extra handling fields to `.install/source/dynamics.tsv` and leaves the editable `data/handling.cfg` in place. The reader checks the title, handling IDs and row count. Each supplemental field takes its disc value when the live column still matches the original `.install/handling.cfg` template. A different live or Mod Loader value wins. A change to the gear count or top speed requests a fresh SA gear calculation. Explicit VCS `;BOAT` and `;JETSKI` records take precedence over the corresponding disc blocks. Existing packages without the supplemental file or a discoverable disc retain the previous CFG behavior.
+
+| US title | Handling records | Bike family | Flight | Hull | Vehicle sound rows | PCM samples in bank |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SLUS-21423 LCS | 81 | 7 | 6 | 3 | 87 | 370 |
+| SLUS-21590 VCS | 111 | 12 | 13 | 15 | 111 | 369 |
+
+The special blocks can overlap. Handling records and sound rows count source data. A live vehicle also needs a compatible host class. The engine keeps the type bits, animation group and SA-only flight multipliers. The adapter applies the source transmission and physical fields to private records. It restores changed pointers and matching physical values when a binding ends.
+
+The active title selects `data/vehaudio.dat` and either `audio/sfx/lcs_vehicles` or `audio/sfx/VCS`. The audio adapter resolves the vehicle source and the specific playing voice. Shared vehicle slots require a live source binding. Each bank keeps its PCM storage across world changes while an SA channel may still hold a pointer. SA supplies the audio event timing, position, pitch modulation and unmapped layers. Headerless LCS engine recordings use estimated base rates. For a loop beyond the signed 16-bit channel limit, the adapter averages adjacent PCM pairs and scales the playback rate and loop offset in the channel copy. The original bank stays intact. The bank counts include shared effects and do not measure playback coverage.
+
+Run `ninja verify-vehicle-profiles` with both sandbox packages and local discs available. It compares converted dynamics, settings and PCM files byte for byte, loads the stock handling templates, checks every transmission and counts the special blocks. For a live switch test, set `STORIES_ELEMENT_TEST=1`, run `.\run.ps1 -Build -SwitchTest LCS` and check the resulting PID with `python -B -m tools.Validation.check_element_pairs <pid>`. Review `DYNAMICS` and `SFX PS2` entries in the matching host log for binding and channel submission. Matching samples still need listening tests against the same disc and driving state.
+
+### PS2 collision, wheels and doors
+
+The LCS converter publishes 87 vehicle slots. It reads 86 collision models from the disc and builds five component boxes from the render meshes of `escape`, which has no source collision model. VCS has 111 vehicle records. `TOPFUN` shares its chassis collision. Both converters translate the surface identifiers to SA values while preserving the collision pieces. Run `python -B -m tools.Validation.check_vehicle_collision` to compare the installed primitives and quantized geometry with the source records.
+
+The final world IMG pass maps gravel, dry mud and pavement to their SA surface classes. The legacy intermediate uses SA wet mud for PS2 gravel, triggering SA sand adhesion and a stationary tire drop of 30 percent of the wheel radius. The world conversion changes only material bytes in sphere, box and face records. Shared intermediate IDs cannot recover every original PS2 surface.
+
+For LCS road vehicles the converter measures the scaled tire mesh in its rolling plane, centers it on the source wheel attachment and writes the matching diameter to the IDE. The adapter rebuilds suspension lines after binding the title's handling. The LCS camera probe logs the signed difference between wheel center distance along the contact normal and tire radius. Inspect stationary samples separately from moving samples because the last physics contact and the rendered frame can differ.
+
+LCS uses 26 placed door models and 27 door instances. The package registers their IDE entries and object response so SA can attach the dynamic doors to garages. For vehicle doors, `.install/source/doors.tsv` supplies the title's model classes. The audio adapter selects the corresponding open and close samples for the SA door event. An accepted channel submission verifies sound selection and routing only.
+
+For a new ISO installation, the ASI calls `CPackageLocator::Stage` during publication. Its native collision converter reads the disc's model table and writes the vehicle COL3 records. The bundled `StoriesInstaller.exe` assembles clumps and archives. The ASI then converts the world material bytes, measures the LCS car wheels and seals the final hashes before publication. Ship both binaries together. Existing verified installations can reuse their receipts. No external conversion command is required for a fresh install.
+
+For an isolated ISO test, run `build/check_assets.exe --publish-package LCS` and the corresponding VCS command from a private test root with a clean `build/sandbox`. The test invokes the same native installation and publication code as the ASI. Use `python -B -m tools.Validation.check_vehicle_collision --host <sandbox>` for read-only comparison against the discs.
+
+To exercise model streaming, creation, door events and garage association, set `STORIES_RIG_TEST=1`, `STORIES_VEHICLE_TEST=1` and `STORIES_ELEMENT_TEST=1` together for the switch test above. The LCS train and ferry use [dedicated route controllers](traffic.md#lcs-rail-and-ferry-service) and are excluded from ordinary vehicle creation.
+
+## Watercraft
+
+The converter checks the US VCS disc identity and GAME.DTZ digest. For Boat and JetSki chassis it reads the centre of mass and immersion from general handling, then eight scalar values and two padded resistance vectors from the boat profile. It emits fourteen float32 values in a `;BOAT` comment. SA ignores that line. Stories assigns a private boat profile while retaining the native engine ID and restores the previous pointers on teardown. Chassis code 2 means JetSki in VCS and Train in LCS.
+
+[CBoat](../src/Entities/Boat.h) wraps each compatible native boat. The model store releases its instance when the SA pool generation changes. On a world switch it restores the previous handling pointer and any unchanged physical values. Both hull contact and script boat classification query the same native boat type. Rider input only affects boats with the JetSki chassis and a lean profile.
+
+The JetSki-specific record at vehicle model offset `0x48` supplies three lean gains. SLUS-21590 function `0x19C200` selects runtime type 2 and copies the record. `0x19F728` filters the pad axes and `0x1A3150` derives the centre of mass. The adapter uses SA's local driver axes and timestep, and resets the offsets on dismount. NPC rider behavior and controller timing still require measurement.
+
+The six PS2 suspension values go into the corresponding SA handling columns, with a zero for SA high-speed compression. Boat drag, damping and lateral response use this record. The JetSki adapter adds low-speed support and bow lift to SA buoyancy using force and torque at the current water surface. These are calibrated approximations. The adapter does not set the hull height or pitch. Travel distance controls the two native wake and splash emitters.
+
+[BoatRider](../src/Entities/BoatRider.cpp) checks the swimming player, seat, lock, range, speed, orientation and live vehicle identity on the enter action. SA normally expects a pedestrian on the hull. The adapter seats the swimmer through the engine command and plays the PS2 boarding motion on that driver. Four extra seat-relative clips in the derived `vcposes.ifp` preserve the original tracks and support either side. The ride and turn layers use the VCS bikes group. Slow exits play the dismount before returning the button to SA. Fast bailouts remain native. PS2 timing, contact with the bars, impacts, NPC movement and wave response still need matched reference captures.
+
+### Foreground JetSki check
+
+Run the following commands from the project root. Wait for `RIDE end` in `build/runtime.log` before running the checker.
+
+```powershell
+ninja -j 6 install
+./run.ps1 -JetSkiTest -Strict
+python -B -m tools.Validation.check_boat
+```
+
+The test uses the scene skip control, moves the player offshore and drives the test pad. It checks swim approach from the right, steering, acceleration, braking, return to swimming and re-entry from the left. The checker compares the deployed binary hash, vehicle identities, handling values, paint indices, animation times, driver state and samples of hull height and forward direction. Inspect the captured frames in `build/sandbox/probe` for rider placement and spray. Use `--modded` only with a VCS override changing the first `;BOAT` value for source 233 to 1.0625. This test gives no mission credit.
+
+## Assisted checks
+
+```powershell
+ninja -j 4 test headers
+ninja -j 4 install
+$env:STORIES_ELEMENT_TEST = '1'
+try { .\run.ps1 -SwitchTest LCS }
+finally { Remove-Item Env:STORIES_ELEMENT_TEST }
+```
+
+Wait for `STORIES TEST end`. Pass the returned process ID to `python -B -m tools.Validation.check_element_pairs <pid>`. The probe also warps a test NPC into and out of the first vehicle, checks the driver pointer and releases the actor. It streams all six VCS and five LCS pickup atomics. Use `--modded` with test handling overrides that set VCS JETSKI thrust to 1.0625 and LCS BELLYUP mass to 3501. The checker requires DINGHY thrust 0.66 and MRWONGS mass 3500 in both runs. The switch driver uses synthetic input and spawns test vehicles. Record it separately from strict unassisted script execution, mission completion and the eighteen functional acceptance checks.
+
+At each leg the probe writes the engine's model keys to a PID- and leg-specific TSV in build. The checker compares every active IDE slot and key, accounting for the player key and empty dynamic special, cutscene and clothing slots. It also checks a stock and Stories vehicle, ped, weapon, pickup, object and projectile pair, the active player binding and the mapped world pools. The native SA gun and the Stories gun use the same action with independent models. The projectile test removes the two test rockets before impact. These checks do not exercise every registered model, every placement or natural rewards.
+
+The assisted switch on ASI `56ce1edd2bbc` loaded BELLYUP and MRWONGS as models 27170 and 27171. All 2,337 active LCS dummies had source mappings. The damage probe called `CObject::ObjectDamage` on isolated clones. Source 609 switched its damaged flag and source 536 lost visibility and collision. The probe released both handles. Natural impacts and persistence after streaming still need verification.
+
+## Registration and interaction evidence
+
+The assisted VCS to LCS to VCS switch on ASI `8f4dae564cfb` checked 14,832 SA registrations on every leg. VCS added 5,503 registrations and LCS added 6,021. The active world includes many map models, so these counts exceed the number of vehicles, pedestrians and weapons. The stock and title-specific pistols, pickups, objects and rockets occupied distinct instances. Both test drivers entered and exited by warp. The LCS sample identified all 2,337 active dummies and 549 of 5,649 buildings. A VCS smoke run on that build streamed all 310 roster models and observed the motorcycle idle, pistol and M249 samples. No mission credit was assigned.
+
+This establishes registration and sampled interaction. It does not establish a source identity for every aggregated building or a complete implementation of every special vehicle, combat behavior and save transition.
+
+## Historical functional evidence
+
+The following observations are from sandbox ASI `de48abfd05ee`. The two switch runs used the native menu with synthetic input. The VCS smoke run skipped three scenes. The save probe moved the player to the pickup and exit. These are assisted checks. The table tracks separate per-game observations. Each row still needs the corresponding interaction in both games for acceptance.
+
+| Kind | VCS observation | LCS observation | Pending interaction |
+| --- | --- | --- | --- |
+| Vehicle | 233 and 247 retained separate boat profiles and released their handles | 170 and 171 retained separate masses under a replacement | Recycle the same pool slot and reject its old generation |
+| Ped | Test actor 8 entered and exited JETSKI by warp | Test actor 1 entered and exited BELLYUP by warp | Natural boarding, dismount and animation transitions |
+| Player | Grounded movement, weapon 19 and armour 35 after restore | INTRO and HOMSWET ended naturally. A 780 ms input probe moved the grounded player 2.83 units | Drive, dismount and regain control after recycling |
+| Weapon | Eleven live profiles and two weapon sound events checked | No equivalent firing test yet | Distinguish inventory sources sharing one SA weapon action |
+| Pickup | Six atomics loaded. HEALTH and PICKUPSAVE geometry attached. The save icon regenerated after cancel | Five atomics loaded. HEALTH geometry attached | Collect a launcher and verify ammo and respawn |
+| Projectile | No impact measurement yet | No impact measurement yet | Switch weapons in flight and verify ownership and damage |
+| Building | 8,738 of 8,832 active pool entries had source mappings | 136 of 2,357 active entries had source mappings | Change one placement independently and stream it back |
+| Dummy | 1,968 of 1,977 active entries had source mappings | No active dummy was observed | Follow a dummy into a physical object and back |
+| Object | No mapped placement among 21 active objects at the sample | 31 of 32 active objects had source mappings | Test collision and damage state after streaming |
+
+Pool counts describe one sample. They include engine objects and aggregated geometry. They do not measure the number of supported PS2 definitions. The independent VCS IDE test covered 5,121 definitions and 13 camera and time combinations, including 254 time models. Twelve further PS2 time records had no level link or streaming sectors.

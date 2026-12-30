@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Core/Game.h"
 #include "Cutscenes/CutsceneAssets.h"
 
@@ -12,7 +13,7 @@ namespace stories
         std::string first(arg + strlen(flag));
         first = first.substr(0, first.find(' '));
         const bool sweep = CFileMgr::HasArgument(" -stories-sweep");
-        for (auto& item : ReadCutsceneIndex(fs::path(rootDir) / "data"))
+        for (auto& item : ReadCutsceneIndex(ResourcePath("CUTSCENES")))
         {
             if (first == "ALL" || first == item.key || !m_SceneQueue.empty())
                 m_SceneQueue.push_back(item.key);
@@ -21,8 +22,9 @@ namespace stories
         }
         Require(!m_SceneQueue.empty(), "unknown scene preview");
         m_nOfficeAt = 0;
-        m_Output << "PREVIEW isolated scenes=" << m_SceneQueue.size() << " skip="
-                 << CFileMgr::HasArgument(" -stories-skip-scenes") << "\n" << std::flush;
+        m_Output << "PREVIEW isolated scenes=" << m_SceneQueue.size()
+                 << " skip=" << CFileMgr::HasArgument(" -stories-skip-scenes") << "\n"
+                 << std::flush;
     }
 
     void CGame::SceneTest()
@@ -70,11 +72,12 @@ namespace stories
         const bool ended = scene.m_Voice.Done();
         scene.DeleteCutsceneData();
         Require(!scene.m_bPlaying && !scene.m_bLoaded && !scene.m_Voice.m_Device, "scene cleanup");
-        m_Output << "PREVIEW cleared=" << key << " skip=" << scene.m_bSkipped
-                 << " frame=" << scene.m_nIndex << "/" << scene.m_Track.size() - 1
-                 << " skin=" << scene.m_nValidClips << "/" << skinned << " missed=" << m_nMissingAnimations
-                 << " audio_end=" << ended << " captions=" << scene.m_nNextCue << "/" << scene.m_Cues.size()
-                 << " area=" << scene.m_nSceneArea << "\n" << std::flush;
+        m_Output << "PREVIEW cleared=" << key << " skip=" << scene.m_bSkipped << " frame=" << scene.m_nIndex << "/"
+                 << scene.m_Track.size() - 1 << " skin=" << scene.m_nValidClips << "/" << skinned
+                 << " missed=" << m_nMissingAnimations << " audio_end=" << ended
+                 << " captions=" << scene.m_nNextCue << "/" << scene.m_Cues.size()
+                 << " area=" << scene.m_nSceneArea << "\n"
+                 << std::flush;
         if (++m_nScene == m_SceneQueue.size())
         {
             sa.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);

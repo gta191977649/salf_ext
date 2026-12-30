@@ -1,5 +1,6 @@
 """Audit the instrumented city/coast sweep and optional PCSX2 RAM comparison."""
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -9,6 +10,7 @@ from statistics import median
 from pathlib import Path
 
 from tools.Assets.disc import EXPECTED, EXE, ROOT, check
+from tools.Installer.lcs_disc import SCRIPT as LCS_SCRIPT
 from tools.Validation.check_traffic import FILE
 
 
@@ -16,13 +18,112 @@ def fields(line):
     return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
 
+def verify_lcs(lines):
+    graph = next(fields(line) for line in lines if line.startswith("SA_PATHS "))
+    for key, expected in dict(sectors=64, nodes=5475, sourceNodes=5519, links=11432, navigation=2263).items():
+        check(int(graph[key]) == expected, f"Wrong LCS {key}")
+    # Independently translate SA area/local IDs back to the installed LCS tables.
+    host = ROOT / "build/sandbox"
+    manifest = (host / "update/gtalcs/data/gta.dat").read_text("ascii").splitlines()
+    tables = {role: host / path.replace("\\", "/") for _, role, path in
+              (line.split(maxsplit=2) for line in manifest if line.startswith("#STORIES "))}
+    directory = tables["PATHS"]
+    pedestrians = {int(slot): int(source) for kind, source, slot in
+                   (line.split() for line in tables["PED_MODELS"].read_text().splitlines()) if kind == "ped"}
+    with tables["VEHICLES"].open(encoding="ascii") as vehicles:
+        fleet = {row["id"]: row for row in csv.DictReader(vehicles, delimiter="\t")}
+    taxis = {key for key, row in fleet.items() if row["key"] in {"TAXI", "CABBIE", "BORGNIN", "BORGNINE", "KAUFMAN"}}
+    civilians = set(map(int, (directory / "pedgrp.dat").read_text().split()))
+    masks = struct.unpack("<120H", (host / "update/gtalcs/.install/source/drivers-v1.dat").read_bytes())
+    lanes = list(struct.iter_unpack("<hhHbbBBBB", (directory / "lanes.bin").read_bytes()))
+    roads = {}
+    active = set()
+    for line in (directory / "edges.tsv").read_text().splitlines():
+        a, b, _, _, index = map(int, line.split())
+        if index < 0:
+            continue
+        lane = lanes[index]
+        if lane[5] & 63:
+            active.update((a, b))
+            roads[a, b] = (lane[5] >> (3 if lane[2] == a else 0)) & 7
+    sectors = defaultdict(list)
+    for line in (directory / "roads.dat").read_text().splitlines():
+        source, x, y = line.split()[:3]
+        if int(source) in active:
+            area = int((float(y) + 3000) // 750 * 8 + (float(x) + 3000) // 750)
+            sectors[area].append(int(source))
+
+    def lookup(address):
+        area, node = map(int, address.split(","))
+        return sectors[area][node]
+
+
+    groups = set()
+    drivers, taxi_drivers, passengers = set(), set(), set()
+    positions, routes = {}, defaultdict(set)
+    moved, models = defaultdict(set), set()
+    samples = Counter()
+    for line in lines:
+        if line.startswith("TRAFFIC ms="):
+            frame = fields(line)
+            check(frame["nodes"] == graph["nodes"] and frame["native"] == "1", "Inactive LCS graph")
+            groups.add(int(frame["group"]))
+        elif line.startswith("TRAFFIC_SAMPLE "):
+            kind, row = line.split()[1], fields(line)
+            key = kind, row["h"], row["sa"]
+            if kind == "ped":
+                check(pedestrians.get(int(row["sa"])) == int(row["lcs"]), f"Unmapped LCS walker: {line}")
+            if kind == "car":
+                check("seats" in row, "Missing LCS occupant telemetry")
+                for entry in filter(None, row["seats"].split(",")):
+                    seat, model = map(int, entry.split(":"))
+                    check(model in pedestrians, f"Unmapped LCS occupant: {line}")
+                    source = pedestrians[model]
+                    if source in civilians and row["lcs"] in fleet:
+                        category = int(fleet[row["lcs"]]["class"])
+                        if 0 <= category < 9:
+                            check(masks[source] & (1 << category), f"Incompatible LCS driver mask: {line}")
+                    if seat:
+                        passengers.add((key, seat, model))
+                    else:
+                        drivers.add((key, model))
+                        if row["lcs"] in taxis:
+                            check(pedestrians[model] == 9, f"Wrong LCS taxi driver: {line}")
+                            taxi_drivers.add(key)
+                if row["mission"] != "1":
+                    continue
+                a, b = lookup(row["from"]), lookup(row["to"])
+                check(roads.get((a, b)) == int(row["lanes"]) and 0 <= int(row["lane"]) < int(row["lanes"]),
+                      f"Invalid LCS cruise lane: {line}")
+                if not row["prev"].startswith("65535,"):
+                    check(roads.get((lookup(row["prev"]), a)), f"Forbidden LCS approach: {line}")
+                check(int(row["lcs"]) >= 0, f"Unmapped LCS cruise vehicle: {line}")
+                models.add(row["lcs"])
+                routes[key].add(row["link"])
+            pos = tuple(map(float, row["pos"].split(",")))
+            check(all(map(math.isfinite, pos)), "Non-finite LCS position")
+            if math.dist(positions.setdefault(key, pos), pos) > 5:
+                moved[kind].add(key)
+            samples[kind] += 1
+    turns = sum(len(links) > 1 for links in routes.values())
+    print("LCS samples", dict(samples), "groups", sorted(groups), "vehicle models", len(models),
+          "moving cars", len(moved["car"]), "moving peds", len(moved["ped"]), "link changes by vehicle", turns)
+    print("LCS drivers", len(drivers), "taxi drivers", len(taxi_drivers), "passengers", len(passengers),
+          "LCS male01 drivers", sum(pedestrians[model] == 7 for _, model in drivers))
+    check(drivers, "No ambient LCS drivers sampled")
+    check(groups and moved["car"] and moved["ped"] and turns, "Missing native LCS traffic movement")
+
+
 def verify(log, observation=None):
     lines = log.read_text("utf-8", errors="replace").splitlines()
-    check(not any(line.startswith(("HALT", "FATAL")) for line in lines), "Runtime error")
+    check(not any(line.startswith(("HALT", "FATAL", "FAULT")) for line in lines), "Runtime error")
     build = next(fields(line) for line in lines if line.startswith("BUILD asi="))
-    check(build["scm"] == EXPECTED, "Wrong SCM")
     current = hashlib.sha256((ROOT / "build/SALF.STORIES.asi").read_bytes()).hexdigest()
     print("ASI", build["asi"], "current" if current == build["asi"] else "historical")
+    if build["scm"] == LCS_SCRIPT:
+        check(observation is None, "PCSX2 observations require a VCS run")
+        return verify_lcs(lines)
+    check(build["scm"] == EXPECTED, "Wrong SCM")
     probe = next(fields(line) for line in lines if line.startswith("TRAFFIC_PS2 "))
     blob = (ROOT / "build/sandbox/update/gtavcs" / FILE).read_bytes()
     cursor = 16

@@ -14,8 +14,14 @@ namespace stories::scm
     class CScriptImage
     {
     public:
-        const tStoryProfile& Profile() const { return *m_pProfile; }
-        const tCommandSpec& Lookup(u32 id) const { return m_pFormat->commands.at(id); }
+        const tStoryProfile& Profile() const
+        {
+            return *m_pProfile;
+        }
+        const tCommandSpec& Lookup(u32 id) const
+        {
+            return m_pFormat->commands.at(id);
+        }
         Bytes m_Bytes;
         std::array<int8_t, 2048> m_aArity{};
         std::vector<u32> m_Offsets;
@@ -28,7 +34,10 @@ namespace stories::scm
         mutable std::vector<Bytes> m_Segments;
         std::function<void(u32, u32, u32, const std::string&)> m_OnSegment;
         void LoadMission(u32 index) const;
-        size_t GetModelCount() const { return m_ModelNames.size(); }
+        size_t GetModelCount() const
+        {
+            return m_ModelNames.size();
+        }
         const std::string& GetModelName(int scriptModelId) const;
         template <class T> T Read(u32 p) const
         {
@@ -46,6 +55,7 @@ namespace stories::scm
             std::memcpy(&v, buffer->data() + p, sizeof v);
             return v;
         }
+        void LoadFiles(fs::path path, const fs::path& indexPath, bool split, eStory story);
         void Load(const fs::path& cache, bool split = false, eStory story = eStory::VCS);
 
     private:

@@ -25,12 +25,12 @@ It uses a private staging directory and does not require an existing VCS pack.
 | Vehicle palette and variations | `data/carcols.dat` has PC col and car sections. The VCS reader supports all original pairs. Local RGB triples are mapped into unused slots when needed. Script choices remain separate in `data/scriptcol.dat`. |
 | Traffic and population | [`data/paths/traffic.dat`](traffic.md) holds the graph, lane metadata, zone distributions, model profiles and limits. The installer keeps the existing text exports for compatibility. |
 | Water level table | `data/water.dat` uses SA processed quads. The converter joins adjacent cells and extends the sea to the SA boundary only when all source edges agree. |
-| Weapon and vehicle sounds | `audio/sfx/VCS` contains 369 mono PCM samples in an SA sound bank. `data/vcs/vehaudio.dat` binds the 111 vehicle records to their engine, horn and siren settings. |
+| Weapon and vehicle sounds | `audio/sfx/VCS` contains 369 mono PCM samples in an SA sound bank. `data/vehaudio.dat` binds the 111 vehicle records to their engine, horn and siren settings. |
 | Scene and sound banks | `anim/cuts.img`, `anim/cuts.dir`, dialogue WAVs, stream files and audio indices. The worker builds 48 actor sets and retargets motion to the generated skeletons. |
 | Island and interior LVZ/IMG pairs | `models/city.img`, `data/maps` and `data/object.dat` contain streamable meshes, collision, placements, swap tables and store furniture. |
 | PS2 entity, marker and script tables | The scanner reads the unmodified resident code. Shop registrations select the matching swap state and door marker. `data/maps/enex.tsv` contains paired entrances. |
 | Scripted and scene objects | `models/baxter.img`, `models/story.img`, `data/objects.tsv`, `data/cutscenes.tsv`, `.install/retarget` and `text/lines.tsv` bind actors, poses, props and dialogue. |
-| SA stream and animation slots | `data/default.dat`, `data/gta_vcs.dat`, `data/story.dat`, the IDE files, `data/models.tsv`, `anim/ped.ifp` and `.install/host` map disc data into SA. Host vehicle names must match the names read by SA's car colour loader. |
+| SA stream and animation slots | `data/default.dat`, [`data/gta.dat`](resource-loading.md), the IDE files, `data/models.tsv`, `anim/ped.ifp` and `.install/host` map disc data into SA. Host vehicle names must match the names read by SA's car colour loader. |
 | Build metadata | The plugin embeds the generated debug labels and the existing SA bridge from `tools/Build/mission_pack.py`. The bridge lives under the profile in `MPACK/MPACK4/`. A conflicting pack is preserved. |
 
 The layout references are g3DTZ's VCS PS2 `ResourceImage.cpp`, `CStreaming`,
@@ -171,8 +171,9 @@ another test. Run `python -B -m tools.Validation.check_gameplay` in the same
 session after the roster streams. It checks the live weapon profiles, motorcycle
 handling, stereo pistol and M249 samples, idle sample and each of the 310 VCS roster
 bindings. The audio probe raises SA weapon events without firing a projectile.
-The full smoke checker also audits negative script object IDs. Six special
-pickups currently resolve to native SA slots and fail its host-bank check.
+The full smoke checker also audits negative script object IDs, including
+six special pickups. See [pickup models](elements.md#pickup-models) for
+the installation upgrade and the distinction between visual and effect IDs.
 This assisted run skips opening scenes and cannot verify mission completion.
 
 For the separate save regression, run `.\run.ps1 -SaveTest reload -Strict -BackgroundTest`

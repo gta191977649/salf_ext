@@ -13,7 +13,7 @@ from modelnames import NameRegistry
 from modelnames import model_hash as model_name_key
 OUT=ROOT/'build/script_assets'
 # Asset selection only. Runtime resolves negative operands through the original model-name directory.
-NATIVE_PICKUPS={'HEALTH','BODYARMOUR','INFO','BRIBE','KILLFRENZY','PICKUPSAVE'}
+SPECIAL_PICKUPS={'HEALTH','BODYARMOUR','INFO','BRIBE','KILLFRENZY','PICKUPSAVE'}
 def numeric_objects(scm, scanner=None, data=None, city_path=None):
     """Collect object and pickup models, including shared display props."""
     import subprocess
@@ -104,6 +104,33 @@ def collision_only_atomic(game, model, key, report):
     return attrs, dff, collision, bounds
 
 
+def export_object(game, archive, metadata, col, shared, name, model, slot, output):
+    identity=(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)
+    inst=Instance(0,4,-1,0,(),identity,False)
+    key=f'vco{model}'
+    report=dict(missing_prop_textures={},empty_render_models=[],effects=collections.Counter(),surfaces=collections.Counter())
+    if game.stream_asset(archive,model):
+        assets=cv.StreamAssets(game,archive,model,report,shared_dictionary=shared)
+        parts={0:(inst,identity,(model,identity,0),None)}
+        result=cv.make_model(game,((0,0),-1,model,'high'),parts,assets,col,report,NameRegistry(),key)
+        check(result and not report['missing_prop_textures'],f'{name}: {report}')
+        attrs,_,_,dff,collision,bounds,_,textures,_,effects=result
+    else:
+        attrs,dff,collision,bounds=collision_only_atomic(game,model,key,report)
+        textures, effects = (), ()
+    shape=cv.fit_light_bounds(cv.fit_collision_bounds(collision,bounds),effects)
+    (output/(key+'.col')).write_bytes(shape[:8]+key.encode().ljust(22,b'\0')+shape[30:])
+    (output/(key+'.dff')).write_bytes(dff)
+    if textures:(output/(key+'.txd')).write_bytes(renderware.txd([assets.hashes[k] for k in textures]))
+
+    info=metadata.read(model,attrs,'high')
+    if "sourceDistance" in attrs:
+        info.update(collisionOnly=True, sourceDistance=attrs["sourceDistance"])
+    return [name, key, slot, bool(textures)], dict(
+        id=slot, name=key, txd=key if textures else 'generic',
+        drawDistance=float(attrs['lodDistance']), **info)
+
+
 def export(extend=False, *, iso_path=ISO, scanner=None, data=None, city_path=None, host=SOURCE, output=OUT):
     OUT = output
     iso=Disc(iso_path)
@@ -112,7 +139,7 @@ def export(extend=False, *, iso_path=ISO, scanner=None, data=None, city_path=Non
     p=m+12+2*u32(scm,m+8)
     names={scm[p+4+i*24:p+28+i*24].split(b'\0')[0].decode() for i in range(u32(scm,p))}
     names.discard('')
-    check(NATIVE_PICKUPS<=names and len(names)==104,'missing PS2 script objects')
+    check(SPECIAL_PICKUPS<=names and len(names)==104,'missing PS2 script objects')
     files={}
     for name in ['PS2/GAME.DTZ','GTA3PS2.IMG']:
         files[name]=iso.file(name)
@@ -145,13 +172,11 @@ def export(extend=False, *, iso_path=ISO, scanner=None, data=None, city_path=Non
     slots = range(19999, 1099, -1)
     ids = iter([i for i in slots if i not in used and i not in excluded] +
                [i for i in slots if i not in used and i in excluded])
-    identity=(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)
-    inst=Instance(0,4,-1,0,(),identity,False)
     OUT.mkdir(exist_ok=True)
     rows=list(previous)
     with (disc/'GTA3PS2.IMG').open('rb') as archive:
         col=cv.load_collisions(game,archive)
-        requested = [(name, source[model_name_key(name)]) for name in sorted(names - NATIVE_PICKUPS)]
+        requested = [(name, source[model_name_key(name)]) for name in sorted(names - SPECIAL_PICKUPS)]
         requested.extend(empire_models(iso.file('SLUS_215.90'), source))
         named = {mid for _, mid in requested}
         for mid in sorted(numeric_objects(scm, scanner, data, city_path) - named):
@@ -170,36 +195,27 @@ def export(extend=False, *, iso_path=ISO, scanner=None, data=None, city_path=Non
         check(magnet == 7392, 'Unknown US helicopter magnet model index')
         if magnet not in {mid for _, mid in requested}:
             requested.append(('HELI_MAGNET', magnet))
+        # Keep the established prop order. A named pickup and a numeric
+        # operand can refer to the same disc model and must share one slot.
+        pickups = {source[model_name_key(name)]: name for name in SPECIAL_PICKUPS}
+        used_models = {mid for _, mid in requested}
+        requested = [(pickups.get(mid, name), mid) for name, mid in requested]
+        requested.extend((pickups[mid], mid) for mid in sorted(pickups.keys() - used_models))
+        for row in previous:
+            mid = int(row[1][3:])
+            if mid in pickups:
+                row[0] = pickups[mid]
         existing = {row[1] for row in previous}
         for name, model in requested:
             if f'vco{model}' in existing:
                 continue
-            key=f'vco{model}'
-            report=dict(missing_prop_textures={},empty_render_models=[],effects=collections.Counter(),surfaces=collections.Counter())
-            if game.stream_asset(archive,model):
-                assets=cv.StreamAssets(game,archive,model,report,shared_dictionary=shared)
-                parts={0:(inst,identity,(model,identity,0),None)}
-                result=cv.make_model(game,((0,0),-1,model,'high'),parts,assets,col,report,NameRegistry(),key)
-                check(result and not report['missing_prop_textures'],f'{name}: {report}')
-                attrs,_,_,dff,collision,bounds,_,textures,_,effects=result
-            elif model in named:
-                attrs,dff,collision,bounds=collision_only_atomic(game,model,key,report)
-                textures, effects = (), ()
-            else:
+            if model not in named and not game.stream_asset(archive, model):
                 continue
-            shape=cv.fit_light_bounds(cv.fit_collision_bounds(collision,bounds),effects)
-            (OUT/(key+'.col')).write_bytes(shape[:8]+key.encode().ljust(22,b'\0')+shape[30:])
-            (OUT/(key+'.dff')).write_bytes(dff)
-            if textures:(OUT/(key+'.txd')).write_bytes(renderware.txd([assets.hashes[k] for k in textures]))
-            slot=next(ids)
-            rows.append([name,key,slot,bool(textures)])
-            info=metadata.read(model,attrs,'high')
-            if "sourceDistance" in attrs:
-                info.update(collisionOnly=True, sourceDistance=attrs["sourceDistance"])
-            definitions.append(dict(id=slot,name=key,txd=key if textures else 'generic',
-                                    drawDistance=float(attrs['lodDistance']),**info))
-            print(rows[-1],len(dff),len(shape),flush=True)
-    missing = names - NATIVE_PICKUPS - {row[0] for row in rows}
+            row, definition = export_object(game, archive, metadata, col, shared, name, model, next(ids), OUT)
+            rows.append(row)
+            definitions.append(definition)
+            print(row, flush=True)
+    missing = names - {row[0] for row in rows}
     check(not missing, f"Unbound script models: {sorted(missing)}")
     (OUT/'assets.json').write_text(json.dumps(rows))
     (OUT/'definitions.json').write_text(json.dumps(definitions,indent=2))

@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Platform/SA/Host.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/TxdStore.h"
@@ -17,7 +18,7 @@ namespace stories::host
         return reinterpret_cast<BYTE*(__cdecl*)()>(base + GetTitleManager)();
     }
 
-    bool RequestVcsWorld()
+    bool RequestStoryWorld()
     {
         using namespace salf::offset;
         const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleA("SALF.asi"));
@@ -25,7 +26,7 @@ namespace stories::host
         if (!manager || !reinterpret_cast<bool(__thiscall*)(void*, int)>(base + RequestNewGame)(manager, 0))
             return false;
         LogLine("PACK SALF new game reload=%u", manager[ReloadWorld]);
-        // SALF treats SA to SA as a script-only restart. VCS has its own IPL and models.
+        // SALF treats SA to SA as a script-only restart. Each Stories package has its own IPLs and models.
         manager[ReloadWorld] = 1;
         CTxdStore::BeforeWorldChange();
         pendingWorldRestart = true;
@@ -48,7 +49,7 @@ namespace stories::host
     {
         if (lcsSelected && packId == lcsPack && !lstrcmpiA(path, "MPACK//MPACK5//TEXT.GXT"))
         {
-            auto file = engineOpenText(TEST_ROOT "\\update\\gtalcs\\.install\\host\\text.gxt", mode);
+            auto file = engineOpenText(AbsoluteResource("BOOT_TEXT"), mode);
             if (packTextOwner)
                 *packTextOwner = file;
             return file;
@@ -77,16 +78,16 @@ namespace stories::host
     {
         if (selected)
         {
-            path = "UPDATE\\GTAVCS\\ANIM\\PED.IFP";
+            path = EngineResource("PED_IFP");
             LogLine("PACK anim %s", path);
         }
         return engineAnimation(kind, access, path);
     }
     void __cdecl LoadObjects(const char* path)
     {
-        if (selected)
+        if (selected || (lcsSelected && CGameResources::Active().m_Manifest.Find("OBJECT")))
         {
-            path = "UPDATE\\GTAVCS\\DATA\\OBJECT.DAT";
+            path = EngineResource("OBJECT");
             LogLine("PACK physics %s", path);
         }
         engineObjects(path);
@@ -97,11 +98,9 @@ namespace stories::host
             return engineIndex(path, mode);
         const char* dir = nullptr;
         if (!lstrcmpiA(path, "MODELS\\GTA3.IMG"))
-            dir = lcsSelected ? TEST_ROOT "\\update\\gtalcs\\.install\\host\\gta3.dir" :
-                                TEST_ROOT "\\update\\gtavcs\\.install\\host\\gta3.dir";
+            dir = AbsoluteResource("HOST_GTA3_INDEX");
         if (!lstrcmpiA(path, "MODELS\\GTA_INT.IMG"))
-            dir = lcsSelected ? TEST_ROOT "\\update\\gtalcs\\.install\\host\\gta_int.dir" :
-                                TEST_ROOT "\\update\\gtavcs\\.install\\host\\gta_int.dir";
+            dir = AbsoluteResource("HOST_INTERIOR_INDEX");
         auto f = engineIndex(dir ? dir : path, mode);
         LogLine("PACK stream %s -> %s ok=%d", path, dir ? dir : path, f != nullptr);
         if (dir && !f)
@@ -124,48 +123,28 @@ namespace stories::host
         CTxdStore::BeforeWorldChange();
         booted = selected = lcsSelected = worldOpened = scrOpened = pendingWorldRestart = false;
         activeMods.clear();
+        CGameResources::Activate(nullptr);
         LogLine("PACK VCS unmounted");
     }
     void __cdecl LoadDefaults(const char* path)
     {
         LeaveVcsWorld();
-        if (lcsSelected && packId == lcsPack)
-        {
-            VerifyStreamQueue();
-            LogLine("PACK defaults LCS id=%u", packId);
-            return engineDefault("UPDATE\\GTALCS\\DATA\\DEFAULT.DAT");
-        }
-        if (!selected)
+        if (!selected && !lcsSelected)
             return engineDefault(path);
-        LogLine("PACK defaults id=%u request=%s", packId, path);
-        if (packId != vcsPack)
+        if (packId != (lcsSelected ? lcsPack : vcsPack))
             Stop("pack was deselected before default.dat");
         VerifyStreamQueue();
-        engineDefault("UPDATE\\GTAVCS\\DATA\\DEFAULT.DAT");
+        LogLine("PACK defaults id=%u mounted=%s", packId, EngineResource("DEFAULT"));
+        engineDefault(EngineResource("DEFAULT"));
     }
     void __cdecl LoadWorld(const char* path)
     {
-        if (lcsSelected && packId == lcsPack)
-        {
-            LogLine("PACK world LCS id=%u", packId);
-            engineWorld("UPDATE\\GTALCS\\DATA\\GTA_LCS.DAT");
-            worldOpened = true;
-            return;
-        }
-        if (!selected)
+        if (!selected && !lcsSelected)
             return engineWorld(path);
-        LogLine("PACK world id=%u request=%s mounted=UPDATE\\GTAVCS\\DATA\\GTA_VCS.DAT", packId, path);
-        if (packId != vcsPack)
+        if (packId != (lcsSelected ? lcsPack : vcsPack))
             Stop("pack was deselected before world");
-        bool images = std::any_of(activeMods.begin(), activeMods.end(), [](const auto& entry)
-        {
-            const auto& key = entry.first;
-            return key.ends_with(".dff") || (key.ends_with(".txd") && key != "vcsicons.txd");
-        });
-        auto dat = images ? "UPDATE\\GTAVCS\\.MODS\\GTA_VCS.DAT" : "UPDATE\\GTAVCS\\DATA\\GTA_VCS.DAT";
-        if (!images && GetFileAttributesA(TEST_ROOT "\\update\\gtavcs\\data\\story.dat") != INVALID_FILE_ATTRIBUTES)
-            dat = "UPDATE\\GTAVCS\\DATA\\STORY.DAT";
-        LogLine("PACK mounted %s mods=%u", dat, unsigned(activeMods.size()));
+        const auto dat = EngineResource("WORLD");
+        LogLine("PACK world id=%u request=%s mounted=%s mods=%u", packId, path, dat, unsigned(activeMods.size()));
         engineWorld(dat);
         worldOpened = true;
     }
@@ -173,8 +152,7 @@ namespace stories::host
     {
         if (!selected && !lcsSelected)
             return engineWater(path, mode);
-        const char* local = lcsSelected ? TEST_ROOT "\\update\\gtalcs\\data\\water.dat" :
-                                          TEST_ROOT "\\update\\gtavcs\\data\\water.dat";
+        const char* local = AbsoluteResource("WATER");
         auto f = engineWater(local, mode);
         LogLine("PACK water %s opened=%d", local, f != nullptr);
         if (!f)
@@ -187,7 +165,7 @@ namespace stories::host
         {
             if (packId != lcsPack || lstrcmpiA(path, "MPACK//MPACK5//SCR.SCM"))
                 Stop("unexpected LCS pack path");
-            auto file = engineSCM(TEST_ROOT "\\update\\gtalcs\\.install\\host\\scr.scm", mode);
+            auto file = engineSCM(AbsoluteResource("BOOT_SCM"), mode);
             if (!file)
                 Stop("no LCS bootstrap");
             scrOpened = true;
@@ -215,10 +193,9 @@ namespace stories::host
     }
     void __cdecl Station()
     {
-        if (selected)
+        if (selected || lcsSelected)
             VcsStation();
-        else
-            reinterpret_cast<void(__thiscall*)(void*)>(0x4e9e50)(reinterpret_cast<void*>(0x8cb6f8));
+        reinterpret_cast<void(__thiscall*)(void*)>(0x4e9e50)(reinterpret_cast<void*>(0x8cb6f8));
     }
     void MountPack()
     {
@@ -232,9 +209,6 @@ namespace stories::host
         }
         else
             LogLine("PACK text using external handler");
-        // The title selector must also be available on a standalone LCS installation.
-        if (!RegularDirectory(TEST_ROOT "\\update\\gtavcs") && !RegularDirectory(TEST_ROOT "\\update\\gtalcs"))
-            Stop("missing Stories root");
         for (auto site : {0x53bc95u, 0x53bc9bu, 0x468e66u, 0x468ec9u, 0x6eaf4du, 0x468e24u, 0x468e79u})
             LogLine("PACK site=%x op=%02x arg=%08x", site, *reinterpret_cast<BYTE*>(site),
                     *reinterpret_cast<unsigned*>(site + 1));

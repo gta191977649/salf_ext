@@ -51,6 +51,20 @@ def install(host, image, work):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == '--stories-package':
+        from tools.Installer.sa_package import generate
+        root = Path(sys.argv[2]).resolve(strict=True)
+        if Path.cwd().parent != root / '.install' or not Path.cwd().name.startswith('publish-'):
+            raise ValueError('Expected package installation workspace')
+        with Path('worker.log').open('w', encoding='utf8') as log, redirect_stdout(log), redirect_stderr(log):
+            try:
+                if sys.argv[3] not in ('VCS', 'LCS'):
+                    raise ValueError('Invalid game')
+                generate(root, sys.argv[3], Path.cwd())
+            except Exception:
+                traceback.print_exc(file=log)
+                raise SystemExit(1)
+        raise SystemExit(0)
     if len(sys.argv) == 4 and sys.argv[1] == '--lcs-assets':
         from tools.Installer.lcs_package import convert
         image, work = (Path(arg).resolve(strict=True) for arg in sys.argv[2:])

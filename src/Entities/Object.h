@@ -28,7 +28,7 @@ namespace stories
         };
         std::map<int, tState> m_State;
         CScriptHandles m_Objects;
-        void UpdateScenery(int area, unsigned dt, std::ostream& log);
+        void UpdateScenery(int area, int sharedArea, unsigned dt, std::ostream& log);
         void RestoreScenery();
         void ProcessAttachments();
         void ProcessForklift(sa::CScriptEngine& engine, u8* car);

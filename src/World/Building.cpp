@@ -1,4 +1,6 @@
+#include "Core/GameResources.h"
 #include "World/Building.h"
+#include "Platform/SA/PlacementPool.h"
 #include "Installer/VehicleColours.h"
 #include "Platform/SA/Addresses.h"
 #include "Debug/DebugLog.h"
@@ -10,7 +12,7 @@ namespace stories
 {
     void CBuilding::Initialise(std::ostream& log)
     {
-        std::ifstream models(fs::path(rootDir) / "data/maps/empire.dat");
+        std::ifstream models(ResourcePath("SITES"));
         int type = 0, scale = 0, damage = 0;
         for (int i = 0; i < int(m_EmpireModels.size()); ++i)
         {
@@ -20,7 +22,7 @@ namespace stories
                         unsigned(entry.group) < m_Groups.size(),
                     "invalid empire model");
         }
-        std::ifstream in(fs::path(rootDir) / "data/maps/buildings.dat");
+        std::ifstream in(ResourcePath("BUILDINGS"));
         if (!in)
             return;
         m_Swaps.clear();
@@ -176,17 +178,17 @@ namespace stories
 
 namespace stories
 {
-    void CBuilding::BindBuildings(const fs::path& root, std::ostream& log)
+    void CBuilding::BindBuildings(std::ostream& log)
     {
         using namespace sa::addr;
-        std::ifstream input(root / "data/maps/bindings.tsv");
+        std::ifstream input(ResourcePath("BUILDINGS"));
         std::map<int, std::pair<int, int>> variants;
         std::set<int> physical;
         std::string kind, value;
         int slot, model;
         while (input >> kind >> slot >> value >> model)
         {
-            Require(model > 0 && model < 20000, "Invalid LCS building ID");
+            Require(model > 0 && model < CModelBindings::ReservedStart, "Invalid LCS building ID");
             if (kind == "swap")
                 Require(variants.emplace(model, std::pair{slot, std::stoi(value)}).second,
                         "Duplicate LCS variant");
@@ -198,24 +200,21 @@ namespace stories
             }
         }
         Require(input.eof() && !variants.empty() && !physical.empty(), "Missing LCS buildings");
-        auto pool = *reinterpret_cast<u8**>(BuildingPool);
-        Require(pool, "Missing SA building pool");
-        const auto base = *reinterpret_cast<u8**>(pool);
-        const auto status = *reinterpret_cast<const u8**>(pool + PoolFlags);
-        const auto count = *reinterpret_cast<const int*>(pool + PoolCapacity);
-        Require(base && status && count > 0 && count < 500000, "Invalid SA building pool");
-        for (int i = 0; i < count; ++i)
+        const sa::CPlacementPool pool(eElement::Building);
+        Require(pool.Capacity() > 0, "Invalid SA building pool");
+        for (int i = 0; i < pool.Capacity(); ++i)
         {
-            if (status[i] & 0x80)
+            const int handle = pool.Handle(i);
+            const auto item = pool.Resolve(handle);
+            if (!item)
                 continue;
-            auto item = base + i * BuildingStride;
             const int id = *reinterpret_cast<const uint16_t*>(item + EntityModelOffset);
             if (physical.contains(id))
-                m_Buildings.push_back(item);
+                m_Buildings.push_back(handle);
             if (auto it = variants.find(id); it != variants.end())
             {
                 const auto [group, state] = it->second;
-                m_Variants[group].push_back({state, item, u8(item[EntityFlagsOffset] & 0x81)});
+                m_Variants[group].push_back({state, handle, u8(item[EntityFlagsOffset] & 0x81)});
                 variants.erase(it);
             }
         }
@@ -226,16 +225,111 @@ namespace stories
             << std::flush;
     }
 
+    void CBuilding::SetInteriorView(bool inside)
+    {
+        using namespace sa::addr;
+        const sa::CPlacementPool pool(eElement::Building);
+        for (const int handle : m_CulledFacades)
+            if (auto item = pool.Resolve(handle))
+                *reinterpret_cast<u32*>(item + EntityFlagsOffset) &= ~EntityCulled;
+        m_CulledFacades.clear();
+        if (!inside)
+            return;
+
+        // LCS packs the exterior and room overlay into distinct atomics
+        // at the same cell origin. The exterior window and brick faces point
+        // outwards. Drawing their backs occludes the view through the opening.
+        const auto origin = [](const u8* item)
+        {
+            const auto matrix = *reinterpret_cast<const u8* const*>(item + PlaceableMatrix);
+            const auto p = *reinterpret_cast<const CVector*>(matrix ? matrix + MatrixPosition : item + SimplePosition);
+            return std::tuple{p.x, p.y, p.z};
+        };
+        std::set<std::tuple<float, float, float>> cells;
+        for (const auto& [group, variants] : m_Variants)
+            for (const auto& variant : variants)
+                if (variant.state && variant.state == m_SwapStates.at(group))
+                    if (const auto item = pool.Resolve(variant.handle))
+                        cells.insert(origin(item));
+        if (cells.empty())
+            return;
+        for (int i = 0; i < pool.Capacity(); ++i)
+        {
+            const int handle = pool.Handle(i);
+            auto item = pool.Resolve(handle);
+            if (!item || item[EntityAreaOffset] || !cells.contains(origin(item)))
+                continue;
+            auto& flags = *reinterpret_cast<u32*>(item + EntityFlagsOffset);
+            if (!(flags & EntityCulled))
+            {
+                m_CulledFacades.push_back(handle);
+                flags |= EntityCulled;
+            }
+        }
+    }
+
+    int CBuilding::FindBuildingModel(std::string_view name) const
+    {
+        const auto it = m_BuildingModels.find(install::ModelKey(name));
+        return it == m_BuildingModels.end() ? -1 : it->second;
+    }
+
     void CBuilding::SwapBuildings(int group, int state)
     {
         Require(group >= 0 && group < 128 && state >= 0 && state <= 255, "Invalid LCS swap state");
+        const sa::CPlacementPool pool(eElement::Building);
         m_SwapStates[group] = state;
         if (const auto it = m_Variants.find(group); it != m_Variants.end())
             for (const auto& entry : it->second)
             {
-                auto& flags = entry.building[sa::addr::EntityFlagsOffset];
+                auto item = pool.Resolve(entry.handle);
+                if (!item)
+                    continue;
+                auto& flags = item[sa::addr::EntityFlagsOffset];
                 flags = (flags & ~0x81u) | (entry.state == state ? entry.flags : 0);
             }
+    }
+
+    bool CBuilding::StreamSwaps(CWorld& world, bool request)
+    {
+        auto& engine = world.m_ScriptEngine;
+        if (request)
+        {
+            const sa::CPlacementPool pool(eElement::Building);
+            for (const auto& [group, state] : m_PendingSwaps)
+            {
+                const auto it = m_Variants.find(group);
+                if (it == m_Variants.end())
+                    continue;
+                for (const auto& entry : it->second)
+                    if (entry.state == state)
+                    {
+                        const auto item = pool.Resolve(entry.handle);
+                        if (!item)
+                            return false;
+                        const int model = *reinterpret_cast<const uint16_t*>(item + sa::addr::EntityModelOffset);
+                        if (m_StreamingModels.insert(model).second)
+                            engine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, model);
+                    }
+            }
+            return true;
+        }
+        return std::all_of(m_StreamingModels.begin(), m_StreamingModels.end(),
+                           [&](int model) { return engine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model); });
+    }
+
+    void CBuilding::CommitSwaps(CWorld& world)
+    {
+        Require(StreamSwaps(world, false), "LCS sector models are still streaming");
+        for (const auto& [group, state] : m_PendingSwaps)
+            SwapBuildings(group, state);
+        if (world.m_nSharedArea && !m_PendingSwaps.empty())
+            SetInteriorView(true);
+        for (int model : m_StreamingModels)
+            if (!world.m_MissionModels.contains(model))
+                world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, model);
+        m_StreamingModels.clear();
+        m_PendingSwaps.clear();
     }
 
     bool CBuilding::ProcessCommand(const scm::tScriptCommand& command, scm::CTheScripts& scripts)
@@ -244,13 +338,19 @@ namespace stories
         const auto& args = command.args;
         if (command.operation == scm::eOperation::SwapBuildings)
         {
-            SwapBuildings(args[0].AsInt(), args[1].AsInt());
+            // SA already has the physical IPL instances. Retain their selected states
+            // for explicit sector streaming, including swaps made during startup.
+            const int group = args[0].AsInt(), state = args[1].AsInt();
+            SwapBuildings(group, state);
+            m_PendingSwaps[group] = state;
             return true;
         }
         auto resolve = [&](int index)
         {
             const auto& name = scripts.m_VM.m_Image.GetModelName(index);
-            return m_BuildingModels.at(install::ModelKey(name));
+            const int model = FindBuildingModel(name);
+            Require(model >= 0, "Unknown LCS building " + std::string(name));
+            return model;
         };
         const bool visibility = command.operation == scm::eOperation::SetClosestObjectVisibility;
         const int from = resolve(args[4].AsInt());
@@ -259,9 +359,11 @@ namespace stories
         const float range = args[3].AsFloat();
         float best = 2.f * range;
         u8* building = nullptr;
-        for (auto item : m_Buildings)
+        const sa::CPlacementPool pool(eElement::Building);
+        for (auto handle : m_Buildings)
         {
-            if (*reinterpret_cast<uint16_t*>(item + EntityModelOffset) != from)
+            auto item = pool.Resolve(handle);
+            if (!item || *reinterpret_cast<uint16_t*>(item + EntityModelOffset) != from)
                 continue;
             const auto matrix = *reinterpret_cast<const u8* const*>(item + 0x14);
             CVector pos;

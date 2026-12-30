@@ -13,6 +13,6 @@ namespace stories
         inline static std::string ms_Failure;
         static bool Probe(const char* flag);
         static const fs::path& Directory();
-        static void Validate(const Bytes& bytes);
+        static void Validate(const Bytes& bytes, eStory game);
     };
 } // namespace stories

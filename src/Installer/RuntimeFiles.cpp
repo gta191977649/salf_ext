@@ -60,7 +60,7 @@ namespace stories::install
         return count;
     }
 
-    static unsigned CheckList(const fs::path& root, const char* file, bool overlay, std::set<std::string>& checked)
+    static unsigned CheckList(const fs::path& root, const char* file, std::set<std::string>& checked)
     {
         const auto bytes = SmallFile(root / file);
         std::istringstream input(std::string(bytes.begin(), bytes.end()));
@@ -83,7 +83,7 @@ namespace stories::install
                 continue; // Host files remain owned by SALF and SA.
             path.erase(0, prefix.size());
             Require(!path.empty() && !fs::path(path).has_root_path() && path.find("..") == std::string::npos &&
-                        path.find(':') == std::string::npos && (overlay || !path.starts_with(".mods/")),
+                        path.find(':') == std::string::npos && !path.starts_with(".mods/"),
                     "Invalid DLC reference " + path);
             Require(fs::is_regular_file(root / path) && fs::file_size(root / path),
                     "Missing DLC reference " + path);
@@ -102,8 +102,7 @@ namespace stories::install
             {
                 if (name == "story.img" && std::string_view(file) == "data/gta_vcs.dat")
                     continue;
-                Require(local.contains("models/" + name) || (overlay && local.contains(".mods/" + name)),
-                        "Missing IMG reference " + name);
+                Require(local.contains("models/" + name), "Missing IMG reference " + name);
             }
             Require(local.contains("data/maps/city.ide") && local.contains("data/maps/city.ipl"),
                     "Missing city references");
@@ -150,13 +149,8 @@ namespace stories::install
         std::set<std::string> checked;
         unsigned count = 0;
         for (auto list : {"data/default.dat", "data/gta_vcs.dat", "data/story.dat"})
-            count += CheckList(root, list, false, checked);
+            count += CheckList(root, list, checked);
         return count;
     }
 
-    void ValidateOverlay(const fs::path& root)
-    {
-        std::set<std::string> checked;
-        CheckList(root, ".mods/gta_vcs.dat", true, checked);
-    }
 } // namespace stories::install

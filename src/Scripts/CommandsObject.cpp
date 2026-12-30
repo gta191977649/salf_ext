@@ -258,8 +258,10 @@ namespace stories
             if (id < 0)
                 return false;
             m_Objects.m_Objects.Register(id, t.m_nOwnerId);
+            m_ModelInfo.m_Elements.Bind({eElement::Object, id}, h, m);
             if (int area = GetActiveArea(xyz(1)))
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_AREA_VISIBLE, id, area);
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_AREA_VISIBLE, id,
+                                              EntityArea(eElement::Object, id, area));
             a[4].Set(id);
             if (d.operation == scm::eOperation::VcsCreateObjectNoOffset && HasExplicitHeight(xyz(1)))
                 PlaceDeep(NativeEntity::Object, id, xyz(1));
@@ -384,7 +386,8 @@ namespace stories
                 // on this instance, leaving the shared model data alone.
                 if (obj[sa::addr::ObjectDamageEffect] < 200)
                     obj[sa::addr::ObjectDamageEffect] = 202;
-                state.sceneryArea = obj[0x2f];
+                state.sceneryArea = m_SharedEntities.contains({eElement::Object, h}) ? m_nSharedArea
+                                                                                 : obj[sa::addr::EntityAreaOffset];
                 if (state.sceneryArea)
                 {
                     state.scenerySlot = *reinterpret_cast<uint16_t*>(obj + 0x22);
@@ -458,6 +461,7 @@ namespace stories
             Require(handle >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, handle),
                     "SA failed to create an LCS object");
             m_Objects.m_Objects.Register(handle, thread.m_nOwnerId);
+            m_ModelInfo.m_Elements.Bind({eElement::Object, handle}, slot, saModel);
             args[4].Set(handle);
             m_Scripts.m_Log << "OBJECT created handle=" << handle << "\n" << std::flush;
             return true;

@@ -9,4 +9,7 @@ namespace stories::install
     };
 
     tRoadGraph ConvertTraffic(CISOReader& disc);
+    inline constexpr char LibertyDrivers[] = ".install/source/drivers-v1.dat";
+    inline constexpr unsigned LibertyPedSlots = 120;
+    Bytes ConvertLibertyDrivers(CISOReader& disc);
 } // namespace stories::install

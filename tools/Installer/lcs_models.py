@@ -1,6 +1,7 @@
 """Decode SLUS-21423 RSL model and texture streams with the LCS build of storiesconv."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import struct
 import subprocess
 import re
 import tempfile
@@ -45,6 +46,46 @@ def decode(decoder, directory, entry, data):
     return normalize_txd(raw) if kind == 'txd' else raw
 
 
+def object_atomics(data, slot, first_damage):
+    """Bind LCS L0 and its first damaged atomic to SA's normal and _dam frames."""
+    from vcs_model_assets import chunks, rw_chunk
+    result = bytearray()
+    frames = {}
+    retained = set()
+    wanted = {b'object_L0': f'lcm{slot}'.encode()}
+    if first_damage:
+        wanted[f'object_L{first_damage}'.encode()] = f'lcm{slot}_dam'.encode()
+    for kind, start, stop in chunks(data, 12, len(data)):
+        body = data[start:stop]
+        if kind == 1:
+            body = struct.pack('<I', len(wanted)) + body[4:]
+        elif kind == 14:
+            head, *extensions = chunks(data, start, stop)
+            check(head[0] == 1 and u32(data, head[1]) == len(extensions), 'Invalid LCS object frames')
+            body = bytearray(data[start:head[2]])
+            for index, (tag, a, b) in enumerate(extensions):
+                plugins = bytearray()
+                for plugin, p, q in chunks(data, a, b):
+                    value = data[p:q]
+                    if plugin == 0x253f2fe and value in wanted:
+                        frames[index] = value
+                        value = wanted[value]
+                    plugins.extend(rw_chunk(plugin, value))
+                body.extend(rw_chunk(tag, plugins))
+        elif kind == 20:
+            # A second intact LOD would overwrite the first in SA's atomic loader.
+            tag, p, q = next(chunks(data, start, stop))
+            check(tag == 1 and q-p >= 8, 'Invalid LCS object atomic')
+            frame = u32(data, p)
+            if frame not in frames:
+                continue
+            check(frames[frame] not in retained, 'Duplicate LCS object atomic')
+            retained.add(frames[frame])
+        result.extend(rw_chunk(kind, body))
+    check(retained == wanted.keys(), f'Missing LCS object atomic {slot}')
+    return rw_chunk(16, result)
+
+
 def models(disc, out, decoder, report):
     from renderware import img
     from tools.Installer.lcs_skin import adapt_pedestrian
@@ -85,6 +126,8 @@ def models(disc, out, decoder, report):
             raw = job.result()
             if kind in ('ped', 'player'):
                 raw, _ = adapt_pedestrian(raw)
+            elif kind == 'object' and game[pointer+52] > 1:
+                raw = object_atomics(raw, slot, fields(game, pointer+54, 'H')[0] & 3)
             items.append((member, raw))
             rows.append('\t'.join(map(str, (entry.kind, slot, label, kind, key, tx, texture, member))))
     archive = target / 'gta3.img'

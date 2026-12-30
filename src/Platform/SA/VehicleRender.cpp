@@ -27,10 +27,19 @@ namespace stories::host
         // CVehicleModelInfo overwrites MatFX with 0.25 at instantiation and
         // later with SA's per-vehicle light level. VCS stores an individual
         // coefficient per material, including zero for some materials.
-        template <SetCoefficientFn& Original>
+        // Keep SA's live values for host draws and retain the source values across device resets.
+        std::map<tMaterial*, float> sourceCoefficients;
+        template <bool Initializing>
         tMaterial* __cdecl SetCoefficient(tMaterial* material, float coefficient)
         {
-            return selected && booted ? material : Original(material, coefficient);
+            // Both call sites can resolve to the very same RenderWare setter.
+            // Use the call site to distinguish a new material from a light update.
+            if ((selected || lcsSelected) && booted &&
+                reinterpret_cast<u32(__cdecl*)(tMaterial*)>(GetEffects)(material) == EnvMap &&
+                (Initializing || !sourceCoefficients.contains(material)))
+                sourceCoefficients[material] =
+                    reinterpret_cast<float(__cdecl*)(tMaterial*)>(GetEnvMapCoefficient)(material);
+            return (Initializing ? initCoefficient : updateCoefficient)(material, coefficient);
         }
 
         bool Render(tHeader* header, tInstance* instance, u32 flags, void* texture)
@@ -38,6 +47,9 @@ namespace stories::host
             // Preserve custom declarations, prelighting and SA's emissive lights.
             if ((flags & (Normals | Light | Prelit)) != (Normals | Light) || !(flags & Textured) ||
                 instance->vertexAlpha || instance->vertexShader || !Active())
+                return false;
+            const auto& weather = Current()->m_pWorld->m_Weather;
+            if (weather.m_Graphics.m_Vehicles == eVehiclePipe::SaPC)
                 return false;
             auto* material = instance->material;
             if (material->ambient > 1.f || !material->colour[3])
@@ -50,10 +62,15 @@ namespace stories::host
 
             float reflection = 0.f;
             if (reinterpret_cast<u32(__cdecl*)(tMaterial*)>(GetEffects)(material) == EnvMap)
-                reflection = reinterpret_cast<float(__cdecl*)(tMaterial*)>(GetEnvMapCoefficient)(material);
+            {
+                const auto it = sourceCoefficients.find(material);
+                reflection = it != sourceCoefficients.end()
+                                 ? it->second
+                                 : reinterpret_cast<float(__cdecl*)(tMaterial*)>(GetEnvMapCoefficient)(material);
+            }
             auto mesh = Bind(header, instance, texture);
             mesh.reflection = reflection;
-            if (!renderer.Render(Device(), mesh, Current()->m_pWorld->m_Weather.m_Current))
+            if (!renderer.Render(Device(), mesh, weather.m_Current, weather.m_Graphics))
                 return false;
             if (!reportedDraw)
             {
@@ -83,21 +100,24 @@ namespace stories::host
         updateCoefficient =
             reinterpret_cast<SetCoefficientFn>(OriginalCall(UpdateCoefficientCall, SetEnvMapCoefficient));
         Branch(CarMeshCall, uintptr_t(&Draw), 0xE8);
-        Branch(InitCoefficientCall, uintptr_t(&SetCoefficient<initCoefficient>), 0xE8);
-        Branch(UpdateCoefficientCall, uintptr_t(&SetCoefficient<updateCoefficient>), 0xE8);
+        Branch(InitCoefficientCall, uintptr_t(&SetCoefficient<true>), 0xE8);
+        Branch(UpdateCoefficientCall, uintptr_t(&SetCoefficient<false>), 0xE8);
     }
 
     void CaptureVehicleReflection()
     {
-        if (mesh::Active() && renderer.Capture(mesh::Device()) && !reportedCapture)
+        if (mesh::Active() && Current()->m_pWorld->m_Weather.m_Graphics.m_Vehicles != eVehiclePipe::SaPC &&
+            renderer.Capture(mesh::Device()) && !reportedCapture)
         {
             LogLine("VEHICLE_RENDER reflection=128x128");
             reportedCapture = true;
         }
     }
 
-    void CloseVehicleRender()
+    void CloseVehicleRender(bool releaseMaterials)
     {
+        if (releaseMaterials)
+            sourceCoefficients.clear();
         renderer.Close();
         reportedDraw = reportedCapture = reportedReflection = false;
     }

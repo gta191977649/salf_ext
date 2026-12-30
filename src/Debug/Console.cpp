@@ -1,4 +1,5 @@
 #include "Debug/Console.h"
+#include "Renderer/TimeCycle.h"
 #include <misc/cpp/imgui_stdlib.h>
 #include <algorithm>
 #include <set>
@@ -6,6 +7,34 @@
 
 namespace stories::debug
 {
+    void tOptionalWord::Parse(csys::String& input, size_t& start)
+    {
+        const auto [first, end] = input.NextPoi(start);
+        m_Arg.m_Value.m_String = first == input.End() ? "" : input.m_String.substr(first, end - first);
+    }
+
+    int CDebugConsole::Number(std::string_view text, int max)
+    {
+        if (text.empty())
+            return -1;
+        int value = -1;
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, value);
+        return result.ec == std::errc{} && result.ptr == end && value >= 0 && value <= max && text.front() != '-'
+                   ? value
+                   : -1;
+    }
+
+    int CDebugConsole::WeatherId(std::string_view text, bool vcs)
+    {
+        const int count = vcs ? int(std::size(CTimeCycle::names)) : 5;
+        const auto key = VehicleKey(text);
+        for (int i = 0; i < count; ++i)
+            if (key == VehicleKey(CTimeCycle::names[i]))
+                return i;
+        return Number(text, count - 1);
+    }
+
     std::string CDebugConsole::VehicleKey(std::string_view name)
     {
         std::string key;
@@ -81,16 +110,21 @@ namespace stories::debug
         const auto cursor = size_t(data.CursorPos);
         const auto first = std::min(cursor, line.find_first_not_of(' '));
         const auto split = line.find(' ', first);
-        const bool command = cursor <= split;
-        const auto start = command ? first : std::min(cursor, line.find_first_not_of(' ', split));
-        const auto end = std::min(line.size(), line.find(' ', start));
+        // Cycling must replace the entire previous completion, including any
+        // argument separator the editor inserted (for example "car " vs "cars").
+        const bool cycling = !m_Matches.empty() && line == m_CompletedLine && data.CursorPos == m_nCompletedCursor;
+        const auto start = cycling ? m_nMatchStart
+                           : cursor <= split ? first
+                                             : std::min(cursor, line.find_first_not_of(' ', split));
+        const bool command = start == first;
+        const auto end = cycling ? cursor : std::min(line.size(), line.find(' ', start));
         if (cursor > end)
             return;
-
-        if (!m_Matches.empty() && line == m_CompletedLine && data.CursorPos == m_nCompletedCursor)
+        if (cycling)
             m_nMatch = (m_nMatch + 1) % m_Matches.size();
         else
         {
+            m_nMatchStart = start;
             m_Matches.clear();
             m_nMatch = 0;
             const auto verb = line.substr(first, split - first);
@@ -107,8 +141,24 @@ namespace stories::debug
                 if (std::string_view("enemy").starts_with(word))
                     m_Matches.emplace_back("enemy");
             }
-            else if (verb == "car")
+            else if (verb == "car" || verb == "vn")
                 m_Matches = FindVehicles(word);
+            else if (verb == "wea")
+            {
+                for (size_t i = 0; i < (m_bVcs ? std::size(CTimeCycle::names) : 5); ++i)
+                {
+                    auto name = VehicleKey(CTimeCycle::names[i]);
+                    if (name.starts_with(VehicleKey(word)))
+                        m_Matches.push_back(name);
+                }
+            }
+            else if (verb == "god" || verb == "godemode" || verb == "godmode" || verb == "fps" || verb == "feed" ||
+                     verb == "strict")
+            {
+                for (std::string_view mode : {"on", "off"})
+                    if (mode.starts_with(word))
+                        m_Matches.emplace_back(mode);
+            }
             else
             {
                 InputCallback(&data);
@@ -118,7 +168,7 @@ namespace stories::debug
         if (m_Matches.empty())
             return;
         std::string choice = m_Matches[m_nMatch];
-        if (command && end == line.size() && m_Matches.size() == 1 && System().Commands().at(choice)->ArgumentCount())
+        if (command && end == line.size() && System().Commands().at(choice)->ArgumentCount())
             choice += ' ';
         data.DeleteChars(int(start), int(end - start));
         data.InsertChars(int(start), choice.c_str());
@@ -198,8 +248,12 @@ namespace stories::debug
             m_Matches.clear();
             m_CompletedLine = m_Buffer;
             m_nCompletedCursor = -1;
-            if (m_Buffer.starts_with("car ") && m_Buffer.size() > 4)
-                m_Matches = FindVehicles(std::string_view(m_Buffer).substr(4));
+            if (m_Buffer.starts_with("car ") || m_Buffer.starts_with("vn "))
+            {
+                const auto start = m_Buffer.find(' ') + 1;
+                if (start < m_Buffer.size())
+                    m_Matches = FindVehicles(std::string_view(m_Buffer).substr(start));
+            }
         }
         if (!m_Matches.empty())
         {

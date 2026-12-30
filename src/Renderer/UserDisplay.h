@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -7,14 +8,44 @@
 
 namespace stories
 {
+    struct tCounterColours
+    {
+        std::optional<std::array<uint8_t, 4>> colour, background;
+    };
+
     struct tOnscreenTimer
     {
         int index = -1;
         bool countdown = false;
         uint64_t owner = 0;
         std::string label;
+        tCounterColours colours{};
 
+        uint64_t freezeOwner = 0;
+
+        void Start(int variable, bool down, uint64_t script, const std::string& text, tCounterColours style);
+        void Freeze(uint64_t script, bool enabled);
+        void Clear();
+        void Release(uint64_t script);
         int Process(int value, unsigned dt);
+    };
+
+    struct tCounterStyle
+    {
+        tCounterColours colours;
+        std::string text;
+        int type = 0, slot = 0, maximum = -1, maximumIndex = -1;
+        uint64_t owner = 0;
+        bool money = false;
+    };
+
+    struct tMissionDisplay
+    {
+        const char* label = nullptr;
+        const tCounterColours* clockColours = nullptr;
+        const tCounterStyle* styles[4]{};
+        int time = 0, values[4]{}, maxima[4]{};
+        bool countdown = false;
     };
 
     class CPager

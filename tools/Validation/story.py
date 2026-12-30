@@ -81,8 +81,10 @@ def verify_story(text, source, required=2, *, leg=None, preview=False, mission_m
             return ['Invalid segment offsets']
     except struct.error:
         return ['Truncated SCM']
-    if re.search(r'^ASSIST kill enemy ', text, re.M):
-        failures.append('Console-assisted combat cannot certify a strict mission run')
+    if re.search(r'^SAVE TEST ', text, re.M):
+        failures.append('Assisted save regressions cannot certify a strict mission run')
+    if re.search(r'^ASSIST (?:kill enemy|debug) ', text, re.M):
+        failures.append('Console-assisted gameplay cannot certify a strict mission run')
     if sessions != [(hashlib.sha256(source[:offsets[0]]).hexdigest(), 'strict')]:
         failures.append('Expected exactly one strict session with the original resident script')
     if re.search(r'^DEATH_ARREST |^MISSION failed |^MESSAGE M_FAIL ', text, re.M):

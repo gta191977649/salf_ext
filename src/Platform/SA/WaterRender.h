@@ -1,6 +1,11 @@
 #pragma once
 #include "Renderer/WaterLevel.h"
 
+namespace stories
+{
+    class CWeather;
+}
+
 namespace stories::host
 {
     class CWaterRender
@@ -13,8 +18,8 @@ namespace stories::host
         void Initialise();
         void* ParticleTexture(const char* name) const;
         void* ParticleRaster(const char* name) const;
-        void Render(void(__cdecl* original)(), const CTimeCycle::Row& row, float& alpha, float cameraZ);
-        void Shade(std::span<CWaterLevel::tVertex> vertices);
+        void Render(void(__cdecl* original)(), const CWeather& weather, float& alpha, CVector eye);
+        bool Shade(std::span<CWaterLevel::tVertex> vertices);
         static void Install();
 
     private:
@@ -22,7 +27,10 @@ namespace stories::host
         void* m_pDictionary = nullptr;
         void* m_pSurface = nullptr;
         void* m_pWake = nullptr;
-        bool m_bReported = false;
+        void* m_pReflection = nullptr;
+        bool RenderLiberty(std::span<CWaterLevel::tVertex> vertices);
+        bool m_bLiberty = false, m_bReported = false, m_bReflectionReported = false;
+        unsigned m_nReflections = 0;
         unsigned m_nShaded = 0;
     };
 } // namespace stories::host

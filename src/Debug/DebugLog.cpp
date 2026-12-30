@@ -65,7 +65,7 @@ namespace stories::debug
             Push(eFeedTone::Success, "CREATED " + std::string(element));
     }
 
-    void CDebugLog::Drain(CDebugFeed& feed, std::uint64_t now)
+    void CDebugLog::Drain(CDebugFeed& feed, std::uint64_t now, bool live)
     {
         if (!enabled)
             return;
@@ -76,7 +76,7 @@ namespace stories::debug
         batch.swap(pending);
         guard.unlock();
         for (auto& entry : batch)
-            feed.Add(std::move(entry.text), entry.tone, now, entry.count);
+            feed.Add(std::move(entry.text), entry.tone, now, entry.count, live);
     }
 
     void CDebugLog::Forward(std::string_view line)
@@ -100,7 +100,7 @@ namespace stories::debug
         for (auto word : {first, second})
         {
             if (word == "ERROR" || word == "error" || word == "FATAL" || word == "HALT" || word == "FAIL" ||
-                word == "refused" || word == "failed")
+                word == "refused" || word == "failed" || word == "FAILED" || word == "FAULT" || word == "BLOCKED")
                 return Error(line);
             if (word == "WARNING" || word == "WARN" || word == "warning" || word == "fallback" ||
                 word == "unavailable" || word == "rejected" || word == "unsupported")

@@ -8,7 +8,7 @@ namespace stories
         {
             const auto& paths = m_pWorld->m_PathFind;
             Bytes closure;
-            for (unsigned i = 0; i < paths.Data().nodes.size(); ++i)
+            for (unsigned i = 0; i < paths.NodeCount(); ++i)
                 closure.push_back(paths.Closed(i));
             const auto& zones = m_pWorld->m_Zones.m_Records;
             const auto first = reinterpret_cast<const u8*>(zones.data());
@@ -19,9 +19,12 @@ namespace stories
                 m_Output << "TRAFFIC_GANG type=" << i + 7 << " models=" << gang.model[0] << "," << gang.model[1]
                          << " car=" << gang.car << "\n";
             }
-            m_Output << "TRAFFIC_PS2 closures=" << Hash256(closure)
-                     << " population=" << Hash256(Bytes(first, first + sizeof(zones))) << "\n"
-                     << std::flush;
+            m_Output << "TRAFFIC_PS2 closures=" << Hash256(closure);
+            if (paths.HasTrafficData())
+                m_Output << " population=" << Hash256(Bytes(first, first + sizeof(zones)));
+            else
+                m_Output << " LCS zones=" << m_pWorld->m_Zones.m_Densities.size();
+            m_Output << "\n" << std::flush;
         }
         // Only the dedicated WorldTest parks the VM. A normal probe observes
         // the live world without moving anything or changing any flags.
@@ -128,7 +131,7 @@ namespace stories
                 int vcs = it == models.end() ? -1 : it->first;
                 const bool boat = vehicle && world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_THIS_MODEL_A_BOAT, model);
                 m_Output << "TRAFFIC_SAMPLE " << (vehicle ? boat ? "boat" : "car" : "ped") << " h=" << handle
-                         << " sa=" << model << " vcs=" << vcs << " pos=" << pos.x << "," << pos.y << "," << pos.z;
+                         << " sa=" << model << (world.IsVcs() ? " vcs=" : " lcs=") << vcs << " pos=" << pos.x << "," << pos.y << "," << pos.z;
                 if (vehicle)
                 {
                     const auto& ap = sa::CTraffic::AutoPilot(ptr);
@@ -144,6 +147,21 @@ namespace stories
                              << " prev=" << previous.area << "," << previous.id
                              << " from=" << current.area << "," << current.id << " to=" << next.area << "," << next.id
                              << " lane=" << lane << " lanes=" << lanes << " sign=" << int(ap.nextDirection);
+                    if (world.IsLcs())
+                    {
+                        // CVehicle stores the driver followed by eight passenger pointers.
+                        static_assert(VehicleDriver + 9 * sizeof(void*) == VehiclePassengerCount);
+                        const auto seats = reinterpret_cast<const u8* const*>(ptr + VehicleDriver);
+                        m_Output << " seats=";
+                        for (unsigned seat = 0; seat < 9; ++seat)
+                        {
+                            const auto ped = seats[seat];
+                            if (!ped || ped[PedCreatedByOffset] != 1)
+                                continue;
+                            const int id = *reinterpret_cast<const uint16_t*>(ped + EntityModelOffset);
+                            m_Output << seat << ":" << id << ",";
+                        }
+                    }
                 }
                 else
                     m_Output << " type=" << CPopulation::ScriptType(handle);

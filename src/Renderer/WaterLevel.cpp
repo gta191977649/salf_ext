@@ -59,4 +59,76 @@ namespace stories
         }
         return count;
     }
+
+    void CWaterLevel::UpdateLiberty(const CTimeCycle::Row& row, CVector eye, float wind, uint32_t ms)
+    {
+        // SLUS-21423 0x20DE28 and 0x20EBA0 submit opaque water independently of timecyc alpha.
+        // Use SA's matching split only to recognise its second copy of each surface.
+        m_nAlpha = 255;
+        m_nHostDetail = m_nAlpha / 2;
+        m_nHostBase = 256 * m_nHostDetail / (256 - m_nHostDetail);
+        auto channel = [](float value) { return uint32_t(value) & 0xfeu; };
+        m_nBaseColour = (channel(row[50]) << 16) | (channel(row[51]) << 8) | channel(row[52]);
+        m_Eye = eye;
+        const float frames = std::min(ms - m_nPrevious, 100u) * .03f;
+        if (m_nPrevious)
+            m_fScroll = std::fmod(m_fScroll + frames * (.0006f + wind * .0005f), 1.f);
+        m_nPrevious = ms;
+        const float phase = float(ms & 4095) * .0015339355f;
+        for (unsigned i = 0; i < m_aWaves.size(); ++i)
+        {
+            m_aWaves[i] = (wind * .4f + .2f) * std::sin(phase + float(i) * .3926875f);
+            m_aCrossWaves[i] = (wind * .1f + .05f) * std::sin(phase + (float(i) - 17.f) * .3926875f);
+        }
+    }
+
+    float CWaterLevel::LibertyWave(float x, float y) const
+    {
+        // 0x20FAC8. The 17th sample is a copy of the first on both axes of a 32-unit tile.
+        const auto sample = [](float p) { return int(std::floor(p * .5f)) & 15; };
+        const int i = sample(x), j = sample(y);
+        return m_aWaves[i + j] + m_aCrossWaves[17 + j - i];
+    }
+
+    bool CWaterLevel::IsDetail(const tVertex& vertex) const
+    {
+        return (vertex.colour >> 24) == m_nHostDetail;
+    }
+
+    unsigned CWaterLevel::ShadeLiberty(std::span<tVertex> vertices, bool reflection) const
+    {
+        unsigned count = 0;
+        for (auto& vertex : vertices)
+        {
+            const float x = vertex.position[0], y = vertex.position[1];
+            const float dx = x - m_Eye.x, dy = y - m_Eye.y;
+            const float distance = std::sqrt(dx * dx + dy * dy);
+            // Transition to the flat mesh over one tile around the PS2 120-unit cutoff.
+            const float near = std::clamp((LibertyFlatDistance - distance) / 32.f, 0.f, 1.f);
+            if (!reflection)
+            {
+                if (IsDetail(vertex))
+                    continue;
+                const auto alpha = vertex.colour >> 24;
+                vertex.colour = m_nBaseColour | ((alpha == m_nHostBase ? 255u : alpha) << 24);
+                vertex.u = x / 32.f + m_fScroll;
+                vertex.v = y / 32.f + m_fScroll;
+                if (near > 0.f)
+                    vertex.position[2] += near * LibertyWave(x, y);
+            }
+            else
+            {
+                // Approximate the PS2 second texture stage with the displaced surface normal.
+                vertex.colour = m_nBaseColour | (uint32_t(near * 255.f) << 24);
+                if (near == 0.f)
+                    continue;
+                const float dz = m_Eye.z - vertex.position[2];
+                const float inv = .5f / std::max(.01f, std::sqrt(distance * distance + dz * dz));
+                vertex.u = .5f + dx * inv + .25f * (LibertyWave(x - 2.f, y) - LibertyWave(x + 2.f, y));
+                vertex.v = .5f + dy * inv + .25f * (LibertyWave(x, y - 2.f) - LibertyWave(x, y + 2.f));
+            }
+            ++count;
+        }
+        return count;
+    }
 } // namespace stories

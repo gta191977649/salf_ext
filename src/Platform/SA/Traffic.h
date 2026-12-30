@@ -4,10 +4,16 @@
 namespace stories
 {
     class CModelInfo;
+    namespace lcs
+    {
+        class CModelStore;
+    }
 }
 
 namespace stories::sa
 {
+    class CScriptEngine;
+
     class CTraffic
     {
     public:
@@ -24,9 +30,9 @@ namespace stories::sa
         CTraffic& operator=(const CTraffic&) = delete;
         static int CreateCarGenerator(CVector position, float angle, int model, int primary, int secondary,
                                       int force, int alarm, int lock, int minDelay, int maxDelay);
-        void Mount(const CPathFind& graph, const CModelInfo& models, std::ostream& log);
+        void Mount(const CPathFind& graph, const CModelInfo& models, CScriptEngine& engine, std::ostream& log);
         void SyncClosures(const CPathFind& graph, bool boats);
-        void Configure(const tTrafficData& data, const tTrafficData::tRecord& info, const Gangs& gangs,
+        void Configure(const CPathFind& paths, const tTrafficData::tRecord& info, const Gangs& gangs,
                        const CModelInfo& models, float pedDensity, float carDensity);
         void Suspend();
         bool Active() const { return m_bActive; }
@@ -47,6 +53,12 @@ namespace stories::sa
     private:
         using tNode = CPathNetwork::tNode;
         static inline CTraffic* ms_pOwner = nullptr;
+        int m_nDefaultPed = -1, m_nTaxiDriver = -1;
+        const lcs::CModelStore* m_pLibertyModels = nullptr;
+        uintptr_t m_PreviousDriver = 0, m_PreviousAddPed = 0;
+        unsigned MountLibertyDrivers(const CModelInfo& models, CScriptEngine& engine, std::ostream& log);
+        static int __cdecl SpecificDriver(int model);
+        static void* __cdecl AddOccupant(int type, int model, const CVector& position, bool wander);
         std::unique_ptr<CPathNetwork> m_Network;
         std::array<tNode*, 64> m_Areas{};
         std::map<uintptr_t, Bytes> m_Saved;
@@ -58,6 +70,7 @@ namespace stories::sa
         unsigned m_nGeneration = 0;
         bool m_bBoats = false, m_bActive = false, m_bMounted = false;
         void Save(uintptr_t address, size_t size);
+        void SetCivilianGroup(const std::array<int, 16>& slots, const CModelInfo& models, bool changed);
         void UpdateTargets();
         static void __cdecl UpdatePopCycle();
     };

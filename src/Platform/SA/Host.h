@@ -18,6 +18,8 @@ namespace stories::host
     void* ReadStream(Bytes& data, int type, uintptr_t reader);
     void* LoadDictionary(const fs::path& path);
     bool CheckModel(Bytes& dff, Bytes& txd);
+    bool SupportsExtendedModels();
+    u8* ModelInfo(int saModel);
     bool HasCollisionModel(int saModel);
     [[noreturn]] void Stop(const char*);
     bool RegularDirectory(const char*);
@@ -28,7 +30,7 @@ namespace stories::host
     void SyncStreamQueue();
     void VerifyStreamQueue();
     void MountPack();
-    bool RequestVcsWorld();
+    bool RequestStoryWorld();
     void LeaveVcsWorld();
     void InstallPostEffects();
     void InstallEntityLights();

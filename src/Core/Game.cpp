@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Platform/SA/Addresses.h"
 #include "Core/Game.h"
 #include "Debug/Probe.h"
@@ -39,6 +40,10 @@ namespace stories
 
     void CGame::ProcessKey(unsigned k)
     {
+        if (m_pScripts && (k == VK_SPACE || k == VK_RETURN))
+            for (auto& script : m_pScripts->m_VM.m_Active)
+                if (script->m_bSkipWakeTime && script->m_nWake > m_pScripts->m_VM.m_nClock)
+                    script->m_nWake = m_pScripts->m_VM.m_nClock;
         if (m_View.ProcessKey(k))
             return;
         if (m_pWorld && (k == VK_OEM_4 || k == VK_OEM_6))
@@ -66,23 +71,8 @@ namespace stories
         auto& b = *m_pWorld;
         if (m_bSmoke)
             SmokeTest();
-        if (!m_View.m_Inspection.empty())
-            m_View.ProcessInspection();
-        if (!m_View.m_PendingCar.empty())
-            m_View.ProcessCarRequest();
-        if (m_View.m_bKillEnemiesRequested)
-            m_View.ProcessKillEnemies();
-        if (m_View.m_nSelectRadio >= 0)
-        {
-            if (b.m_Radio.m_bInCar)
-                b.m_Radio.Tune(m_View.m_nSelectRadio, -1, false);
-            m_View.m_nSelectRadio = -1;
-        }
-        if (m_View.m_bSkipRequested)
-        {
+        if (m_View.ProcessInput())
             m_bSkipOnce = true;
-            m_View.m_bSkipRequested = false;
-        }
         if (m_bSkipOnce || m_bSkipAll)
         {
             b.SkipCutscene();
@@ -166,6 +156,8 @@ namespace stories
 
     void CGame::InitialiseWorld(scm::eScriptMode mode)
     {
+        const auto* overrides = CGameResources::Active().m_Manifest.Find("DEBUG_DATA");
+        m_View.Initialise(m_Image, m_Output, CFileMgr::Build, overrides ? overrides->absolute : "");
         m_Image.m_OnSegment = [this](u32 id, u32 offset, u32 size, const std::string& hash)
         {
             m_Output << "SEGMENT id=" << id << " offset=" << offset << " size=" << size << " sha256=" << hash
@@ -183,6 +175,9 @@ namespace stories
         m_pScripts->m_Observe = [this](auto& t, auto& d, auto status)
         {
             m_View.Record(t, d, status, m_pScripts->m_Severity);
+            if (m_bTestLiberty && !m_bTestLibertyCamera && status == scm::eOpcodeStatus::Host &&
+                t.m_nMissionId >= 0)
+                TestLiberty(t, d);
             if (d.operation == scm::eOperation::Fade && status == scm::eOpcodeStatus::Host &&
                 CFileMgr::HasArgument(" -stories-verify-commands"))
             {
@@ -199,14 +194,50 @@ namespace stories
                 AuditMission(t, d, status);
         };
         m_pWorld = std::make_unique<CWorld>(*m_pScripts);
+        // The PS2 frame owns transient draws. SA may render it several times.
+        m_pScripts->m_BeginFrame = [this]()
+        {
+            m_pWorld->m_CutsceneMgr.ReleaseFrameBrief();
+            m_pWorld->m_Markers.BeginFrame();
+            m_pWorld->m_DisplayText.clear();
+            m_pWorld->m_TextStyle = {};
+        };
         m_pScripts->m_Dispatch = [this](scm::CRunningScript& t, const scm::tScriptCommand& d)
         {
             if (m_Resumed && !m_bRestored && d.operation == scm::eOperation::SetPlayerControl &&
-                t.m_nMissionId < 0 && d.args.at(1).AsInt() == 1)
+                (m_Profile.story == eStory::LCS || t.m_nMissionId < 0) && d.args.at(1).AsInt() == 1)
                 m_pWorld->m_bControlReady = true;
             return ProcessSessionCommand(t, d) || m_pWorld->ProcessScriptCommand(t, d);
         };
         m_View.m_pWorld = m_pWorld.get();
+        m_pWorld->m_Radar.m_OnError = [this](const std::string& line)
+        {
+            debug::CDebugLog::Error(line);
+            if (m_View.m_Ui)
+                m_View.m_Ui->Line(csys::ERROR, line);
+            else
+                m_View.m_Error += line + "\n";
+        };
+    }
+
+    void CGame::InitialiseSky()
+    {
+        m_WaterRender.Initialise();
+        constexpr const char* clouds[] = {"cloud1", "cloud2", "cloud3", "cloudhilit", "cloudmasked"};
+        for (unsigned i = 0; i < std::size(clouds); ++i)
+            m_Clouds.m_apRasters[i] = m_WaterRender.ParticleRaster(clouds[i]);
+        // Texture order in the SLUS-21590 particle table at 0x487780.
+        constexpr const char* coronas[] = {
+            "coronastar",          "corona",    "coronamoon",   "coronareflect",
+            "coronaheadlightline", "coronahex", "coronacircle", "coronaringa"};
+        static_assert(std::size(coronas) == std::tuple_size_v<decltype(m_pWorld->m_apCoronaTextures)>);
+        for (size_t i = 0; i < std::size(coronas); ++i)
+            m_pWorld->m_apCoronaTextures[i] = m_WaterRender.ParticleTexture(coronas[i]);
+        m_pWorld->m_pExplosionShadow = m_WaterRender.ParticleTexture("shad_exp");
+        m_pWorld->m_pDollarRaster = m_WaterRender.ParticleRaster("dollar");
+        m_pSunRaster = m_WaterRender.ParticleRaster("coronastar");
+        m_Output << "SUN coronastar="
+                 << (m_pSunRaster ? (m_pWorld->IsVcs() ? "vcparticle" : "lcparticle") : "SA fallback") << '\n';
     }
 
     void CGame::StartLcs(scm::CScriptImage&& image, unsigned ms)
@@ -216,7 +247,24 @@ namespace stories
         m_Image = std::move(image);
         LogBuild(m_Image.m_Script);
         m_Output << "PACK LCS5 strict resident_sha256=" << m_Image.m_Checksum << "\n" << std::flush;
+        m_bTrafficTest = host::probe::enabled && CFileMgr::HasArgument(" -stories-traffic-test");
+        m_bTestLiberty = host::probe::enabled && CFileMgr::HasArgument(" -stories-lcs-story") &&
+                         GetEnvironmentVariableA("STORIES_LCS_TEST", nullptr, 0);
+        char probeMode[16]{};
+        m_bTestLibertyCamera = m_bTestLiberty &&
+                               GetEnvironmentVariableA("STORIES_LCS_TEST", probeMode, sizeof(probeMode)) == 6 &&
+                               std::string_view(probeMode) == "camera";
         InitialiseWorld(scm::eScriptMode::Strict);
+        InitialiseSky();
+        if (!CGenericGameStorage::ms_PendingLoad.empty())
+        {
+            m_Resumed = save::Unpack(std::move(CGenericGameStorage::ms_PendingLoad), &m_pScripts->m_VM);
+            CGenericGameStorage::ms_PendingLoad.clear();
+            // A resumed game skips the opening widescreen transition.
+            m_pWorld->m_bHudHidden = false;
+            m_pWorld->UpdateRadar();
+            m_Output << "SAVE LCS globals=" << m_Image.Read<u32>(m_Image.m_nModelTable + 8) << "\n";
+        }
         m_nPrevious = ms;
         for (unsigned pass = 0; pass < 512; ++pass)
         {
@@ -259,10 +307,8 @@ namespace stories
                                  strstr(GetCommandLineA(), " -stories-probe");
                 m_bSmoke =
                     strstr(GetCommandLineA(), " -stories-smoke") && strstr(GetCommandLineA(), " -stories-probe");
-                m_View.m_pLogger = &m_Output;
-                m_View.Initialise(fs::path(rootDir) / "data", CFileMgr::Build);
                 Require(m_Profile.story == eStory::VCS, "VCS world requested by another story");
-                m_Image.Load(fs::path(rootDir) / "data", true, m_Profile.story);
+                m_Image.LoadFiles(ResourcePath("MAIN_SCM"), ResourcePath("MISSION_INDEX"), true, m_Profile.story);
                 LogBuild(m_Image.m_Script);
                 m_Output << "PACK MPACK4 VCS4 main=" << m_Image.m_Bytes.size()
                          << " archive=PS2.MAIN.SCM file=data/main.scm\n";
@@ -272,28 +318,7 @@ namespace stories
                 else if (CFileMgr::HasArgument(" -stories-strict") || CFileMgr::HasArgument(" -stories-probe"))
                     mode = scm::eScriptMode::Strict;
                 InitialiseWorld(mode);
-                m_WaterRender.Initialise();
-                constexpr const char* clouds[] = {"cloud1", "cloud2", "cloud3", "cloudhilit", "cloudmasked"};
-                for (unsigned i = 0; i < std::size(clouds); ++i)
-                    m_Clouds.m_apRasters[i] = m_WaterRender.ParticleRaster(clouds[i]);
-                // Texture order in the SLUS-21590 particle table at 0x487780.
-                constexpr const char* coronas[] = {
-                    "coronastar",          "corona",    "coronamoon",   "coronareflect",
-                    "coronaheadlightline", "coronahex", "coronacircle", "coronaringa"};
-                static_assert(std::size(coronas) == std::tuple_size_v<decltype(m_pWorld->m_apCoronaTextures)>);
-                for (size_t i = 0; i < std::size(coronas); ++i)
-                    m_pWorld->m_apCoronaTextures[i] = m_WaterRender.ParticleTexture(coronas[i]);
-                m_pWorld->m_pExplosionShadow = m_WaterRender.ParticleTexture("shad_exp");
-                m_pWorld->m_pDollarRaster = m_WaterRender.ParticleRaster("dollar");
-                m_pSunRaster = m_WaterRender.ParticleRaster("coronastar");
-                m_Output << "SUN coronastar=" << (m_pSunRaster ? "vcparticle" : "SA fallback") << '\n';
-                m_pWorld->m_Radar.m_OnError = [this](const std::string& line)
-                {
-                    if (m_View.m_Ui)
-                        m_View.m_Ui->Line(csys::ERROR, line);
-                    else
-                        m_View.m_Error += line + "\n";
-                };
+                InitialiseSky();
                 if (m_bTestMission && CFileMgr::HasArgument(" -stories-campaign-resume"))
                 {
                     Require(CGenericGameStorage::ms_PendingLoad.empty(), "unexpected second load request");
@@ -344,21 +369,31 @@ namespace stories
                         m_bRequestedSkip = true;
                     }
                     Input();
+                    if (m_bTestLiberty)
+                        CampaignInputLiberty();
                     m_pWorld->BeginPadFrame();
+                    if (!vcs)
+                        m_pWorld->SampleWeaponUse();
                     m_pWorld->m_CutsceneMgr.SampleAudio();
                     m_pWorld->CheckDeathArrest();
-                    m_pScripts->ProcessFrame(dt);
-                    if (vcs)
+                    // The host may poll several times between 30 Hz script updates.
+                    if (m_pScripts->ProcessFrame(dt))
                     {
-                        ProcessStorage();
-                        RestorePlayer(ms);
+                        m_pWorld->m_CutsceneMgr.FlushExtraMessage();
+                        m_pWorld->m_bDetonatorUsed = false;
                     }
+                    ProcessStorage();
+                    RestorePlayer(ms);
                     m_pWorld->Process(dt, !m_Resumed || m_bRestored);
-                    if (m_bTrafficTest && !m_bTestWorld && m_pWorld->m_bHandedOff)
+                    m_View.Update(dt);
+                    if (m_bTrafficTest && !m_bTestWorld && (vcs ? m_pWorld->m_bHandedOff : m_pWorld->m_bControlReady))
                         TrafficTest(ms);
+                    if (!vcs && m_bTestLiberty && m_pWorld->m_bControlReady && (!m_Resumed || m_bRestored))
+                        TransitTest(ms);
                     if (vcs && m_pWorld->m_bHandedOff)
                         m_pWorld->m_EntryExitMgr.Travel();
-                    if ((CGenericGameStorage::Probe(" -stories-save-resume") && m_bRestored) ||
+                    if ((!vcs && CGenericGameStorage::Probe(" -stories-save-store")) ||
+                        (CGenericGameStorage::Probe(" -stories-save-resume") && m_bRestored) ||
                         CGenericGameStorage::Probe(" -stories-save-reload"))
                         SaveProbe(ms);
                 }
@@ -404,11 +439,9 @@ namespace stories
                 }
             }
             m_bCutsceneUpdated = false;
-            if (vcs)
+            if (vcs || m_Profile.story == eStory::LCS)
                 m_pWorld->m_Radio.Update(m_pWorld->m_ScriptEngine, m_pWorld->m_Player.m_nActor,
                                          m_pWorld->m_bHandedOff, *reinterpret_cast<bool*>(sa::addr::MenuActive));
-            if ((m_View.m_bConsole || m_View.m_bQuick) && m_pWorld->m_Player.m_bSpawned)
-                m_View.m_PlayerPos = m_pWorld->GetPosition(m_pWorld->m_Player.m_nActor);
             if (m_nSample == 10 || m_nSample % 125 == 124 || (m_pWorld->m_bHandedOff && !m_nControlFrames))
                 m_View.Dump();
             if (!m_bTestWorld && !m_bTestConsole && !m_bTestPager && !m_bTestMission && m_SceneQueue.empty())
@@ -457,44 +490,49 @@ namespace stories
         }
         catch (const std::exception& e)
         {
-            m_Output << "HALT " << e.what() << '\n' << std::flush;
-            if (m_pScripts && !m_pScripts->m_Failure.empty())
-            {
-                auto& scripts = *m_pScripts;
-                auto commandName = [this](unsigned raw)
-                {
-                    auto it = m_View.m_Names.find(raw & 0x7fff);
-                    return it == m_View.m_Names.end() ? std::string{} : " " + it->second;
-                };
-                const auto& last = scripts.m_Recent[(scripts.m_nTrace - 1) % scripts.m_Recent.size()];
-                m_View.m_Assertion = std::string(debug::CDebugMenu::tag[int(scripts.m_Status)]) + " " +
-                                     scripts.m_Failure + commandName(last.opcode) + "\n" + e.what();
-                std::ofstream report(fs::path(CFileMgr::Build) / "assertion.txt");
-                report << m_View.m_Assertion
-                       << "\nRecent instructions (mission, pc, opcode, status, severity, command)\n";
-                for (unsigned n = std::min<unsigned>(scripts.m_nTrace, scripts.m_Recent.size()); n; --n)
-                {
-                    auto& row = scripts.m_Recent[(scripts.m_nTrace - n) % scripts.m_Recent.size()];
-                    report << std::dec << row.mission << " 0x" << std::hex << row.pc << " 0x" << row.opcode << " "
-                           << debug::CDebugMenu::tag[int(row.status)] << " "
-                           << scm::CScriptOpcodePolicy::Name(row.severity) << commandName(row.opcode) << "\n";
-                }
-                m_Output << "ASSERT " << m_View.m_Assertion << "\n" << std::flush;
-                if (m_pWorld)
-                {
-                    m_pWorld->m_CutsceneMgr.Synchronise(true);
-                    if (auto radio = m_pWorld->m_Radio.m_Device)
-                        waveOutPause(radio);
-                }
-            }
-            else if (m_pWorld)
-                m_pWorld->m_Radio.Stop();
-            swimTest = false;
-            testForkAxis = 0;
-            m_bStopped = true;
-            m_View.m_Error = m_View.m_Assertion.empty() ? e.what() : m_View.m_Assertion;
-            m_View.m_bConsole = true;
-            m_View.Dump();
+            Halt(e);
         }
+    }
+
+    void CGame::Halt(const std::exception& e)
+    {
+        m_Output << "HALT " << e.what() << '\n' << std::flush;
+        if (m_pScripts && !m_pScripts->m_Failure.empty())
+        {
+            auto& scripts = *m_pScripts;
+            auto commandName = [this](unsigned raw)
+            {
+                auto it = m_View.m_Names.find(raw & 0x7fff);
+                return it == m_View.m_Names.end() ? std::string{} : " " + it->second;
+            };
+            const auto& last = scripts.m_Recent[(scripts.m_nTrace - 1) % scripts.m_Recent.size()];
+            m_View.m_Assertion = std::string(debug::CDebugMenu::tag[int(scripts.m_Status)]) + " " +
+                                 scripts.m_Failure + commandName(last.opcode) + "\n" + e.what();
+            std::ofstream report(fs::path(CFileMgr::Build) /
+                             (m_Profile.story == eStory::LCS ? "lcs-assertion.txt" : "assertion.txt"));
+            report << m_View.m_Assertion
+                   << "\nRecent instructions (mission, pc, opcode, status, severity, command)\n";
+            for (unsigned n = std::min<unsigned>(scripts.m_nTrace, scripts.m_Recent.size()); n; --n)
+            {
+                auto& row = scripts.m_Recent[(scripts.m_nTrace - n) % scripts.m_Recent.size()];
+                report << std::dec << row.mission << " 0x" << std::hex << row.pc << " 0x" << row.opcode << " "
+                       << debug::CDebugMenu::tag[int(row.status)] << " "
+                       << scm::CScriptOpcodePolicy::Name(row.severity) << commandName(row.opcode) << "\n";
+            }
+            m_Output << "ASSERT " << m_View.m_Assertion << "\n" << std::flush;
+            if (m_pWorld)
+            {
+                m_pWorld->m_CutsceneMgr.Synchronise(true);
+                m_pWorld->m_Radio.Stop();
+            }
+        }
+        else if (m_pWorld)
+            m_pWorld->m_Radio.Stop();
+        swimTest = false;
+        testForkAxis = 0;
+        m_bStopped = true;
+        m_View.m_Error = m_View.m_Assertion.empty() ? e.what() : m_View.m_Assertion;
+        m_View.m_bConsole = true;
+        m_View.Dump();
     }
 } // namespace stories

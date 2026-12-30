@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "World/Rubbish.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
@@ -8,8 +9,7 @@ namespace stories
 
     bool CRubbish::LoadTextures(bool lcs)
     {
-        auto path = lcs ? fs::path(CFileMgr::LcsGame) / "models/lcparticle.txd"
-                        : fs::path(rootDir) / "models/vcparticle.txd";
+        auto path = ResourcePath("PARTICLES");
         if (auto it = host::activeMods.find("vcparticle.txd"); !lcs && it != host::activeMods.end())
             path = fs::path(CFileMgr::Lab) / it->second;
         if (!fs::is_regular_file(path))

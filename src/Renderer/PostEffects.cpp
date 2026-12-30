@@ -174,14 +174,43 @@ namespace stories
                SUCCEEDED(d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE));
     }
 
-    bool CPostEffects::BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& v, bool trails, bool history)
+    bool CPostEffects::BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& v,
+                                   const tGraphicsOptions& graphics, bool history)
     {
         // Sprite modulation halves the byte channels. Displacement uses the PS2 display grid,
         // independent of both the 512-square snapshot and the current D3D viewport.
-        const float args[] = {float(int(v[47]) >> 1), float(int(v[48]) >> 1),
-                              float(int(v[49]) >> 1), trails ? float(int(v[54] * .4f) >> 1) : 0.f,
-                              v[55] / 640.f,          v[55] / 448.f,
-                              history ? 16.f : 0.f,   0.f};
+        const bool liberty = graphics.m_Timecycle == eTimecycleSource::LCS;
+        // SLUS-21423 0x1948C0 clamps the standard camera alpha to 28.
+        constexpr float libertyBlend = 28 >> 1;
+        auto tint = [&](int channel)
+        {
+            float value = v[47 + channel];
+            switch (graphics.m_Filter)
+            {
+            case eColourFilter::Off:
+                return 0.f;
+            case eColourFilter::LeedsPS2:
+                // SLUS-21423 0x1D17D8 undoes the inversion from 0x1B930C.
+                // Its final GS ALPHA 0x68 adds the modulated copy at FIX 128.
+                return float(int(value) >> 1);
+            case eColourFilter::LeedsPSP:
+                // The installed LCS table contains PS2 camera tint bytes, not
+                // full-strength PSP attenuation. Preserve the camera blend weight.
+                return 1.f - value / 255.f * (liberty ? libertyBlend / 128.f : 1.f);
+            case eColourFilter::SaPC:
+                // SA colour is applied by the host before optional Custom effects.
+                return 1.f;
+            }
+            return 0.f;
+        };
+        const float args[] = {tint(0),
+                              tint(1),
+                              tint(2),
+                              graphics.m_bBlur ? float(int(v[54] * (liberty ? 1.f : .4f)) >> 1) : 0.f,
+                              v[55] / 640.f,
+                              v[55] / 448.f,
+                              history ? (liberty ? libertyBlend : 16.f) : 0.f,
+                              float(graphics.m_Filter)};
         auto& out = m_aFrames[m_nCurrent];
         return Draw(m_ColourCopy.m_Surface.Get(), ePass::Snapshot, m_Scene) &&
                SUCCEEDED(m_pDevice->SetPixelShaderConstantF(0, args, 2)) &&
@@ -330,10 +359,10 @@ namespace stories
     }
 
     bool CPostEffects::Render(IDirect3DDevice9* device, const CTimeCycle::Row& colours, unsigned timeMs, int area,
-                              bool cutscene, bool trails)
+                              bool cutscene, const tGraphicsOptions& graphics)
     {
-        const bool continuous =
-            trails && m_bHistory && area == m_nLastArea && cutscene == m_bCutscene && timeMs - m_nLastTime < 180;
+        const bool continuous = graphics.m_bBlur && m_bHistory && area == m_nLastArea && cutscene == m_bCutscene &&
+                                timeMs - m_nLastTime < 180;
         ClearHistory();
         if (!device)
             return false;
@@ -347,12 +376,12 @@ namespace stories
         if (!SetStates(device) ||
             FAILED(device->StretchRect(saved.m_Target.Get(), nullptr, m_Scene.m_Surface.Get(), nullptr,
                                        D3DTEXF_NONE)) ||
-            (trails && !Radiosity(int(colours[35]), int(colours[36]))) ||
-            !BlurOverlay(saved.m_Target.Get(), colours, trails, continuous && m_nFrames))
+            (graphics.m_bTrails && !Radiosity(int(colours[35]), int(colours[36]))) ||
+            !BlurOverlay(saved.m_Target.Get(), colours, graphics, continuous && m_nFrames))
             return false;
         m_nCurrent = 1 - m_nCurrent;
         ++m_nFrames;
-        m_bHistory = trails;
+        m_bHistory = graphics.m_bBlur;
         m_nLastTime = timeMs;
         m_nLastArea = area;
         m_bCutscene = cutscene;

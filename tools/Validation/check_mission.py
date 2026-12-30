@@ -36,7 +36,9 @@ def check_objectives(log):
 
     check(all(len(samples[p]) == 1 for p in (15, 20, 30, 60, 70, 80, 88)) and
           len(samples[999]) == 2, 'incomplete native objective trace')
-    check(not cylinders(15) and any(m['type'] == '5' for m in samples[15][0]), 'bike arrow')
+    arrows = [tuple(map(int, m['rgba'].split(','))) for m in samples[15][0] if m['type'] == '5']
+    check(not cylinders(15) and any(b > max(r, g) and a for r, g, b, a in arrows),
+          'bike arrow must match the blue objective')
     check(not cylinders(30), 'airport marker survived arrival')
     # SET_SCRIPT_NAME can change the displayed thread name during a mission.
     points = re.findall(r'^BLIP \d+ \S+ m=7 ip=0x[0-9a-f]+ op=00c3 (.+)$', log, re.M)
@@ -45,6 +47,14 @@ def check_objectives(log):
     for (phase, radius), args in zip(radii.items(), points):
         active = cylinders(phase)
         check(len(active) == 1 and red_at(active[0], xy(args), radius), f'wrong cylinder at phase {phase}')
+    if 'HUD_FRAME ' in log:
+        # The first locate can follow its blip by a script tick. Once the
+        # authored radius appears, no redraw may revert to the default size.
+        frames = re.findall(r'^HUD_FRAME ms=\d+ phase=80(.*?) brief=', log, re.M)
+        expected = f" marker={cylinders(80)[0]['id']},1,10,255,0,0"
+        live = [i for i, markers in enumerate(frames) if expected in markers]
+        check(len(live) >= 2 and live[-1] - live[0] + 1 == len(live),
+              'interrupted or resized barracks objective between script ticks')
     check(any(m['type'] == '6' for m in samples[88][0]), 'lost entrance arrow')
     arrival = re.search(r'^PHASE 70 .*\n(?:.*\n)*?TEST travel ([^,]+),([^,]+),', log, re.M)
     check(arrival and all(abs(float(v) - p) < .02 for v, p in zip(arrival.groups(), xy(points[2]))),
@@ -76,7 +86,7 @@ def missing(source, info, dest):
                 thread_opcodes=len({op for scope,op in calls}),thread_sites=sum(map(len,calls.values())))
 
 def check_execution(log, statuses):
-    check(not re.search(r'^ASSIST kill enemy ', log, re.M), 'console-assisted combat')
+    check(not re.search(r'^ASSIST (?:kill enemy|debug) ', log, re.M), 'console-assisted gameplay')
     modes = re.findall(r'^resident_sha256=\w+ mode=(\w+)', log, re.M)
     check(len(modes) == 1 and modes[0] in ('strict', 'exploration'), 'expected a single mission test session')
     check(not re.search(r'^(ASSERT|FROZEN|SUSPENDED|FAILED|HALT|BLOCKED|FAULT|UNKNOWN|MESSAGE M_FAIL)\b', log, re.M),

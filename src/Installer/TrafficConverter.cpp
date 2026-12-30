@@ -4,6 +4,28 @@
 
 namespace stories::install
 {
+    Bytes ConvertLibertyDrivers(CISOReader& disc)
+    {
+        const auto game = disc.GameData();
+        const CResourceImage image(game);
+        const auto models = image.Root(7, LibertyPedSlots * 4);
+        // SLUS-21423 CPedModelInfo::m_carsCanDrive precedes the hit collision pointer.
+        // Retain source slot numbers, including the holes before the first object.
+        Bytes masks(LibertyPedSlots * 2);
+        for (unsigned id = 0; id < LibertyPedSlots; ++id)
+        {
+            const auto field = models + id * 4;
+            if (!Word(game, field))
+                continue;
+            const auto model = image.Resolve(field, 68);
+            const auto mask = Word(game, model + 0x38);
+            Require(game[model + 16] == 7 && mask <= UINT16_MAX, "Invalid LCS driver profile");
+            masks[2 * id] = u8(mask);
+            masks[2 * id + 1] = u8(mask >> 8);
+        }
+        return masks;
+    }
+
     tRoadGraph ConvertTraffic(CISOReader& disc)
     {
         const auto game = disc.GameData();

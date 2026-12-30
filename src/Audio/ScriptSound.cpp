@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Audio/ScriptSound.h"
 #include "Core/FileMgr.h"
 #include "Installer/SoundBank.h"
@@ -39,18 +40,23 @@ namespace stories
             id = 4;
             m_fRange = 80.f;
             break;
-        case 41: id = 68; break;
-        case 43: id = 132; break;
+        case 41:
+            id = 68;
+            break;
+        case 43:
+            id = 132;
+            break;
         case 67:
             id = 77;
             m_nVolume = 35;
             break;
-        default: return false;
+        default:
+            return false;
         }
         install::tSoundBank bank{};
-        std::ifstream file(fs::path(rootDir) / install::EffectsBank, std::ios::binary);
-        if (!file.read(reinterpret_cast<char*>(&bank), sizeof(bank)) ||
-            bank.count > std::size(bank.entries) || id + 1 >= bank.count)
+        std::ifstream file(ResourcePath("EFFECTS"), std::ios::binary);
+        if (!file.read(reinterpret_cast<char*>(&bank), sizeof(bank)) || bank.count > std::size(bank.entries) ||
+            id + 1 >= bank.count)
             return false;
         const auto entry = bank.entries[id];
         const auto bytes = bank.entries[id + 1].offset - entry.offset;

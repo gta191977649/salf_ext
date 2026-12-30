@@ -11,8 +11,9 @@ namespace stories::host::setup
     int CSavePageInput::TitleHit(float x, float y, float arrowX, int current)
     {
         // SALF draws its arrows and dots in 448-height units about the screen centre.
-        if (std::abs(y - 121.f) <= 5.f && x >= -18.f && x < 18.f)
-            return int((x + 18.f) / 9.f);
+        constexpr float half = 4.5f * Count;
+        if (std::abs(y - 121.f) <= 5.f && x >= -half && x < half)
+            return int((x + half) / 9.f);
         if (arrowX > 0 && std::abs(y - 108.4f) <= 7.f && std::abs(std::abs(x) - arrowX) <= 7.f)
             return Next(current, x < 0.f ? -1 : 1);
         return -1;

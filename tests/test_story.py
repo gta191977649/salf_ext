@@ -114,7 +114,9 @@ class TestStoryEvidence(unittest.TestCase):
         self.assertEqual(result['consecutive'], 0)
         self.assertEqual(result['passed'], list(ids))
         for bad in ('PREVIEW segment=7 checkpoint=disabled\n' + self.trace,
+                    self.trace + 'ASSIST debug fly value=0\n',
                     self.trace + 'ASSIST kill enemy owner=1 ped=7\n',
+                    self.trace + 'SAVE TEST approaching id=123\n',
                     self.trace.replace('mode=strict', 'mode=gameplay'),
                     self.trace.replace('MISSION cleanup 44', ''),
                     self.trace + 'ASSERT crash\n', self.trace * 2):
@@ -170,6 +172,8 @@ class TestStoryEvidence(unittest.TestCase):
     def test_mission_modes(self):
         clean = {'VM', 'HOST'}
         self.assertEqual(check_execution(self.trace, clean), 'strict')
+        with self.assertRaises(ValueError):
+            check_execution(self.trace + 'ASSIST debug god value=1\n', clean)
         with self.assertRaises(ValueError):
             check_execution(self.trace + 'ASSIST kill enemy owner=1 ped=7\n', clean)
         self.assertEqual(check_execution(self.trace.replace('strict', 'exploration'), clean | {'MISSING'}),

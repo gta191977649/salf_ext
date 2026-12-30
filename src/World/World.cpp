@@ -1,37 +1,54 @@
+#include "Core/GameResources.h"
+#include "Platform/SA/Host.h"
 #include <limits>
 #include <numbers>
 #include "Platform/SA/Addresses.h"
+#include "Platform/SA/PlacementPool.h"
+#include "Platform/SA/Pickup.h"
 #include "World/World.h"
 #include "Renderer/Coronas.h"
 #include "Core/FileMgr.h"
 namespace stories
 {
     CWorld::CWorld(scm::CTheScripts& owner)
-        : m_Scripts(owner),
-          m_Root(owner.m_VM.m_Image.Profile().story == eStory::LCS ? CFileMgr::LcsGame : CFileMgr::Game),
-          m_Radar(owner), m_EntryExitMgr(*this), m_CutsceneMgr(*this), m_Radio(owner)
+        : m_Scripts(owner), m_ModelInfo(owner.m_VM.m_Image.Profile().story), m_Radar(owner), m_EntryExitMgr(*this),
+          m_CutsceneMgr(*this), m_Radio(owner)
     {
-        m_PathFind.Initialise(m_Root, m_Scripts.m_Log);
-        if (!IsVcs())
+        m_bDeveloperFlag = CFileMgr::HasArgument(" -stories-developer");
+        m_Scripts.m_Log << "HANDLING source="
+                        << (host::activeMods.contains("handling.cfg") ? host::activeMods.at("handling.cfg").c_str()
+                                                                      : AbsoluteResource("HANDLING"))
+                        << " profiles=" << CGameResources::Active().m_Handling.size() << "\n";
+        m_PathFind.Initialise(ResourcePath("PATHS"), m_Scripts.m_Log);
+        m_Weather.Initialise(m_Scripts.m_Log, Profile().story);
+        if (IsLcs())
         {
-            m_ModelInfo.MountArchive(m_Root);
-            m_Zones.Initialise(m_Root);
-            m_Buildings.BindBuildings(m_Root, m_Scripts.m_Log);
+            m_ModelInfo.MountArchive(m_Scripts.m_Log);
+            if (CGameResources::Active().m_Manifest.Find("TRANSIT"))
+            {
+                std::ifstream transit(ResourcePath("TRANSIT"));
+                m_Trains.Load(transit);
+                m_Ferry.Load(transit);
+            }
+            m_Zones.Initialise();
+            m_Buildings.BindBuildings(m_Scripts.m_Log);
             LoadMapEntities();
+            if (!m_PathFind.m_PedGroups.empty())
+                m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_ScriptEngine, m_Scripts.m_Log);
+            else
+                m_Scripts.m_Log << "PATHS no LCS pedgrp.dat, ambient pedestrians unavailable\n";
             return;
         }
-        m_Weather.Initialise(m_Scripts.m_Log);
         LoadWorld();
         m_Zones.Initialise(m_Scripts.m_Log, m_PathFind.Data());
         m_Buildings.Initialise(m_Scripts.m_Log);
         m_ModelInfo.Initialise(m_Scripts);
-        m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_Scripts.m_Log);
+        m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_ScriptEngine, m_Scripts.m_Log);
     }
 
     void CWorld::LoadMapEntities()
     {
-        const auto& root = m_Root;
-        std::ifstream wardrobe(root / "data/outfits.tsv");
+        std::ifstream wardrobe(ResourcePath("OUTFITS"));
         std::string outfit;
         int model;
         while (wardrobe >> outfit >> model)
@@ -39,14 +56,15 @@ namespace stories
             for (auto& c : outfit)
                 if (c >= 'a' && c <= 'z')
                     c -= 'a' - 'A';
-            Require(model > 0 && model < 300 && m_OutfitModels.emplace(outfit, model).second,
+            Require(((model > 0 && model < 300) ||
+                     (model >= CModelBindings::ExtendedStart && model < CModelBindings::ReservedStart)) &&
+                        m_OutfitModels.emplace(outfit, model).second && m_ModelInfo.m_TwoSidedPeds.insert(model).second,
                     "Invalid LCS player slot");
-            m_ModelInfo.m_TwoSidedPeds.insert(model);
         }
         Require(wardrobe.eof() && m_OutfitModels.size() == 16, "Incomplete LCS player wardrobe");
         const int booth = m_ModelInfo.Store().FindModel("phonebooth1");
         const int crane = m_ModelInfo.Store().FindModel("crusher_crane");
-        std::ifstream entities(root / "data/maps/entities.tsv");
+        std::ifstream entities(ResourcePath("ENTITIES"));
         std::string line;
         std::getline(entities, line);
         while (std::getline(entities, line))
@@ -115,8 +133,110 @@ namespace stories
         m_Scripts.m_Log << "CRANE activated entity=" << target->entity << " distance=" << nearest << "\n";
     }
 
+    void CWorld::ProcessCranes(unsigned dt)
+    {
+        using namespace sa::addr;
+        auto vehicle = [&](int handle)
+        { return IsVehicleValid(handle) ? reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(handle) : nullptr; };
+        auto occupied = [](const u8* car)
+        { return *reinterpret_cast<void* const*>(car + VehicleDriver) || car[VehiclePassengerCount]; };
+        auto release = [&](int h)
+        {
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CAR_POSITION, h, 0);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_COLLISION, h, 1);
+        };
+        for (auto& crane : m_Cranes)
+        {
+            if (!crane.active)
+                continue;
+            if (crane.vehicle < 0)
+            {
+                for (const auto& [h, owner] : m_Vehicles.m_Cars.Entries())
+                {
+                    auto* car = vehicle(h);
+                    if (!car || occupied(car) || *reinterpret_cast<int*>(car + VehicleType) != 0)
+                        continue;
+                    const auto pos = GetPosition(h, true);
+                    const auto speed = *reinterpret_cast<CVector*>(car + MoveSpeedOffset);
+                    if (pos.x < crane.pickupMin.x || pos.x > crane.pickupMax.x || pos.y < crane.pickupMin.y ||
+                        pos.y > crane.pickupMax.y ||
+                        std::max({std::abs(speed.x), std::abs(speed.y), std::abs(speed.z)}) >= .01f ||
+                        m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, h))
+                        continue;
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_HEALTH, h, sa::tScriptOutput{0});
+                    if (m_ScriptEngine.GetResult() < 250)
+                        continue;
+                    crane.vehicle = h;
+                    crane.start = pos;
+                    crane.elapsed = 0;
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CAR_POSITION, h, 1);
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_COLLISION, h, 0);
+                    m_Scripts.m_Log << "CRANE lifting car=" << h << std::endl;
+                    break;
+                }
+                continue;
+            }
+            const int h = crane.vehicle;
+            auto* car = vehicle(h);
+            if (!car || occupied(car) || m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, h))
+            {
+                if (car)
+                    release(h);
+                crane.vehicle = -1;
+                continue;
+            }
+            // SA has no Stories crane controller. Move the actual empty vehicle
+            // up, across the boom and down to the script-supplied drop point.
+            crane.elapsed += dt;
+            const float seconds = crane.elapsed * .001f;
+            const float travel = std::clamp((seconds - 1.5f) / 3.f, 0.f, 1.f);
+            const float lift = std::clamp(std::min(seconds, 6.f - seconds) / 1.5f, 0.f, 1.f);
+            auto at = crane.start + (crane.dropoff - crane.start) * travel;
+            const float base = m_Garages.CrusherDropHeight(crane.dropoff.x, crane.dropoff.y, crane.dropoff.z);
+            const float lower = std::clamp((seconds - 4.5f) / 1.5f, 0.f, 1.f);
+            at.z += 6.f * lift + (base - crane.dropoff.z) * lower;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_COORDINATES, h, at.x, at.y, at.z);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, h,
+                                          crane.heading * 180.f / std::numbers::pi_v<float>);
+            if (seconds < 6.f)
+                continue;
+            // A drop outside the real garage must never count as a crushed car.
+            if (!m_Garages.InsideCrusher(car))
+            {
+                m_Scripts.m_Log << "CRANE rejected car=" << h << " drop=" << at.x << "," << at.y << ","
+                                << at.z << std::endl;
+                release(h);
+                crane.vehicle = -1;
+                continue;
+            }
+            if (seconds < 12.3f)
+                continue;
+            const auto handling = *reinterpret_cast<const u8* const*>(car + VehicleHandling);
+            const unsigned value =
+                handling ? *reinterpret_cast<const unsigned*>(handling + HandlingMonetaryValue) : 0;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_HEALTH, h, sa::tScriptOutput{0});
+            const int reward = int(std::min(125.f, 25.f + float(value) * m_ScriptEngine.GetResult() / 500000.f));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_CAR, h);
+            crane.vehicle = -1;
+            if (m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, h))
+            {
+                release(h);
+                continue;
+            }
+            m_Vehicles.m_Cars.Remove(h);
+            m_Vehicles.m_HealthLimits.erase(h);
+            m_Vehicles.m_Routes.erase(h);
+            crane.crushed = h;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_SCORE, m_Player.m_nPlayer, reward);
+            m_Scripts.m_Log << "CRANE crushed car=" << h << " reward=" << reward << std::endl;
+        }
+    }
+
     CWorld::~CWorld()
     {
+        m_Ferry.DisableFerryPath(0, *this);
+        m_Trains.Clear(*this);
+        m_CutsceneMgr.ReleaseFrameBrief();
         m_Population.Clear();
         CCoronas::ReleaseScriptLights(m_apCoronaTextures);
         RestoreSecurityCamera();
@@ -134,7 +254,7 @@ namespace stories
                 return;
             m_MissionModels.erase(it);
         }
-        if (model != 9)
+        if (!IsVcs() || model != m_ModelInfo.GetModelId(0))
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, model);
     }
 
@@ -216,39 +336,225 @@ namespace stories
         return m_Vehicles.IsValid(m_ScriptEngine, id);
     }
 
+    bool CWorld::IsRestartingAfterDeath() const
+    {
+        using Check = bool(__thiscall*)(void*);
+        return reinterpret_cast<Check>(sa::addr::IsRestartingAfterDeath)(reinterpret_cast<void*>(sa::addr::PlayerPed));
+    }
+
+    bool CWorld::IsRestartingAfterArrest() const
+    {
+        using Check = bool(__thiscall*)(void*);
+        return reinterpret_cast<Check>(sa::addr::IsRestartingAfterArrest)(reinterpret_cast<void*>(sa::addr::PlayerPed));
+    }
+
     void CWorld::CheckDeathArrest()
     {
         auto& vm = m_Scripts.m_VM;
         if (!m_Player.m_bSpawned || m_nMissionFlag < 0 || !vm.m_aScriptSpace.at(m_nMissionFlag).AsInt())
             return;
-        auto info = reinterpret_cast<void*>(sa::addr::PlayerPed);
-        using Check = bool(__thiscall*)(void*);
-        if (!reinterpret_cast<Check>(sa::addr::IsRestartingAfterDeath)(info) &&
-            !reinterpret_cast<Check>(sa::addr::IsRestartingAfterArrest)(info))
+        const bool died = IsRestartingAfterDeath();
+        if (!died && !IsRestartingAfterArrest())
             return;
         for (auto& script : vm.m_Active)
         {
             auto& t = *script;
-            if (t.m_nMissionId < 0 || t.m_bFinished || !t.m_bDeathArrestEnabled || t.m_bDeathArrestExecuted ||
-                t.m_Stack.empty())
+            const auto from = t.m_nCurrentIP;
+            const auto depth = t.m_Stack.size();
+            if (!vm.InterruptForDeathArrest(t, vm.m_aScriptSpace.at(m_nMissionFlag)))
                 continue;
-            // Unwind to the caller of the outermost mission subroutine. The
-            // original HAS_DEATHARREST_BEEN_EXECUTED selects its cleanup path.
-            t.m_nCurrentIP = t.m_Stack.front().ret;
-            t.m_nBase = t.m_Stack.front().base;
-            t.m_Stack.clear();
-            t.m_nLogic = 0;
-            t.m_bDeathArrestExecuted = true;
-            t.m_nWake = 0;
-            vm.m_aScriptSpace.at(m_nMissionFlag) = scm::SCRIPT_VAR(0);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_PRINTS);
-            m_Scripts.m_Log << "DEATH_ARREST mission=" << t.m_nMissionId << "\n" << std::flush;
+            m_Scripts.m_Log << "DEATH_ARREST mission=" << t.m_nMissionId << " cause=" << (died ? "death" : "arrest")
+                            << " depth=" << depth << " from=" << from << " resume=" << t.m_nCurrentIP << "\n"
+                            << std::flush;
             break;
         }
     }
 
+    void CWorld::UpdateStreamedObjects(unsigned dt)
+    {
+        if (dt < m_nPlacementDelay)
+        {
+            m_nPlacementDelay -= dt;
+            return;
+        }
+        // SA retains the original dummy while its active object is streamed in.
+        // Keep the generation-bearing dummy handle in the object's binding.
+        m_nPlacementDelay = 150;
+        const sa::CPlacementPool objects(eElement::Object), dummies(eElement::Dummy);
+        const auto& models = CGameResources::Active().m_Bindings;
+        auto& store = m_ModelInfo.m_Elements;
+        // SA's ambient streaming list covers the stock weapon models. LCS pickups
+        // have independent clumps, and the inventory action also needs the SA model.
+        if (IsLcs() && m_Player.m_bSpawned && IsPedValid(m_Player.m_nActor))
+        {
+            const auto player = GetPosition(m_Player.m_nActor);
+            using namespace sa::addr;
+            const auto request = [](int model)
+            {
+                const auto info = model > 0 ? host::ModelInfo(model) : nullptr;
+                if (info && !*reinterpret_cast<void**>(info + ModelRwObject))
+                    reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(model, 0);
+            };
+            for (const auto& [handle, owner] : m_Pickups.Entries())
+            {
+                const auto* pickup = sa::tPickup::Resolve(handle);
+                if (!pickup || pickup->model < CModelBindings::ExtendedStart)
+                    continue;
+                const CVector pos{pickup->x / 8.f, pickup->y / 8.f, pickup->z / 8.f};
+                if ((pos - player).GetLength() > 60.f)
+                    continue;
+                const auto* binding = store.Find({eElement::Pickup, handle});
+                if (!binding || binding->native != pickup->model)
+                    continue;
+                request(pickup->model);
+                const auto it = models.m_WeaponModels.find(binding->id.source);
+                if (it == models.m_WeaponModels.end() || it->second != pickup->model)
+                    continue;
+                const auto info = host::ModelInfo(pickup->model);
+                if (!info)
+                    continue;
+                const int type = *reinterpret_cast<const int*>(info + WeaponModelType);
+                if (type <= 0 || type > 46)
+                    continue;
+                const auto weapon = reinterpret_cast<const u8*(__cdecl*)(int, int)>(GetWeaponInfo)(type, 1);
+                if (weapon)
+                    request(*reinterpret_cast<const int*>(weapon + WeaponModel));
+            }
+        }
+        for (int i = 0; i < objects.Capacity(); ++i)
+        {
+            const int ref = objects.Handle(i);
+            const auto item = objects.Resolve(ref);
+            if (!item || item[sa::addr::ObjectSource] != 1)
+                continue;
+            const int parent = dummies.HandleOf(*reinterpret_cast<void**>(item + sa::addr::ObjectDummy));
+            auto placement = dummies.Identify(parent, store.Game(), models);
+            if (!placement || placement->native != *reinterpret_cast<uint16_t*>(item + sa::addr::EntityModelOffset))
+                continue;
+            store.Bind({eElement::Dummy, parent}, placement->id.source, placement->native);
+            store.Bind({eElement::Object, ref, parent + 1}, placement->id.source, placement->native);
+        }
+    }
+
+    void CWorld::ObservePickupRewards()
+    {
+        if (!m_Player.m_bSpawned || !IsPedValid(m_Player.m_nActor))
+            return;
+        // IsPickUpPickedUp clears the matched entry. Observe SA's collection
+        // buffer without consuming it or giving ammo a second time.
+        const auto events = reinterpret_cast<const int*>(sa::addr::CollectedPickups);
+        for (unsigned i = 0; i < m_ObservedPickups.size(); ++i)
+        {
+            const int ref = events[i];
+            if (std::exchange(m_ObservedPickups[i], ref) == ref || !ref || !m_Pickups.Contains(ref))
+                continue;
+            const auto* pickup = m_ModelInfo.m_Elements.Find({eElement::Pickup, ref});
+            if (!pickup)
+                continue;
+            int source = -1;
+            for (const auto& [id, weapon] : m_ModelInfo.m_SourceWeapons)
+            {
+                if (weapon.model < 0)
+                    continue;
+                if (pickup->id.source != weapon.model &&
+                    !(IsVcs() && pickup->id.source < 0 && m_ModelInfo.GetModelId(weapon.model) == pickup->native))
+                    continue;
+                if (source != -1)
+                {
+                    source = -1; // Shared asset, no unique source identity.
+                    break;
+                }
+                source = id;
+            }
+            if (source <= 0)
+                continue;
+            const int native = IsVcs() ? CWeapon::ToNative(source) : CWeapon::FromLiberty(source);
+            const int slot = m_ModelInfo.RecordWeapon(m_Player.m_nActor, native, source);
+            if (slot >= 0)
+                m_Scripts.m_Log << "PICKUP collected=" << ref << " source=" << source << " slot=" << slot << "\n";
+        }
+    }
+
+    void CWorld::UpdateElementBindings()
+    {
+        using namespace sa::addr;
+        auto& store = m_ModelInfo.m_Elements;
+        if (m_Player.m_bSpawned && m_Player.m_nActor >= 0 &&
+            !store.Source({eElement::Player, 0}, m_Player.m_nActor))
+            store.Bind({eElement::Player, 0}, 0, m_Player.m_nActor);
+        const sa::CPlacementPool dummies(eElement::Dummy);
+        store.Sweep([&](CElementStore::tInstance instance, const CElementStore::tBinding& binding)
+        {
+            const int handle = instance.handle;
+            switch (instance.kind)
+            {
+            case eElement::Weapon:
+            {
+                auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(handle);
+                if (!ped || unsigned(instance.slot) >= 13 ||
+                    *reinterpret_cast<int*>(ped + PedWeapons + instance.slot * WeaponSize) != binding.native)
+                    return false;
+                if (instance.slot == ped[PedActiveWeaponSlot])
+                    m_ModelInfo.RefreshWeapon(handle, binding.id.source);
+                return true;
+            }
+            case eElement::Player:
+                return m_Player.m_bSpawned && m_Player.m_nActor == binding.native;
+            case eElement::Pickup:
+            {
+                if (!m_Pickups.Contains(handle))
+                    return false;
+                const int visual = m_ModelInfo.GetPickupVisual(binding.id.source, binding.native);
+                if (visual >= 0)
+                {
+                    const auto pickup = sa::tPickup::Resolve(handle);
+                    if (pickup && pickup->model == binding.native && pickup->ApplyVisual(visual))
+                        m_Scripts.m_Log << "PICKUP visual=" << visual << " source=" << binding.id.source
+                                        << " effect=" << binding.native << " handle=" << handle << "\n";
+                }
+                return true;
+            }
+            case eElement::Projectile:
+                return binding.launch && CWeapon::ProjectileAlive(handle, binding.native, binding.launch->expires);
+            case eElement::Dummy:
+            {
+                auto entity = dummies.Resolve(handle);
+                return entity && *reinterpret_cast<uint16_t*>(entity + EntityModelOffset) == binding.native;
+            }
+            case eElement::Ped:
+            case eElement::Object:
+            case eElement::Vehicle:
+            {
+                const auto lookup = instance.kind == eElement::Ped ? GetPed :
+                                    instance.kind == eElement::Object ? GetObjectFromPool : GetVehicle;
+                auto entity = reinterpret_cast<u8*(__cdecl*)(int)>(lookup)(handle);
+                if (entity && instance.kind == eElement::Object && instance.slot > 0 &&
+                    dummies.HandleOf(*reinterpret_cast<void**>(entity + ObjectDummy)) != instance.slot - 1)
+                    return false;
+                return entity && *reinterpret_cast<uint16_t*>(entity + EntityModelOffset) == binding.native;
+            }
+            default:
+                return true;
+            }
+        });
+    }
+
     void CWorld::Process(unsigned dt, bool restored)
     {
+        if (IsLcs())
+        {
+            const bool onMission = m_nMissionFlag >= 0 && m_Scripts.m_VM.m_aScriptSpace.at(m_nMissionFlag).AsInt();
+            for (const int id : m_Markers.SetOnMission(onMission))
+            {
+                const int display = onMission ? 0 : 2;
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, id, display);
+                m_Scripts.m_Log << "RADAR contact=" << id << " display=" << display << std::endl;
+            }
+        }
+        ObservePickupRewards();
+        UpdateElementBindings();
+        UpdateStreamedObjects(dt);
         if (m_nFrozenPedZoom >= 0)
             *reinterpret_cast<int*>(sa::addr::PedZoom) = m_nFrozenPedZoom;
         if (m_nRemoteCar >= 0 && GetRemoteVehicle() != m_nRemoteCar)
@@ -265,16 +571,21 @@ namespace stories
                 *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds);
         m_Hud.Process(dt, m_bHudHidden || m_CutsceneMgr.m_bPlaying || !m_bHandedOff);
         m_PathFind.UpdateBridge(dt);
-        m_Ferry.Process(dt);
+        if (IsLcs() && restored)
+            m_Trains.Process(*this, dt);
+        m_Ferry.Process(*this, dt);
         m_DollarParticle.Process(dt);
+        ProcessParticleEmitters();
         for (const auto& [id, light] : m_Markers.Coronas())
             CCoronas::RegisterScriptLight(reinterpret_cast<uintptr_t>(&light), light.position, light.size,
                                           m_apCoronaTextures[light.texture], light.flare, light.red, light.green,
                                           light.blue);
         m_Vehicles.Process(*this, dt);
+        if (!m_Cranes.empty())
+            ProcessCranes(dt);
         m_Winch.Process(*this);
         m_Objects.ProcessAttachments();
-        m_Objects.UpdateScenery(m_nArea, dt, m_Scripts.m_Log);
+        m_Objects.UpdateScenery(m_nArea, m_nSharedArea, dt, m_Scripts.m_Log);
         m_Peds.ProcessCombat(*this, m_Scripts.m_VM.m_nClock);
         if (m_Player.m_bSpawned && IsPedValid(m_Player.m_nActor))
         {
@@ -283,7 +594,7 @@ namespace stories
                 m_FerrisWheel.Process(*this, position, dt);
             m_Zones.Update(*this, position);
             // Scripts can lock the pad and still request traffic in the active exterior.
-            if (IsVcs() && restored && m_bControlReady && !m_nArea && !m_CutsceneMgr.m_bPlaying)
+            if (restored && m_bControlReady && CanSeeOutside() && !m_CutsceneMgr.m_bPlaying)
                 m_Population.Process(*this, position);
             else
                 m_Population.Clear();
@@ -294,13 +605,14 @@ namespace stories
             m_Population.Clear();
             m_Radio.UpdateZone(nullptr);
         }
-        if (m_Rubbish.m_bVisible && !m_nArea && !m_CutsceneMgr.m_bPlaying && m_Player.m_bSpawned)
+        if (m_Rubbish.m_bVisible && CanSeeOutside() && !m_CutsceneMgr.m_bPlaying && m_Player.m_bSpawned)
             m_Rubbish.Process(GetPosition(m_Player.m_nActor), dt);
         m_Camera.Process(m_ScriptEngine, m_Scripts.m_VM.m_nClock);
     }
 
     void CWorld::RestoreShells()
     {
+        RestoreSharedArea();
         for (auto [item, mask] : m_HiddenShells)
             item[0x1c] = (item[0x1c] & ~0x81u) | mask;
         m_HiddenShells.clear();
@@ -320,7 +632,10 @@ namespace stories
         for (int k = 0; k < size; ++k)
         {
             auto item = base + k * 0x38;
-            if ((flags[k] & 128) || item[0x2f] != area || *reinterpret_cast<uint16_t*>(item + 0x22) != slot)
+            if ((flags[k] & 128) || *reinterpret_cast<uint16_t*>(item + 0x22) != slot)
+                continue;
+            if (item[sa::addr::EntityAreaOffset] != area &&
+                !(area == m_nSharedArea && m_SharedEntities.contains({eElement::Building, (k << 8) | flags[k]})))
                 continue;
             auto matrix = *reinterpret_cast<u8**>(item + 0x14);
             CVector p;
@@ -386,10 +701,22 @@ namespace stories
                         << std::flush;
     }
 
+    static void RestoreDoorHeading(CEntryExitManager::Gate& route, const CEntryExitManager::Gate& target)
+    {
+        const float angle = target.yaw * .0174532925f;
+        const CVector outward{-std::sin(angle), std::cos(angle), 0.f};
+        if ((route.land - target.entry + outward * 2.f).GetLength() < .001f &&
+            std::abs(std::remainder(route.heading - target.yaw - 180.f, 360.f)) < .001f)
+        {
+            route.land = target.entry + outward * 2.f;
+            route.heading = target.yaw;
+        }
+    }
+
     void CWorld::LoadWorld()
     {
-        std::ifstream f(m_Root / "data/maps/rooms.tsv"), e(m_Root / "data/maps/enex.tsv");
-        std::ifstream shellFile(m_Root / "data/maps/shells.tsv");
+        std::ifstream f(ResourcePath("ROOMS")), e(ResourcePath("ENEX"));
+        std::ifstream shellFile(ResourcePath("SHELLS"));
         Shell s;
         while (shellFile >> s.area >> s.slot >> s.position.x >> s.position.y >> s.position.z)
             m_Shells.push_back(s);
@@ -401,8 +728,37 @@ namespace stories
             m_Rooms[{hash, state}] = a;
         while (e >> g.name >> g.from >> g.entry.x >> g.entry.y >> g.entry.z >> g.width >> g.depth >> g.yaw >>
                g.to >> g.land.x >> g.land.y >> g.land.z >> g.heading)
-            m_EntryExitMgr.m_Gates.push_back(g);
+        {
+            auto& gates = m_EntryExitMgr.m_Gates;
+            // Only migrate the exact two-metre offset emitted by the old
+            // converter. Leave hand-authored coordinates and headings intact.
+            if (!g.to && !gates.empty())
+            {
+                auto& street = gates.back();
+                if (!street.from && street.to == g.from && street.name == g.name)
+                {
+                    RestoreDoorHeading(g, street);
+                    // Nearby paired doors use script headings on both sides.
+                    // Remote shop templates use a model marker facing the wall.
+                    const auto separation = street.entry - g.entry;
+                    if (std::hypot(separation.x, separation.y) < 64.f)
+                        RestoreDoorHeading(street, g);
+                }
+            }
+            gates.push_back(g);
+        }
         Require(!m_Rooms.empty() && !m_EntryExitMgr.m_Gates.empty() && e.eof(), "invalid VCS world metadata");
+        // The PS2 mall and reusable shop sets are separate stages. Do not
+        // expose the unrelated street above or below their remote landings.
+        for (const auto& gate : m_EntryExitMgr.m_Gates)
+            if (!gate.from && gate.to && (gate.entry - gate.land).GetLength() > 64.f)
+                m_DetachedAreas.insert(gate.to);
+        // Alternate states of a staged building share the same swap key.
+        for (const auto& [key, room] : m_Rooms)
+            if (m_DetachedAreas.contains(room.area))
+                for (const auto& [other, variant] : m_Rooms)
+                    if (key.first == other.first)
+                        m_DetachedAreas.insert(variant.area);
         SwapShells(0, {});
         m_Scripts.m_Log << "WORLD swaps=" << m_Rooms.size() << " enex=" << m_EntryExitMgr.m_Gates.size() / 2;
         for (auto addr : {sa::addr::BuildingPool, sa::addr::ObjectPool, sa::addr::DummyPool})
@@ -423,12 +779,110 @@ namespace stories
         m_Scripts.m_Log << "\n" << std::flush;
     }
 
+    // SA considers area 13 visible in every scene. Only assign it to
+    // members of the active room, never to the entire exterior IPL.
+    static constexpr int SharedEntityArea = 13;
+
+    bool CWorld::CanSeeOutside() const
+    {
+        return *reinterpret_cast<const int*>(sa::addr::CurrentArea) == 0;
+    }
+
+    int CWorld::EntityArea(eElement kind, int handle, int area)
+    {
+        if (!m_nSharedArea || area != m_nSharedArea)
+            return area;
+        m_SharedEntities.insert({kind, handle});
+        return SharedEntityArea;
+    }
+
+    void CWorld::RestoreSharedArea()
+    {
+        if (!m_nSharedArea)
+            return;
+        const sa::CPlacementPool buildings(eElement::Building), dummies(eElement::Dummy), objects(eElement::Object);
+        for (const auto& entry : m_SharedEntities)
+        {
+            // Resolve generation-bearing handles again. A script may have
+            // deleted the original actor or object and reused its pool slot.
+            u8* item = nullptr;
+            switch (entry.kind)
+            {
+            case eElement::Building: item = buildings.Resolve(entry.handle); break;
+            case eElement::Dummy: item = dummies.Resolve(entry.handle); break;
+            case eElement::Object: item = objects.Resolve(entry.handle); break;
+            case eElement::Ped:
+                item = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(entry.handle);
+                break;
+            default: break;
+            }
+            if (item && item[sa::addr::EntityAreaOffset] == SharedEntityArea)
+                item[sa::addr::EntityAreaOffset] = u8(m_nSharedArea);
+        }
+        if (IsLcs())
+            m_Buildings.SetInteriorView(false);
+        m_SharedEntities.clear();
+        m_nSharedArea = 0;
+    }
+
+    int CWorld::ApplySceneArea(int id)
+    {
+        using namespace sa::addr;
+        RestoreSharedArea();
+        // LCS swaps already use shared IPL cells. VCS supplies separate
+        // room IPLs and SwapShells removes only the matching closed facade.
+        const bool shared = id > 0 && id != SharedEntityArea &&
+                            (IsLcs() || (!m_DetachedAreas.contains(id) &&
+                                          std::any_of(m_Shells.begin(), m_Shells.end(),
+                                                      [id](const Shell& s) { return s.area == id; })));
+        if (shared)
+        {
+            m_nSharedArea = id;
+            if (IsLcs())
+                m_Buildings.SetInteriorView(true);
+            const auto include = [&](eElement kind, int handle, u8* item)
+            {
+                if (item && item[EntityAreaOffset] == id)
+                    item[EntityAreaOffset] = u8(EntityArea(kind, handle, id));
+            };
+            for (auto kind : {eElement::Building, eElement::Dummy, eElement::Object})
+            {
+                if (IsLcs() && kind != eElement::Object)
+                    continue;
+                const sa::CPlacementPool pool(kind);
+                for (int i = 0; i < pool.Capacity(); ++i)
+                {
+                    const int handle = pool.Handle(i);
+                    include(kind, handle, pool.Resolve(handle));
+                }
+            }
+            // Actors can be created before the player is warped into the room.
+            if (auto pool = *reinterpret_cast<u8**>(PedPool))
+            {
+                const int count = *reinterpret_cast<const int*>(pool + PoolCapacity);
+                const auto slots = *reinterpret_cast<const u8**>(pool + PoolFlags);
+                Require(count > 0 && count < 500000 && slots, "ped pool");
+                for (int i = 0; i < count; ++i)
+                {
+                    const int handle = (i << 8) | slots[i];
+                    if (!(slots[i] & 128) && handle != m_Player.m_nActor)
+                        include(eElement::Ped, handle, reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(handle));
+                }
+            }
+        }
+        const int hostArea = shared ? 0 : id;
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_AREA_VISIBLE, hostArea);
+        if (m_Player.m_bSpawned)
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, m_Player.m_nActor, hostArea);
+        m_Scripts.m_Log << "SCENE room=" << id << " host=" << hostArea << " shared=" << m_SharedEntities.size()
+                        << "\n";
+        return hostArea;
+    }
+
     void CWorld::SetVisibleArea(int id)
     {
         m_nArea = id;
-        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_AREA_VISIBLE, id);
-        if (m_Player.m_bSpawned)
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, m_Player.m_nActor, id);
+        ApplySceneArea(id);
     }
 
     void CWorld::SelectArea(int id, CVector at)
@@ -504,7 +958,7 @@ namespace stories
 
     int CWorld::GetActiveArea(CVector at) const
     {
-        if (!IsVcs())
+        if (IsLcs())
             return m_nArea;
         // A swap may precede a warp from outside the room's bounds. Resolve
         // the destination against active shells, including actors created before the player.
@@ -594,7 +1048,7 @@ namespace stories
     {
         // US 0x3D0424 (create car), 0x3D0EE8 (move car), 0x412B54 (move ped), 0x416AD8 (exit car).
         // These commands retain negative interior heights between the sentinels.
-        if (!IsVcs() && p.z <= -100.f)
+        if (IsLcs() && p.z <= -100.f)
         {
             // The SA 2D query returns 20 even when nothing was hit. A title
             // transition can leave only interior collision in memory.
@@ -694,6 +1148,39 @@ namespace stories
     {
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_DISPLAY_RADAR,
                                       int(!m_bHudHidden && !m_bRadarHidden && !m_bInteriorRadarHidden));
+    }
+
+    void CWorld::SampleWeaponUse()
+    {
+        using namespace sa::addr;
+        // SA can select another slot during the same update that consumes
+        // the detonator. Keep the actual discharge visible for one SCM tick.
+        const bool ready = m_bDetonatorReady;
+        m_bDetonatorReady = false;
+        if (!m_Player.m_bSpawned)
+            return;
+        const auto ped = reinterpret_cast<const u8*(__cdecl*)(int)>(GetPed)(m_Player.m_nActor);
+        if (!ped)
+            return;
+        const auto gun = ped + PedWeapons + DetonatorSlot * WeaponSize;
+        if (*reinterpret_cast<const int*>(gun) != WeaponDetonator)
+            return;
+        const auto ammo = *reinterpret_cast<const u32*>(gun + WeaponTotalAmmo);
+        const auto state = *reinterpret_cast<const u32*>(gun + WeaponState);
+        m_bDetonatorReady = ped[PedActiveWeaponSlot] == DetonatorSlot && ammo > 0;
+        if (ready && !ammo && (state == WeaponFiring || state == WeaponEmpty))
+        {
+            m_bDetonatorUsed = true;
+            m_Scripts.m_Log << "WEAPON detonator discharged actor=" << m_Player.m_nActor << std::endl;
+        }
+    }
+
+    int CWorld::CurrentWeaponType(int actor)
+    {
+        if (m_bDetonatorUsed && actor == m_Player.m_nActor)
+            return sa::addr::WeaponDetonator;
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CURRENT_CHAR_WEAPON, actor, sa::tScriptOutput{0});
+        return m_ScriptEngine.GetResult();
     }
 
     void CWorld::BeginPadFrame()

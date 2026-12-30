@@ -8,6 +8,7 @@ namespace stories::scm
 namespace stories
 {
     class CCutsceneMgr;
+    struct tMissionDisplay;
 }
 namespace stories::host::probe
 {
@@ -17,8 +18,9 @@ namespace stories::host::probe
     void TraceAnimation(const CCutsceneMgr&);
     void TraceWheels(int handle, unsigned ms);
     void TestTrails(unsigned frame);
+    bool SampleMissionDisplay(tMissionDisplay& display);
     void TestTitleSwitch(bool pause);
-    extern bool enabled;
+    extern bool enabled, nativeReference;
     extern unsigned requested;
     void Capture(IDirect3DSurface9*, IDirect3DDevice9*);
     void Install();

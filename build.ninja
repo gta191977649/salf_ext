@@ -246,6 +246,11 @@ build build/disc_model_test.exe: link build/obj/tests/Integration/DiscModelTest.
     build/obj/src/Installer/IsoReader.o $
     build/obj/src/Installer/ModelArchive.o $
     build/obj/src/Installer/DiscConversion.o $
+    build/obj/src/Installer/PackageLocator.o $
+    build/obj/src/Streaming/ModelBindings.o $
+    build/obj/src/Streaming/HandlingDataMgr.o $
+    build/obj/src/Core/GameResources.o $
+    build/obj/src/Core/ResourceManifest.o $
     build/obj/src/Installer/ModelGeometry.o $
     build/librw_stories.a $
     build/obj/src/Installer/AnimationConverter.o $
@@ -278,8 +283,19 @@ build build/obj/src/Animation/AnimMgr.o: cxx src/Animation/AnimMgr.cpp
 build build/obj/src/Animation/FacialAnimation.o: cxx src/Animation/FacialAnimation.cpp
 build build/obj/src/Audio/Adpcm.o: cxx src/Audio/Adpcm.cpp
 build build/obj/src/Audio/Audio.o: cxx src/Audio/Audio.cpp
+build build/obj/src/Platform/SA/StreamingDecoder.o: cxx src/Platform/SA/StreamingDecoder.cpp
+build build/obj/src/Platform/SA/Radio.o: cxx src/Platform/SA/Radio.cpp
+build build/obj/src/Platform/SA/OnscreenTimer.o: cxx src/Platform/SA/OnscreenTimer.cpp
+build build/obj/src/Audio/RadioTrackManager.o: cxx src/Audio/RadioTrackManager.cpp
+build build/obj/src/Audio/RadioCatalog.o: cxx src/Audio/RadioCatalog.cpp
+build build/obj/src/Audio/StoriesDecoder.o: cxx src/Audio/StoriesDecoder.cpp
 build build/obj/src/Audio/ScriptSound.o: cxx src/Audio/ScriptSound.cpp
 build build/obj/src/Core/FileMgr.o: cxx src/Core/FileMgr.cpp
+build build/obj/src/Installer/PackageLocator.o: cxx src/Installer/PackageLocator.cpp
+build build/obj/src/Streaming/ModelBindings.o: cxx src/Streaming/ModelBindings.cpp
+build build/obj/src/Streaming/HandlingDataMgr.o: cxx src/Streaming/HandlingDataMgr.cpp
+build build/obj/src/Core/GameResources.o: cxx src/Core/GameResources.cpp
+build build/obj/src/Core/ResourceManifest.o: cxx src/Core/ResourceManifest.cpp
 build build/obj/src/Core/Game.o: cxx src/Core/Game.cpp
 build build/obj/src/Core/General.o: cxx src/Core/General.cpp
 build build/obj/src/Core/Vector.o: cxx src/Core/Vector.cpp
@@ -292,6 +308,8 @@ build build/obj/src/Debug/DebugLog.o: cxx src/Debug/DebugLog.cpp
 build build/obj/src/Debug/FrameCounter.o: cxx src/Debug/FrameCounter.cpp
 build build/obj/src/Debug/Console.o: cxx src/Debug/Console.cpp
 build build/obj/src/Debug/DebugMenu.o: cxx src/Debug/DebugMenu.cpp
+build build/obj/src/Debug/DebugVehicle.o: cxx src/Debug/DebugVehicle.cpp
+build build/obj/src/Debug/Trainer.o: cxx src/Debug/Trainer.cpp
 build build/obj/src/Entities/Object.o: cxx src/Entities/Object.cpp
 build build/obj/src/Entities/Ped.o: cxx src/Entities/Ped.cpp
 build build/obj/src/Entities/Vehicle.o: cxx src/Entities/Vehicle.cpp
@@ -345,6 +363,8 @@ build build/obj/src/Platform/SA/TxdStore.o: cxx src/Platform/SA/TxdStore.cpp
 build build/obj/src/Platform/SA/Clump.o: cxx src/Platform/SA/Clump.cpp
 build build/obj/src/Platform/SA/CutsceneObject.o: cxx src/Platform/SA/CutsceneObject.cpp
 build build/obj/src/Platform/SA/Host.o: cxx src/Platform/SA/Host.cpp
+build build/obj/src/Audio/VehicleAudioEntity.o: cxx src/Audio/VehicleAudioEntity.cpp
+build build/obj/src/Platform/SA/VehicleAudio.o: cxx src/Platform/SA/VehicleAudio.cpp
 build build/obj/src/Platform/SA/GameAudio.o: cxx src/Platform/SA/GameAudio.cpp
 build build/obj/src/Platform/SALF/DLCManager.o: cxx src/Platform/SALF/DLCManager.cpp
 build build/obj/src/Renderer/Radar.o: cxx src/Renderer/Radar.cpp
@@ -369,6 +389,8 @@ build shaders: phony build/generated/Shader/BuildingShaders.h build/generated/Sh
 build build/obj/src/Renderer/WaterLevel.o: cxx src/Renderer/WaterLevel.cpp
 build build/obj/src/Platform/SA/EntityLights.o: cxx src/Platform/SA/EntityLights.cpp
 build build/obj/src/Renderer/EntityLights.o: cxx src/Renderer/EntityLights.cpp
+build build/obj/src/Platform/SA/PlacementPool.o: cxx src/Platform/SA/PlacementPool.cpp
+build build/obj/src/Platform/SA/Pickup.o: cxx src/Platform/SA/Pickup.cpp
 build build/obj/src/Platform/SA/WaterRender.o: cxx src/Platform/SA/WaterRender.cpp
 build build/obj/src/Renderer/PedLighting.o: cxx src/Renderer/PedLighting.cpp
 build build/obj/src/Platform/SA/PedDamage.o: cxx src/Platform/SA/PedDamage.cpp
@@ -386,6 +408,7 @@ build build/obj/src/Renderer/Clouds.o: cxx src/Renderer/Clouds.cpp
 build build/obj/src/Renderer/Coronas.o: cxx src/Renderer/Coronas.cpp
 build build/obj/src/Renderer/PostEffects.o: cxx src/Renderer/PostEffects.cpp | build/generated/Shader/PostEffectsShaders.h
   flags = $flags -Ibuild/generated
+build build/obj/src/Renderer/GraphicsSettings.o: cxx src/Renderer/GraphicsSettings.cpp
 build build/obj/src/Renderer/TimeCycle.o: cxx src/Renderer/TimeCycle.cpp
 build build/obj/src/Renderer/Weather.o: cxx src/Renderer/Weather.cpp
 build build/obj/src/SaveGame/GameStorage.o: cxx src/SaveGame/GameStorage.cpp
@@ -416,6 +439,10 @@ build build/obj/tests/InGame/ScriptDiagnostic.o: cxx tests/InGame/ScriptDiagnost
 build build/obj/src/Scripts/ScriptCommands.o: cxx src/Scripts/ScriptCommands.cpp
 build build/obj/src/Scripts/ScriptImage.o: cxx src/Scripts/ScriptImage.cpp
 build build/obj/src/Scripts/ScriptMarkers.o: cxx src/Scripts/ScriptMarkers.cpp
+build build/obj/src/Entities/ElementStore.o: cxx src/Entities/ElementStore.cpp
+build build/obj/src/Entities/Stats.o: cxx src/Entities/Stats.cpp
+build build/obj/src/Entities/Boat.o: cxx src/Entities/Boat.cpp
+build build/obj/src/Entities/BoatRider.o: cxx src/Entities/BoatRider.cpp
 build build/obj/src/Streaming/ModelInfo.o: cxx src/Streaming/ModelInfo.cpp
 build build/obj/src/Streaming/ModelStore.o: cxx src/Streaming/ModelStore.cpp
 build build/obj/src/Streaming/Streaming.o: cxx src/Streaming/Streaming.cpp
@@ -425,6 +452,10 @@ build build/obj/src/Renderer/DollarParticle.o: cxx src/Renderer/DollarParticle.c
 build build/obj/src/World/Rubbish.o: cxx src/World/Rubbish.cpp
 build build/obj/src/World/Building.o: cxx src/World/Building.cpp
 build build/obj/src/Entities/Ferry.o: cxx src/Entities/Ferry.cpp
+build build/obj/src/Entities/Train.o: cxx src/Entities/Train.cpp
+build build/obj/src/Entities/TransitRoute.o: cxx src/Entities/TransitRoute.cpp
+build build/obj/src/Platform/SA/PlayerRules.o: cxx src/Platform/SA/PlayerRules.cpp
+build build/obj/src/Platform/SA/Transit.o: cxx src/Platform/SA/Transit.cpp
 build build/obj/src/World/FerrisWheel.o: cxx src/World/FerrisWheel.cpp
 build build/obj/src/World/Winch.o: cxx src/World/Winch.cpp
 build build/obj/src/World/PathFind.o: cxx src/World/PathFind.cpp
@@ -440,8 +471,11 @@ build build/obj/tests/InGame/SceneTest.o: cxx tests/InGame/SceneTest.cpp
 build build/obj/tests/InGame/Probe.o: cxx tests/InGame/Probe.cpp
 build build/obj/tests/InGame/SaveTest.o: cxx tests/InGame/SaveTest.cpp
 build build/obj/tests/InGame/TrafficTest.o: cxx tests/InGame/TrafficTest.cpp
+build build/obj/tests/InGame/PlayerRulesTest.o: cxx tests/InGame/PlayerRulesTest.cpp
+build build/obj/tests/InGame/TransitTest.o: cxx tests/InGame/TransitTest.cpp
 build build/obj/tests/InGame/SmokeTest.o: cxx tests/InGame/SmokeTest.cpp
 build build/obj/tests/InGame/WeatherTest.o: cxx tests/InGame/WeatherTest.cpp
+build build/obj/tests/InGame/BoatTest.o: cxx tests/InGame/BoatTest.cpp
 build build/obj/tests/InGame/WorldTest.o: cxx tests/InGame/WorldTest.cpp
 build build/obj/tests/InGame/ModelInfoTest.o: cxx tests/InGame/ModelInfoTest.cpp
 build build/obj/tests/Integration/InstallerTest.o: cxx tests/Integration/InstallerTest.cpp
@@ -451,7 +485,7 @@ build build/post_effects_test.exe: link build/obj/tests/Integration/PostEffectsT
     build/obj/tests/Integration/MeshRenderTest.o build/obj/src/Renderer/PipelineCommon.o $
     build/obj/src/Renderer/CarFXRenderer.o build/obj/src/Renderer/CustomBuildingRenderer.o $
     build/obj/src/Renderer/PostEffects.o build/obj/src/Renderer/Clouds.o build/obj/src/Renderer/Coronas.o $
-    build/obj/src/Renderer/TimeCycle.o build/obj/src/Core/General.o
+    build/obj/src/Renderer/GraphicsSettings.o build/obj/src/Renderer/TimeCycle.o build/obj/src/Core/General.o
   libs = -ld3d9 -lbcrypt
 rule test_post_effects
   command = build/post_effects_test.exe
@@ -480,6 +514,12 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Core/Vector.o $
     build/obj/src/Audio/Adpcm.o $
     build/obj/src/Audio/Audio.o $
+    build/obj/src/Platform/SA/StreamingDecoder.o $
+    build/obj/src/Platform/SA/Radio.o $
+    build/obj/src/Platform/SA/OnscreenTimer.o $
+    build/obj/src/Audio/RadioTrackManager.o $
+    build/obj/src/Audio/RadioCatalog.o $
+    build/obj/src/Audio/StoriesDecoder.o $
     build/obj/src/Audio/ScriptSound.o $
     build/obj/src/Core/FileMgr.o $
     build/obj/src/Core/Game.o $
@@ -493,9 +533,12 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Debug/FrameCounter.o $
     build/obj/src/Debug/Console.o $
     build/obj/src/Debug/DebugMenu.o $
+    build/obj/src/Debug/DebugVehicle.o $
+    build/obj/src/Debug/Trainer.o $
     build/obj/src/Entities/Object.o $
     build/obj/src/Entities/Ped.o $
     build/obj/src/Entities/Vehicle.o $
+    build/obj/src/Entities/BoatRider.o $
     build/obj/src/Entities/Weapon.o $
     build/obj/src/Frontend/Frontend.o $
     build/obj/src/Frontend/LoadingScreen.o $
@@ -511,6 +554,11 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Installer/IsoReader.o $
     build/obj/src/Installer/ModelArchive.o $
     build/obj/src/Installer/DiscConversion.o $
+    build/obj/src/Installer/PackageLocator.o $
+    build/obj/src/Streaming/ModelBindings.o $
+    build/obj/src/Streaming/HandlingDataMgr.o $
+    build/obj/src/Core/GameResources.o $
+    build/obj/src/Core/ResourceManifest.o $
     build/obj/src/Installer/ModelGeometry.o $
     build/librw_stories.a $
     build/obj/src/Installer/AnimationConverter.o $
@@ -536,6 +584,8 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Platform/SA/Clump.o $
     build/obj/src/Platform/SA/CutsceneObject.o $
     build/obj/src/Platform/SA/Host.o $
+    build/obj/src/Audio/VehicleAudioEntity.o $
+    build/obj/src/Platform/SA/VehicleAudio.o $
     build/obj/src/Platform/SA/GameAudio.o $
     build/obj/src/Platform/SALF/DLCManager.o $
     build/obj/src/Renderer/Radar.o $
@@ -548,6 +598,8 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Renderer/WaterLevel.o $
     build/obj/src/Platform/SA/EntityLights.o $
     build/obj/src/Renderer/EntityLights.o $
+    build/obj/src/Platform/SA/PlacementPool.o $
+    build/obj/src/Platform/SA/Pickup.o $
     build/obj/src/Platform/SA/WaterRender.o $
     build/obj/src/Renderer/PedLighting.o $
     build/obj/src/Platform/SA/PedDamage.o $
@@ -561,6 +613,7 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Platform/SA/VehicleRender.o $
     build/obj/src/Renderer/Clouds.o $
     build/obj/src/Renderer/Coronas.o $
+    build/obj/src/Renderer/GraphicsSettings.o $
     build/obj/src/Renderer/TimeCycle.o $
     build/obj/src/Renderer/Weather.o $
     build/obj/src/SaveGame/GameStorage.o $
@@ -589,6 +642,9 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Scripts/ScriptFormat.o $
     build/obj/src/Scripts/ScriptImage.o $
     build/obj/src/Scripts/ScriptMarkers.o $
+    build/obj/src/Entities/ElementStore.o $
+    build/obj/src/Entities/Stats.o $
+    build/obj/src/Entities/Boat.o $
     build/obj/src/Streaming/ModelInfo.o $
     build/obj/src/Streaming/ModelStore.o $
     build/obj/src/Streaming/Streaming.o $
@@ -598,6 +654,10 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/World/Rubbish.o $
     build/obj/src/World/Building.o $
     build/obj/src/Entities/Ferry.o $
+    build/obj/src/Entities/Train.o $
+    build/obj/src/Entities/TransitRoute.o $
+    build/obj/src/Platform/SA/PlayerRules.o $
+    build/obj/src/Platform/SA/Transit.o $
     build/obj/src/World/FerrisWheel.o $
     build/obj/src/World/Winch.o $
     build/obj/src/World/PathFind.o $
@@ -613,8 +673,11 @@ build build/SALF.STORIES.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/tests/InGame/Probe.o $
     build/obj/tests/InGame/SaveTest.o $
     build/obj/tests/InGame/TrafficTest.o $
+    build/obj/tests/InGame/PlayerRulesTest.o $
+    build/obj/tests/InGame/TransitTest.o $
     build/obj/tests/InGame/SmokeTest.o $
     build/obj/tests/InGame/WeatherTest.o $
+    build/obj/tests/InGame/BoatTest.o $
     build/obj/tests/InGame/WorldTest.o $
     build/obj/tests/InGame/ModelInfoTest.o $
     build/obj/imgui/imgui.o $
@@ -668,6 +731,7 @@ rule verify_stories
 build test-stories: verify_stories build/story_test.exe
 
 build build/check_assets.exe: link build/obj/tests/Integration/InstallerTest.o $
+    build/obj/src/Audio/VehicleAudioEntity.o $
     build/obj/src/Installer/LcsInstaller.o $
     build/obj/src/Cutscenes/CutsceneAssets.o $
     build/obj/src/Cutscenes/CutsceneData.o $
@@ -690,6 +754,12 @@ build build/check_assets.exe: link build/obj/tests/Integration/InstallerTest.o $
     build/obj/src/Installer/IsoReader.o $
     build/obj/src/Installer/ModelArchive.o $
     build/obj/src/Installer/DiscConversion.o $
+    build/obj/src/Installer/Overrides.o $
+    build/obj/src/Installer/PackageLocator.o $
+    build/obj/src/Streaming/ModelBindings.o $
+    build/obj/src/Streaming/HandlingDataMgr.o $
+    build/obj/src/Core/GameResources.o $
+    build/obj/src/Core/ResourceManifest.o $
     build/obj/src/Installer/ModelGeometry.o $
     build/librw_stories.a $
     build/obj/src/Installer/AnimationConverter.o $
@@ -717,6 +787,7 @@ build build/call_test.exe: link build/obj/tests/Unit/CallTest.o $
     build/obj/src/Animation/AnimMgr.o $
     build/obj/src/Renderer/EntityLights.o $
     build/obj/src/Platform/SA/PathNetwork.o $
+    build/obj/src/Entities/TransitRoute.o $
     build/obj/src/World/PathFind.o $
     build/obj/src/Debug/DebugFeed.o $
     build/obj/src/Debug/DebugLog.o $
@@ -742,6 +813,9 @@ build build/call_test.exe: link build/obj/tests/Unit/CallTest.o $
   libs = -lbcrypt
 
 build build/save_test.exe: link build/obj/tests/Unit/SaveTest.o $
+    build/obj/src/Entities/ElementStore.o $
+    build/obj/src/Entities/Stats.o $
+    build/obj/src/Entities/Boat.o $
     build/obj/src/Frontend/SavePageInput.o $
     build/obj/src/Core/FileMgr.o $
     build/obj/src/Core/General.o $
@@ -761,8 +835,17 @@ build build/headers/Animation/AnimBlendAssociation.h.ok: check_header src/Animat
 build build/headers/Animation/FacialAnimation.h.ok: check_header src/Animation/FacialAnimation.h
 build build/headers/Audio/Adpcm.h.ok: check_header src/Audio/Adpcm.h
 build build/headers/Audio/Audio.h.ok: check_header src/Audio/Audio.h
+build build/headers/Platform/SA/StreamingDecoder.h.ok: check_header src/Platform/SA/StreamingDecoder.h
+build build/headers/Platform/SA/Radio.h.ok: check_header src/Platform/SA/Radio.h
+build build/headers/Audio/RadioCatalog.h.ok: check_header src/Audio/RadioCatalog.h
+build build/headers/Audio/StoriesDecoder.h.ok: check_header src/Audio/StoriesDecoder.h
 build build/headers/Audio/ScriptSound.h.ok: check_header src/Audio/ScriptSound.h
 build build/headers/Core/FileMgr.h.ok: check_header src/Core/FileMgr.h
+build build/headers/Installer/PackageLocator.h.ok: check_header src/Installer/PackageLocator.h
+build build/headers/Streaming/ModelBindings.h.ok: check_header src/Streaming/ModelBindings.h
+build build/headers/Streaming/HandlingDataMgr.h.ok: check_header src/Streaming/HandlingDataMgr.h
+build build/headers/Core/GameResources.h.ok: check_header src/Core/GameResources.h
+build build/headers/Core/ResourceManifest.h.ok: check_header src/Core/ResourceManifest.h
 build build/headers/Core/Game.h.ok: check_header src/Core/Game.h
 build build/headers/Core/General.h.ok: check_header src/Core/General.h
 build build/headers/Core/Vector.h.ok: check_header src/Core/Vector.h
@@ -775,6 +858,7 @@ build build/headers/Debug/DebugFeed.h.ok: check_header src/Debug/DebugFeed.h
 build build/headers/Debug/DebugLog.h.ok: check_header src/Debug/DebugLog.h
 build build/headers/Debug/FrameCounter.h.ok: check_header src/Debug/FrameCounter.h
 build build/headers/Debug/DebugMenu.h.ok: check_header src/Debug/DebugMenu.h
+build build/headers/Debug/Trainer.h.ok: check_header src/Debug/Trainer.h
 build build/headers/Debug/Probe.h.ok: check_header src/Debug/Probe.h
 build build/headers/Entities/Object.h.ok: check_header src/Entities/Object.h
 build build/headers/Entities/Ped.h.ok: check_header src/Entities/Ped.h
@@ -818,6 +902,8 @@ build build/headers/Platform/SA/Callbacks.h.ok: check_header src/Platform/SA/Cal
 build build/headers/Platform/SA/Clump.h.ok: check_header src/Platform/SA/Clump.h
 build build/headers/Platform/SA/CutsceneObject.h.ok: check_header src/Platform/SA/CutsceneObject.h
 build build/headers/Platform/SA/Host.h.ok: check_header src/Platform/SA/Host.h
+build build/headers/Audio/VehicleAudioEntity.h.ok: check_header src/Audio/VehicleAudioEntity.h
+build build/headers/Platform/SA/VehicleAudio.h.ok: check_header src/Platform/SA/VehicleAudio.h
 build build/headers/Platform/SA/GameAudio.h.ok: check_header src/Platform/SA/GameAudio.h
 build build/headers/Platform/SA/TxdStore.h.ok: check_header src/Platform/SA/TxdStore.h
 build build/headers/Platform/SA/ScriptEngine.h.ok: check_header src/Platform/SA/ScriptEngine.h
@@ -832,6 +918,8 @@ build build/headers/Renderer/Camera.h.ok: check_header src/Renderer/Camera.h
 build build/headers/Renderer/PostEffects.h.ok: check_header src/Renderer/PostEffects.h
 build build/headers/Shader/VehicleShaders.h.ok: check_header build/generated/Shader/VehicleShaders.h
 build build/headers/Renderer/WaterLevel.h.ok: check_header src/Renderer/WaterLevel.h
+build build/headers/Platform/SA/PlacementPool.h.ok: check_header src/Platform/SA/PlacementPool.h
+build build/headers/Platform/SA/Pickup.h.ok: check_header src/Platform/SA/Pickup.h
 build build/headers/Platform/SA/WaterRender.h.ok: check_header src/Platform/SA/WaterRender.h
 build build/headers/Renderer/PedLighting.h.ok: check_header src/Renderer/PedLighting.h
 build build/headers/Platform/SA/PedDamage.h.ok: check_header src/Platform/SA/PedDamage.h
@@ -849,6 +937,7 @@ build build/headers/Renderer/Clouds.h.ok: check_header src/Renderer/Clouds.h
 build build/headers/Renderer/Coronas.h.ok: check_header src/Renderer/Coronas.h
 build build/headers/Shader/PostEffectsShaders.h.ok: check_header build/generated/Shader/PostEffectsShaders.h
 build build/headers/Renderer/EntityLights.h.ok: check_header src/Renderer/EntityLights.h
+build build/headers/Renderer/GraphicsSettings.h.ok: check_header src/Renderer/GraphicsSettings.h
 build build/headers/Renderer/TimeCycle.h.ok: check_header src/Renderer/TimeCycle.h
 build build/headers/Renderer/Weather.h.ok: check_header src/Renderer/Weather.h
 build build/headers/SaveGame/GenericGameStorage.h.ok: check_header src/SaveGame/GenericGameStorage.h
@@ -864,6 +953,9 @@ build build/headers/Scripts/ScriptImage.h.ok: check_header src/Scripts/ScriptIma
 build build/headers/Scripts/ScriptMarkers.h.ok: check_header src/Scripts/ScriptMarkers.h
 build build/headers/Scripts/ScriptResources.h.ok: check_header src/Scripts/ScriptResources.h
 build build/headers/Game/VCS/ScriptSignatures.h.ok: check_header src/Game/VCS/ScriptSignatures.h
+build build/headers/Entities/ElementStore.h.ok: check_header src/Entities/ElementStore.h
+build build/headers/Entities/Stats.h.ok: check_header src/Entities/Stats.h
+build build/headers/Entities/Boat.h.ok: check_header src/Entities/Boat.h
 build build/headers/Streaming/ModelInfo.h.ok: check_header src/Streaming/ModelInfo.h
 build build/headers/Streaming/ModelStore.h.ok: check_header src/Streaming/ModelStore.h
 build build/headers/Streaming/Streaming.h.ok: check_header src/Streaming/Streaming.h
@@ -873,6 +965,10 @@ build build/headers/Renderer/DollarParticle.h.ok: check_header src/Renderer/Doll
 build build/headers/World/Rubbish.h.ok: check_header src/World/Rubbish.h
 build build/headers/World/Building.h.ok: check_header src/World/Building.h
 build build/headers/Entities/Ferry.h.ok: check_header src/Entities/Ferry.h
+build build/headers/Entities/Train.h.ok: check_header src/Entities/Train.h
+build build/headers/Entities/TransitRoute.h.ok: check_header src/Entities/TransitRoute.h
+build build/headers/Platform/SA/PlayerRules.h.ok: check_header src/Platform/SA/PlayerRules.h
+build build/headers/Platform/SA/Transit.h.ok: check_header src/Platform/SA/Transit.h
 build build/headers/World/FerrisWheel.h.ok: check_header src/World/FerrisWheel.h
 build build/headers/World/Winch.h.ok: check_header src/World/Winch.h
 build build/headers/World/PathFind.h.ok: check_header src/World/PathFind.h
@@ -886,8 +982,17 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Animation/FacialAnimation.h.ok $
     build/headers/Audio/Adpcm.h.ok $
     build/headers/Audio/Audio.h.ok $
+    build/headers/Platform/SA/StreamingDecoder.h.ok $
+    build/headers/Platform/SA/Radio.h.ok $
+    build/headers/Audio/RadioCatalog.h.ok $
+    build/headers/Audio/StoriesDecoder.h.ok $
     build/headers/Audio/ScriptSound.h.ok $
     build/headers/Core/FileMgr.h.ok $
+    build/headers/Installer/PackageLocator.h.ok $
+    build/headers/Streaming/ModelBindings.h.ok $
+    build/headers/Streaming/HandlingDataMgr.h.ok $
+    build/headers/Core/GameResources.h.ok $
+    build/headers/Core/ResourceManifest.h.ok $
     build/headers/Core/Game.h.ok $
     build/headers/Core/General.h.ok $
     build/headers/Core/Vector.h.ok $
@@ -900,6 +1005,7 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Debug/DebugLog.h.ok $
     build/headers/Debug/FrameCounter.h.ok $
     build/headers/Debug/DebugMenu.h.ok $
+    build/headers/Debug/Trainer.h.ok $
     build/headers/Debug/Probe.h.ok $
     build/headers/Entities/Object.h.ok $
     build/headers/Entities/Ped.h.ok $
@@ -943,6 +1049,8 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Platform/SA/Clump.h.ok $
     build/headers/Platform/SA/CutsceneObject.h.ok $
     build/headers/Platform/SA/Host.h.ok $
+    build/headers/Audio/VehicleAudioEntity.h.ok $
+    build/headers/Platform/SA/VehicleAudio.h.ok $
     build/headers/Platform/SA/GameAudio.h.ok $
     build/headers/Platform/SA/TxdStore.h.ok $
     build/headers/Platform/SA/ScriptEngine.h.ok $
@@ -957,6 +1065,8 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Renderer/PostEffects.h.ok $
     build/headers/Shader/VehicleShaders.h.ok $
     build/headers/Renderer/WaterLevel.h.ok $
+    build/headers/Platform/SA/PlacementPool.h.ok $
+    build/headers/Platform/SA/Pickup.h.ok $
     build/headers/Platform/SA/WaterRender.h.ok $
     build/headers/Renderer/PedLighting.h.ok $
     build/headers/Platform/SA/PedDamage.h.ok $
@@ -974,6 +1084,7 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Renderer/Coronas.h.ok $
     build/headers/Shader/PostEffectsShaders.h.ok $
     build/headers/Renderer/EntityLights.h.ok $
+    build/headers/Renderer/GraphicsSettings.h.ok $
     build/headers/Renderer/TimeCycle.h.ok $
     build/headers/Renderer/Weather.h.ok $
     build/headers/SaveGame/GenericGameStorage.h.ok $
@@ -989,6 +1100,9 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Scripts/ScriptMarkers.h.ok $
     build/headers/Scripts/ScriptResources.h.ok $
     build/headers/Game/VCS/ScriptSignatures.h.ok $
+    build/headers/Entities/ElementStore.h.ok $
+    build/headers/Entities/Stats.h.ok $
+    build/headers/Entities/Boat.h.ok $
     build/headers/Streaming/ModelInfo.h.ok $
     build/headers/Streaming/ModelStore.h.ok $
     build/headers/Streaming/Streaming.h.ok $
@@ -998,6 +1112,10 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/World/Rubbish.h.ok $
     build/headers/World/Building.h.ok $
     build/headers/Entities/Ferry.h.ok $
+    build/headers/Entities/Train.h.ok $
+    build/headers/Entities/TransitRoute.h.ok $
+    build/headers/Platform/SA/PlayerRules.h.ok $
+    build/headers/Platform/SA/Transit.h.ok $
     build/headers/World/FerrisWheel.h.ok $
     build/headers/World/Winch.h.ok $
     build/headers/World/PathFind.h.ok $
@@ -1071,6 +1189,8 @@ build install-lcs: check_lcs_assets build/check_assets.exe | install
   options = --install-lcs
 build verify-lcs: check_lcs_assets build/check_assets.exe
   options = --verify-lcs
+build verify-vehicle-profiles: check_lcs_assets build/check_assets.exe
+  options = --check-vehicle-profiles
 build test: verify scm headers build/StoriesModel.exe build/console_test.exe build/call_test.exe build/save_test.exe build/check_assets.exe build/render_test.exe
   action = test
 default all

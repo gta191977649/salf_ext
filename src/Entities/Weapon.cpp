@@ -5,6 +5,17 @@ namespace stories
 {
     namespace
     {
+        struct tProjectileInfo
+        {
+            int weapon;
+            void *creator, *victim;
+            u32 expires;
+            bool active;
+            u8 padding[3];
+            CVector lastPosition;
+            void* fx;
+        };
+        static_assert(sizeof(tProjectileInfo) == 0x24 && offsetof(tProjectileInfo, active) == 0x10);
         struct tWeaponBinding
         {
             int model, type;
@@ -18,6 +29,44 @@ namespace stories
             {372, 32}, {352, 28}, {347, 23}, {353, 29}, {356, 31}, {355, 30}, {358, 34}, {357, 33},
             {359, 35}, {361, 37}, {360, 31}, {362, 38}, {364, 40}, {360, 31}, {367, 43}, {323, 12}};
     } // namespace
+
+    bool CWeapon::RemoveInSlot(CModelInfo& models, int actor, int sourceSlot)
+    {
+        using namespace sa::addr;
+        auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+        if (!ped || unsigned(sourceSlot) >= 10)
+            return false;
+        // SLUS 4192E4 indexes the PS2 array directly. A VCS slot can map
+        // to several SA slots, and several weapons can share an SA action.
+        std::array<int, 13> remove{};
+        for (int slot = 0; slot < int(remove.size()); ++slot)
+        {
+            const int type = *reinterpret_cast<const int*>(ped + PedWeapons + slot * WeaponSize);
+            if (!type)
+                continue;
+            const auto source = models.m_Elements.Source({eElement::Weapon, actor, slot}, type);
+            bool other = false;
+            for (const auto& [id, definition] : models.m_SourceWeapons)
+            {
+                if (source ? id != *source : ToNative(id) != type)
+                    continue;
+                if (definition.slot == sourceSlot)
+                    remove[slot] = type;
+                else
+                    other = true;
+            }
+            if (remove[slot] && other)
+                return false; // Unknown provenance, two possible source slots.
+        }
+        for (int slot = 0; slot < int(remove.size()); ++slot)
+        {
+            if (!remove[slot])
+                continue;
+            reinterpret_cast<void(__thiscall*)(void*, int)>(ClearWeapon)(ped, remove[slot]);
+            models.m_Elements.Release({eElement::Weapon, actor, slot});
+        }
+        return true;
+    }
 
     bool CWeapon::SetActiveClip(int actor, int rounds)
     {
@@ -33,7 +82,7 @@ namespace stories
         return true;
     }
 
-    void CWeapon::FireAtEntity(const CModelInfo& models, u8* ped, bool vehicle, int target, CVector at)
+    void CWeapon::FireAtEntity(const CModelInfo& models, int actor, u8* ped, bool vehicle, int target, CVector at)
     {
         using namespace sa::addr;
         const auto slot = ped[PedActiveWeaponSlot];
@@ -82,7 +131,8 @@ namespace stories
         if (!fired)
             return;
         // SLUS 0x2C1994 and 0x2C1A18 use the active weapon's millisecond timers.
-        if (const auto entry = models.m_Weapons.find(type); entry != models.m_Weapons.end())
+        const int source = models.WeaponSource(actor, type, slot);
+        if (const auto entry = models.m_SourceWeapons.find(source); entry != models.m_SourceWeapons.end())
         {
             const bool reloading = *reinterpret_cast<const u32*>(gun + WeaponState) == WeaponReloading;
             *reinterpret_cast<u32*>(gun + WeaponNextShot) =
@@ -90,22 +140,18 @@ namespace stories
         }
     }
 
-    int CWeapon::FireRocket(int handle, bool byPed, float force, CVector from, CVector to)
+    bool CWeapon::ProjectileAlive(int slot, int native, u32 expires)
+    {
+        auto info = reinterpret_cast<const tProjectileInfo*>(sa::addr::ProjectileInfo);
+        return unsigned(slot) < 32 && info[slot].active && info[slot].weapon == native &&
+               info[slot].expires == expires && reinterpret_cast<u8**>(sa::addr::ProjectileObjects)[slot];
+    }
+
+    int CWeapon::FireRocket(CModelInfo& models, int source, int handle, bool byPed, float force, CVector from, CVector to)
     {
         // SA 1.0 US CProjectileInfo::AddProjectile takes the origin by value.
         // The vehicle version normally uses the launcher's forward vector.
         // VCS 0x180568 builds the flight vector from two points instead.
-        struct tProjectileInfo
-        {
-            int weapon;
-            void *creator, *victim;
-            u32 expires;
-            bool active;
-            u8 padding[3];
-            CVector lastPosition;
-            void* fx;
-        };
-        static_assert(sizeof(tProjectileInfo) == 0x24 && offsetof(tProjectileInfo, active) == 0x10);
         const auto lookup = byPed ? sa::addr::GetPed : sa::addr::GetVehicle;
         auto launcher = reinterpret_cast<u8*(__cdecl*)(int)>(lookup)(handle);
         if (!launcher)
@@ -157,6 +203,8 @@ namespace stories
             *reinterpret_cast<CVector*>(axes + 0x20) = up;
             *reinterpret_cast<CVector*>(objects[i] + sa::addr::MoveSpeedOffset) = forward * speed;
             info[i].expires = *reinterpret_cast<const u32*>(sa::addr::TimeInMilliseconds) + 2000;
+            const CElementStore::tLaunch launch{byPed ? eElement::Ped : eElement::Vehicle, handle, info[i].expires};
+            models.m_Elements.Bind({eElement::Projectile, int(i)}, source, saRocket, launch);
             return static_cast<int>(i);
         }
         return -1;
@@ -210,6 +258,8 @@ namespace stories
         if (w < 0 || size_t(w) >= std::size(weapons) || weapons[w].model < 0)
             return -1;
         auto [model, type] = weapons[w];
+        if (type < 0)
+            return -1;
         for (int id : {model, model == 360 ? 356 : model})
         {
             if (!sa.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, id))
@@ -225,12 +275,4 @@ namespace stories
         return type;
     }
 
-    void CWeapon::ApplyModel(int actor, int w)
-    {
-        if (w < 0 || size_t(w) >= std::size(weapons) || weapons[w].model != 360)
-            return;
-        auto ped = reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetPed)(actor);
-        if (ped)
-            reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::AddWeaponModel)(ped, weapons[w].model);
-    }
 } // namespace stories

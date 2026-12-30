@@ -1,5 +1,6 @@
 #pragma once
 #include "Platform/SA/Host.h"
+#include "Core/GameResources.h"
 #include "Scripts/ScriptImage.h"
 #include "Renderer/TimeCycle.h"
 #include <atomic>
@@ -35,9 +36,10 @@ namespace stories::host::setup
         std::vector<std::string> m_Lines;
         std::string m_Result;
         bool m_bOpcodes = false, m_bF10 = false;
-        bool m_bDiagnostic = false;
+        bool m_bDiagnostic = false, m_bAudit = false;
         void RunLcsStartup();
-        fs::path m_Root = CFileMgr::Game;
+        fs::path m_Root;
+        std::unique_ptr<CGameResources> m_Candidate;
         void Update(std::string message, int value);
         void Begin(eStory story = eStory::VCS, bool consent = false);
         void WatchInstallation();
@@ -52,7 +54,7 @@ namespace stories::host::setup
         bool CanReuseInstallation();
         void Install(bool consent);
         void PrepareLcs(bool story);
-        void PrepareVcs(const install::Folders& choices);
+        void PrepareResources(const install::Folders& choices, bool consent);
 
         struct tSplash
         {

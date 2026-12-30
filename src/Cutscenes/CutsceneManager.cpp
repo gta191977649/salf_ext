@@ -1,3 +1,4 @@
+#include "Core/GameResources.h"
 #include "Debug/DebugLog.h"
 #include "Platform/SA/Host.h"
 #include "Platform/SA/Addresses.h"
@@ -14,9 +15,11 @@ namespace stories
     CCutsceneMgr::CCutsceneMgr(CWorld& owner) : m_World(owner)
     {
         if (!owner.IsVcs())
+        {
+            LoadMissionText("MAIN");
             return;
-        const auto& base = owner.m_Root;
-        auto bytes = install::SmallFile(base / "text/american.gxt");
+        }
+        auto bytes = install::SmallFile(ResourcePath("GAME_TEXT"));
         auto end = install::Word(bytes, 4) + 8;
         Require(end <= bytes.size(), "invalid GXT directory");
         for (u32 p = 8; p < end; p += 12)
@@ -28,27 +31,27 @@ namespace stories
         }
         LoadMissionText("MAIN");
         std::string name;
-        for (const auto index : {"speech.txt", "resident-speech.txt"})
+        for (const auto index : {"SPEECH", "RESIDENT_SPEECH"})
         {
-            std::ifstream speech(base / ".install" / index);
+            std::ifstream speech(ResourcePath(index));
             while (speech >> name)
                 m_Lines[name] = m_CaptionText.contains(name) ? m_CaptionText.at(name) : "";
         }
-        const auto lookup = install::SmallFile(base / install::SpeechLookup);
+        const auto lookup = install::SmallFile(ResourcePath("MISSION_AUDIO"));
         Require(lookup.size() > 8 && lookup.size() % 4 == 0, "invalid mission audio directory");
         m_DefaultSound = install::NameAt(lookup, 0, 8);
         for (size_t p = 8; p < lookup.size(); p += 4)
             m_SpeechIds.insert(install::Word(lookup, p));
         Require(m_Lines.contains(m_DefaultSound) && m_SpeechIds.contains(install::SoundId(m_DefaultSound)),
                 "invalid PS2 mission audio fallback");
-        std::ifstream ext(base / "text/lines.tsv");
+        std::ifstream ext(ResourcePath("LINES"));
         while (ext >> name)
         {
             ext.get();
             std::getline(ext, m_Lines[name]);
             install::TranslateSubtitle(m_Lines[name]);
         }
-        std::ifstream motions(fs::path(rootDir) / "data/vcposes.tsv");
+        std::ifstream motions(ResourcePath("POSES"));
         m_Animations.Load(motions);
         m_Animations.BindHostStyles();
         if (const auto jaw = m_Animations.Find(0, 1); jaw && jaw->name == "jaw_test")
@@ -57,8 +60,9 @@ namespace stories
 
     void CCutsceneMgr::IndexMissionSpeech()
     {
-        const auto root = m_World.m_Root / "audio/sfx";
-        std::ifstream slots(root / "pcm.tsv"), bank(root / "bank2.raw", std::ios::binary);
+        const auto root = ResourcePath("SFX");
+        std::ifstream slots(root / "pcm.tsv"), speech(root / "speech.tsv");
+        std::map<unsigned, std::pair<fs::path, unsigned>> entries;
         const auto index = install::SmallFile(root / "bank2.sdt");
         std::string header, path;
         Require(std::getline(slots, header) && index.size() % 12 == 0, "Bad speech directory");
@@ -70,22 +74,24 @@ namespace stories
             Require(sample < index.size() / 12 && path.starts_with("audio/sfx/lcs2_") &&
                         path.find_first_not_of("0123456789", 15) == std::string::npos,
                     "Bad speech entry");
-            char name[17]{};
-            const auto offset = install::Word(index, 12 * sample);
-            Require(bool(bank.seekg(std::streamoff(offset) + 32) && bank.read(name, 16)), "Truncated speech name");
-            std::string key(name);
-            for (auto& c : key)
-                c = char(std::toupper(static_cast<unsigned char>(c)));
-            if (!key.empty())
-                m_SpeechEntries.try_emplace(key, m_World.m_Root / path, id);
+            entries.try_emplace(sample, root / fs::path(path).filename(), id);
         }
-        Require(slots.eof() && !m_SpeechEntries.empty(), "Missing LCS speech entries");
+        Require(slots.eof() && !entries.empty(), "Invalid LCS speech bank");
+        std::string key;
+        while (speech >> key >> sample)
+        {
+            Require(sample < index.size() / 12 && key.size() <= 8, "Invalid LCS speech ID");
+            // Headerless samples have no decodable PCM entry. Keep those keys unsupported.
+            if (const auto it = entries.find(sample); it != entries.end())
+                m_SpeechEntries.try_emplace(key, it->second);
+        }
+        Require(speech.eof() && !m_SpeechEntries.empty(), "Missing LCS speech entries");
     }
 
     void CCutsceneMgr::LoadVoice(int slot, const std::string& name)
     {
         if (m_World.IsVcs())
-            m_Slots[slot].Load(m_World.m_Root / "audio" / (name + ".wav"));
+            m_Slots[slot].Load(ResourcePath("AUDIO") / (name + ".wav"));
         else
         {
             const auto& [path, id] = m_SpeechEntries.at(name);
@@ -109,10 +115,9 @@ namespace stories
 
     void CCutsceneMgr::LoadMissionText(const std::string& table)
     {
-        auto bytes =
-            install::SmallFile(m_World.m_Root / (m_World.IsVcs() ? "text/american.gxt" : "text/english.gxt"));
-        std::istringstream f(
-            install::ScriptText(install::GxtTable(bytes, "MAIN"), install::GxtTable(bytes, table)));
+        auto bytes = install::SmallFile(ResourcePath("GAME_TEXT"));
+        std::istringstream f(install::ScriptText(install::GxtTable(bytes, "MAIN"), install::GxtTable(bytes, table),
+                                                m_World.IsVcs() ? &m_TextLengths : nullptr));
         m_Messages.clear();
         m_GameText.clear();
         std::string key;
@@ -145,7 +150,7 @@ namespace stories
                 tone.Close();
         if (m_PassedTune.Done())
         {
-            m_World.m_Scripts.m_Log << "MISSION_TUNE complete MISCOM2\n" << std::flush;
+            m_World.m_Scripts.m_Log << "MISSION_TUNE complete " << (m_World.IsVcs() ? "MISCOM2" : "MISCOM") << "\n" << std::flush;
             m_PassedTune.Close();
         }
         m_EndedSlots.clear();
@@ -179,8 +184,8 @@ namespace stories
         m_AnimationBlock = assets.block;
         m_Scene = scene;
         m_nSceneArea = assets.area;
-        auto cinemaDir = fs::path(rootDir) / ".install/retarget" / assets.folder;
-        CCutsceneData movie(fs::path(rootDir) / "anim", scene);
+        auto cinemaDir = ResourcePath("RETARGET") / assets.folder;
+        CCutsceneData movie(ResourcePath("ANIM"), scene);
         std::ifstream g(cinemaDir / "actors.bin", std::ios::binary);
         char magic[4];
         u32 count = movie.m_Frames.size(), other, actors;
@@ -207,7 +212,7 @@ namespace stories
             if (a.IsPed() &&
                 (a.mid == 17 || a.mid == 18 || fs::is_regular_file(faces / (std::string(a.clip) + ".bin"))))
                 m_Faces[a.clip].Load(faces, a.clip, count);
-            m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, a.mid);
+            m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, CGameResources::Active().m_Bindings.LegacySlot(a.mid));
         }
         m_Cues.clear();
         for (auto& c : movie.m_Captions)
@@ -219,14 +224,14 @@ namespace stories
         m_World.m_Scripts.m_Log << "CUTS anim/cuts.img scene=" << scene << " clips=" << movie.m_Clips.size()
                                 << " captions=" << m_Cues.size() << "\n"
                                 << std::flush;
-        m_Voice.Load(fs::path(rootDir) / "audio" / (scene + ".wav"));
+        m_Voice.Load(ResourcePath("AUDIO") / (scene + ".wav"));
         m_World.m_Scripts.m_Log << "OFFICE streaming models and animation\n" << std::flush;
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_ANIMATION, m_AnimationBlock.c_str());
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
         Require(m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_ANIMATION_LOADED, m_AnimationBlock.c_str()),
                 "office IFP streaming");
         for (auto& a : m_aCast)
-            Require(m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, a.mid),
+            Require(m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, CGameResources::Active().m_Bindings.LegacySlot(a.mid)),
                     "office asset " + std::to_string(a.mid));
         m_bLoaded = true;
         m_World.m_Scripts.m_Log << "OFFICE loaded camera=" << count << " actors=" << actors
@@ -247,12 +252,10 @@ namespace stories
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_DISPLAY_RADAR, 0);
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, m_World.m_Player.m_nActor, 0);
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CHAR_POSITION, m_World.m_Player.m_nActor, 1);
-        m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_AREA_VISIBLE, m_nSceneArea);
-        m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, m_World.m_Player.m_nActor,
-                                              m_nSceneArea);
         auto at = m_Track[m_nIndex].shot.eye;
         if (!m_pCutscene)
             m_World.SwapShells(m_nSceneArea, at);
+        const int sceneArea = m_World.ApplySceneArea(m_nSceneArea);
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, at.x, at.y, at.z);
         for (auto& a : m_aCast)
         {
@@ -261,12 +264,12 @@ namespace stories
             m_World.m_Scripts.m_Log << "OFFICE bind " << a.animation.c_str() << "\n" << std::flush;
             if (a.IsPed())
             {
-                m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR, 4, a.mid, p.x, p.y, p.z,
+                m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR, 4, CGameResources::Active().m_Bindings.LegacySlot(a.mid), p.x, p.y, p.z,
                                                       sa::tScriptOutput{0});
                 a.handle = m_World.m_ScriptEngine.GetResult();
                 Require(a.handle > 0, "office actor");
                 debug::CDebugLog::Created("Cutscene actor");
-                m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, a.handle, m_nSceneArea);
+                m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, a.handle, sceneArea);
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_COLLISION, a.handle, 0);
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CHAR_POSITION, a.handle, 1);
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEADING, a.handle, 0.f);
@@ -306,12 +309,13 @@ namespace stories
                 a.handle = m_World.m_ScriptEngine.GetResult();
                 Require(a.handle > 0, "office prop");
                 debug::CDebugLog::Created("Cutscene object");
-                m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_AREA_VISIBLE, a.handle, m_nSceneArea);
+                m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_AREA_VISIBLE, a.handle, sceneArea);
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_COLLISION, a.handle, 0);
             }
         }
         m_World.m_Camera.Aim(m_World.m_ScriptEngine, m_Track[m_nIndex].shot);
         m_bSkipped = false;
+        m_nSkipFadeEnd = 0;
         m_World.m_bControlReady = false;
         m_bPlaying = true;
         m_Voice.Play(m_nAudioOffset);
@@ -350,10 +354,31 @@ namespace stories
 
     void CCutsceneMgr::SkipCutscene()
     {
-        if (!m_bPlaying || m_bSkipped)
+        if (!m_bPlaying || m_bSkipped || m_nSkipFadeEnd)
             return;
-        m_bSkipped = true;
         m_World.m_bSkipPending = false;
+        if (!m_World.IsVcs())
+        {
+            // LCS keeps the scene playing during the skip fade. The resident
+            // script waits for completion and owns the next fade-in.
+            constexpr int fadeMs = 1000;
+            m_nSkipFadeEnd = m_World.m_Scripts.m_VM.m_nClock + fadeMs;
+            m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_DO_FADE, fadeMs, 0);
+            m_World.m_Scripts.m_Log << "CUTSCENE skip fade scene=" << m_Scene
+                                    << " start=" << m_World.m_Scripts.m_VM.m_nClock << std::endl;
+            return;
+        }
+        FinishSkip();
+    }
+
+    void CCutsceneMgr::FinishSkip()
+    {
+        if (m_nSkipFadeEnd)
+        {
+            m_nSkipFadeEnd = 0;
+            m_Sample = double(m_Track.size() - 1);
+        }
+        m_bSkipped = true;
         m_Voice.Close();
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_PRINTS);
         m_World.m_Scripts.m_Log << "SKIP office frame=" << m_nIndex << " subtitles=" << m_nNextCue << "\n"
@@ -362,13 +387,19 @@ namespace stories
 
     bool CCutsceneMgr::HasCutsceneFinished() const
     {
-        return m_bPlaying && (m_bSkipped || (m_Voice.Done() && m_nIndex + 1 == m_Track.size()));
+        return m_bPlaying && !m_nSkipFadeEnd && (m_bSkipped || (m_Voice.Done() && m_nIndex + 1 == m_Track.size()));
     }
 
     void CCutsceneMgr::UpdateCutscene()
     {
         if (!m_bPlaying || m_bSkipped || m_bPaused)
             return;
+        if (m_nSkipFadeEnd && m_World.m_Scripts.m_VM.m_nClock >= m_nSkipFadeEnd &&
+            !m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_FADING_STATUS))
+        {
+            FinishSkip();
+            return;
+        }
         auto now = std::chrono::steady_clock::now();
         double elapsed = std::chrono::duration<double, std::milli>(now - m_LastSample).count();
         m_LastSample = now;
@@ -413,7 +444,7 @@ namespace stories
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_COORDINATES_NO_OFFSET, a.handle, p.x,
                                                       p.y, p.z);
                 if (auto it = m_Faces.find(a.clip); it != m_Faces.end())
-                    it->second.Update(a.handle, a.mid, m_nIndex, fraction);
+                    it->second.Update(a.handle, CGameResources::Active().m_Bindings.LegacySlot(a.mid), m_nIndex, fraction);
                 if (m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, a.handle,
                                                           a.animation.c_str()))
                 {
@@ -503,7 +534,7 @@ namespace stories
         {
             m_World.m_ScriptEngine.ExecuteCommand(a.IsPed() ? sa::COMMAND_DELETE_CHAR : sa::COMMAND_DELETE_OBJECT,
                                                   a.handle);
-            m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, a.mid);
+            m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, CGameResources::Active().m_Bindings.LegacySlot(a.mid));
         }
         m_Faces.clear();
         m_aCast.clear();
@@ -516,9 +547,7 @@ namespace stories
         m_pCutscene.reset();
         m_World.m_Scripts.m_Log << "CUTSCENE released scene=" << m_Scene << " frame=" << m_nIndex
                                 << " skipped=" << m_bSkipped << std::endl;
-        m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_AREA_VISIBLE, m_World.m_nArea);
-        m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AREA_VISIBLE, m_World.m_Player.m_nActor,
-                                              m_World.m_nArea);
+        m_World.ApplySceneArea(m_World.m_nArea);
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CHAR_POSITION, m_World.m_Player.m_nActor, 0);
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, m_World.m_Player.m_nActor, 1);
         m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CAMERA_SET_LERP_FOV, 70.f, 70.f, 1, 0);
@@ -547,8 +576,7 @@ namespace stories
                     scene.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_") ==
                         std::string::npos,
                 "Invalid cutscene request");
-        const auto& root = m_World.m_Root;
-        auto movie = std::make_unique<CCutsceneData>(root / "anim", scene, true);
+        auto movie = std::make_unique<CCutsceneData>(ResourcePath("ANIM"), scene, true);
         Require(!movie->m_Frames.empty() && !movie->m_Cast.empty(), "Missing cutscene data");
         auto& log = m_World.m_Scripts.m_Log;
         const auto& origin = movie->m_aOrigin;
@@ -576,7 +604,8 @@ namespace stories
         }
         BindCamera(*movie);
         m_Voice.LoadStereo(
-            install::DecodeStereoStream(install::SmallFile(root / "audio/cutscene" / (scene + ".vb"))), 32000);
+            install::DecodeStereoStream(install::SmallFile(ResourcePath("AUDIO") / "cutscene" / (scene + ".vb"))),
+            32000);
         log << "CUTSCENE assets=" << scene << " actors=" << objects.size()
             << " cameraFrames=" << movie->m_Frames.size() << std::endl;
         m_Scene = scene;

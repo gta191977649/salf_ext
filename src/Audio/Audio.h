@@ -33,21 +33,15 @@ namespace stories
         unsigned GetPosition() const;
     };
 
-    // The game owns the compressed data. Read one interleaved pair at a time from
-    // the installed station file. No decoded audio is written to disk.
+    struct tRadioPlayback;
     class CAERadioTrackManager
     {
     public:
-        static constexpr unsigned pairBytes = 16384, frames = 14336, rate = 32000;
-        struct Station
+        struct tStation
         {
             std::string name;
+            fs::path path;
             unsigned size = 0, offset = 0;
-        };
-        struct Buffer
-        {
-            WAVEHDR header{};
-            std::array<short, frames * 2> pcm;
         };
         struct tAudioZone
         {
@@ -55,7 +49,7 @@ namespace stories
             int radius, type;
         };
         std::vector<tAudioZone> m_AudioZones;
-        Station m_aStations[53];
+        std::array<tStation, 53> m_aStations{};
         int m_nStream = -1, m_nZone = -1, m_nNews = -1;
         float m_fZoneGain = 0.f;
         bool m_bPlayingZone = false;
@@ -64,15 +58,12 @@ namespace stories
         unsigned ActiveStreamPosition();
         bool IsStreamPlaying(int id) const;
         bool SetStreamPosition(int id, int offset);
-        std::string m_aLabels[10];
-        Buffer m_aRing[3];
-        CADPCMDecoder m_aHistory[2];
-        std::ifstream m_Stream;
-        HWAVEOUT m_Device{};
+        std::string m_aLabels[11];
+        std::shared_ptr<tRadioPlayback> m_pPlayback;
         scm::CTheScripts& m_Scripts;
-        int m_nChannel = 0, m_nQueued = 0, m_nCompleted = 0, m_nSlot = 0;
-        bool m_bEnabled = true, m_bForced = false, m_bPaused = false, m_bInCar = false, m_bFailed = false;
-        unsigned m_nStart = 0, m_nCursor = 0, m_nNoticeUntil = 0;
+        int m_nChannel = 0, m_nCompleted = 0;
+        bool m_bEnabled = true, m_bForced = false, m_bInCar = false, m_bFailed = false;
+        bool m_bRegistered = false, m_bAnnounced = false;
         explicit CAERadioTrackManager(scm::CTheScripts& owner);
         ~CAERadioTrackManager();
         static constexpr unsigned ToDisc(int script)
@@ -83,13 +74,11 @@ namespace stories
         {
             return int(uint64_t(offset) * 308 / 256);
         }
-        void LoadStations();
+        static int RadioOff();
         unsigned GetPosition();
         void Stop();
         void Tune(int id, int offset, bool script);
-        const char* Notice() const;
         void Rotate(int delta);
-        void Fill(Buffer& b);
         void StartStream();
         void Update(sa::CScriptEngine& sa, int actor, bool control, bool pause);
         bool ProcessAudioCommand(const scm::tScriptCommand& d, bool attachedToVehicle);
