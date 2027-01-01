@@ -15,6 +15,7 @@ namespace stories
         static void Close();
         static void Ferry(int handle, unsigned id, bool moving, bool arrived, int gate);
         static void ReleaseFerry(int handle);
+        static void Train(int handle, bool lead, float speed);
         static int Sample(const u8* voice);
     };
 } // namespace stories

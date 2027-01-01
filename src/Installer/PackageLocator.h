@@ -10,6 +10,6 @@ namespace stories::install
         static void Stage(const fs::path& root, const fs::path& work, eStory game,
                           const std::function<void()>& poll);
         static void Publish(const fs::path& root, eStory game, const std::function<void()>& poll,
-                            bool consent = false);
+                            bool consent = false, bool verifyOnly = false);
     };
 } // namespace stories::install

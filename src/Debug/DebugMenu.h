@@ -3,6 +3,7 @@
 #include "Platform/SA/Callbacks.h"
 #include <backends/imgui_impl_dx9.h>
 #include "Debug/Console.h"
+#include "Debug/ScriptDebugger.h"
 #include "Debug/DebugFeed.h"
 #include "Debug/FrameCounter.h"
 #include "Debug/Trainer.h"
@@ -49,6 +50,10 @@ namespace stories::debug
         std::string m_Error, m_Assertion;
         bool m_bPopupShown = false, m_bExitRequested = false;
         [[noreturn]] void InspectFailure();
+        void InspectStop();
+        void InspectLoop(bool fatal);
+        CScriptDebugger m_Debugger;
+        bool m_bShowDebugger = false;
         fs::path m_Out;
         ImGuiContext* m_pCtx = nullptr;
         const char* m_Title = "";
@@ -111,6 +116,12 @@ namespace stories::debug
         ImVec2 m_Viewport{};
         float m_fUiScale = 0.f;
         bool UpdateScale(IDirect3DDevice9* device, const ImVec2& viewport);
+        struct tFeedTarget
+        {
+            ImVec2 min, max;
+            std::shared_ptr<const CScriptDebugger::tEvent> event;
+        };
+        std::vector<tFeedTarget> m_FeedTargets;
         bool m_bLmb = false, m_bRmb = false;
         void Mouse();
         void Inputs(ImGuiIO& io);

@@ -15,6 +15,19 @@ namespace stories
         bool operator==(const tCourseTimes&) const = default;
     };
 
+    struct tLibertyActivities
+    {
+        uint32_t cars{}, bikes{}, carMoney{}, bikeMoney{}, trashMoney{}, guardianPasses{}, justice{};
+        uint32_t slashMoney{}, slashKills{};
+        float pizzas{}, noodles{}, tourists{}, tourMoney{}, scrapyard{}, mayhem{}, scooter{}, wichita{};
+        int trainLeft{}, faggio{}, triad{}, slashLevel{}, air{};
+        std::array<int, 3> guardian{}, banditLaps{}, banditPositions{};
+        std::array<int, 6> streetPositions{};
+        std::array<tCourseTimes, 6> street{};
+        std::array<tCourseTimes, 10> dirt{};
+        bool operator==(const tLibertyActivities&) const = default;
+    };
+
     // SLUS-21590 0x289E50..0x28A264 initializes standalone times and race positions to INT_MAX.
     // Indexed times, including the single GTRIAL course, start at zero.
     struct tActivityStats
@@ -34,6 +47,7 @@ namespace stories
         std::array<tCourseTimes, 9> turismo{};
         tCourseTimes gTrial;
         std::array<int, 9> positions{};
+        tLibertyActivities liberty;
 
         tActivityStats();
         bool ProcessCommand(const scm::tScriptCommand& command);

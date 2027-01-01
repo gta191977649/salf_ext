@@ -28,11 +28,14 @@ namespace stories
             std::string name;
             int tag = -1;
             bool translated = false;
+            bool ordered = true;
             std::vector<tKeyFrame> keys;
             tKeyFrame Sample(float seconds) const;
             CVector LocalPosition(const tKeyFrame& key, CVector reset, bool skinned, bool extract) const;
         };
         using tTracks = std::vector<tTrack>;
+        static bool MatchesRigidChild(const tTracks& tracks, const std::string& child);
+        static bool MatchesRigidClump(const tTracks& tracks, const std::string& child);
         std::map<std::string, tTracks> m_Clips;
         struct tCastEntry
         {

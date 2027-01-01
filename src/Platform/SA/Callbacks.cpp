@@ -1,5 +1,9 @@
 #include "Platform/SA/Addresses.h"
+#include <cmath>
+#include <tuple>
 #include "Platform/SA/Host.h"
+#include "Platform/SA/TxdStore.h"
+#include "Platform/SA/Pickup.h"
 #include "Platform/SA/VehicleRender.h"
 #include "Platform/SA/BuildingRender.h"
 #include "Platform/SALF/Settings.h"
@@ -9,12 +13,17 @@
 namespace stories
 {
     bool swimTest = false;
-    short testForkAxis = 0;
+    short testForkAxis = 0, testReverse = 0;
+    void ApplySmokeDriveByPad(const CGame& game);
     extern "C" void VcsMissionPad()
     {
+        if (const auto& game = Current(); game && game->m_bSmoke)
+            ApplySmokeDriveByPad(*game);
+        if (const auto& game = Current(); game && game->m_PadTest.enabled)
+            game->ApplyPadTest();
         if (const auto& game = Current(); game && (game->m_bTestMission || game->m_bTestLiberty))
             game->ApplyCampaignPad();
-        if ((!swimTest && !testForkAxis) || *reinterpret_cast<unsigned short*>(sa::addr::ControlsDisabled) ||
+        if ((!swimTest && !testForkAxis && !testReverse) || *reinterpret_cast<unsigned short*>(sa::addr::ControlsDisabled) ||
             *reinterpret_cast<bool*>(sa::addr::MenuActive))
             return;
         auto pad = reinterpret_cast<short*>(sa::addr::PadState);
@@ -25,6 +34,8 @@ namespace stories
         }
         if (testForkAxis)
             pad[3] = testForkAxis;
+        if (testReverse)
+            pad[14] = testReverse;
     }
     std::unique_ptr<CGame>& Current()
     {
@@ -59,6 +70,8 @@ namespace stories
             using BulletSightFn = bool(__cdecl*)(const CVector&, const CVector&, void*, u8**, bool, bool, bool,
                                                  bool, bool, bool, bool, bool);
             BulletSightFn originalBulletSight;
+            using PhotographFn = bool(__thiscall*)(void*, void*, const CVector*);
+            PhotographFn originalPhotograph;
             struct tBulletInfo
             {
                 int weapon;
@@ -128,6 +141,63 @@ namespace stories
                                         weather.Transition()));
             }
 
+            bool __fastcall OnTakePhotograph(void* weapon, void*, void* owner, const CVector* point)
+            {
+                using namespace sa::addr;
+                const bool taken = originalPhotograph(weapon, owner, point);
+                const auto& game = Current();
+                if (!taken || !booted || (!selected && !lcsSelected) || !game || game->m_bStopped ||
+                    !game->m_pWorld || !game->m_pWorld->IsLcs())
+                    return taken;
+
+                // CWeapon::TakePhotograph in LCS projects the ped origin plus 0.8,
+                // not a bone. Its sight line ends at that point, even at full zoom.
+                auto& world = *game->m_pWorld;
+                const auto pool = *reinterpret_cast<u8**>(PedPool);
+                const int width = *reinterpret_cast<int*>(ScreenWidth);
+                const int height = *reinterpret_cast<int*>(ScreenHeight);
+                if (!pool || width < 1 || height < 1)
+                    return taken;
+                const auto flags = *reinterpret_cast<const u8**>(pool + 4);
+                const auto get = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed);
+                const auto camera = CCoronas::CameraPosition();
+                const auto from = camera + *reinterpret_cast<const CVector*>(CameraMatrixForward) * 2.f;
+                const auto trace = reinterpret_cast<BulletSightFn>(ProcessLineOfSight);
+                auto& photos = world.m_PhotographedPeds;
+                std::erase_if(photos, [get](int ref) { return get(ref) == nullptr; });
+                for (int slot = *reinterpret_cast<int*>(pool + 8) - 1; slot >= 0; --slot)
+                {
+                    if (flags[slot] & 0x80)
+                        continue;
+                    const int ref = (slot << 8) | flags[slot];
+                    const auto ped = get(ref);
+                    if (!ped)
+                        continue;
+                    const auto matrix = *reinterpret_cast<const u8**>(ped + 0x14);
+                    auto target = *reinterpret_cast<const CVector*>(matrix ? matrix + MatrixPosition : ped + 4);
+                    if ((target - camera).GetLength() >= 125.f)
+                        continue;
+                    target.z += .8f;
+                    CVector screen{};
+                    float scale{};
+                    const bool framed = CCoronas::Project(target, screen, scale, false) &&
+                                        screen.x > width * .1f && screen.x < width * .9f &&
+                                        screen.y > height * .1f && screen.y < height * .9f;
+                    alignas(4) u8 hit[44]{};
+                    u8* entity = nullptr;
+                    const bool visible = framed && (!trace(from, target, hit, &entity, true, true, true, true, true,
+                                                          true, false, false) || entity == ped);
+                    if (visible)
+                        photos.insert(ref);
+                    if (game->m_PadTest.enabled && world.m_Peds.m_Peds.Contains(ref))
+                        game->m_Output << "PAD_FRAME actor=" << ref << " screen=" << screen.x / width << ","
+                                       << screen.y / height << " visible=" << visible << " hit="
+                                       << (entity ? int(*reinterpret_cast<unsigned short*>(entity + EntityModelOffset)) : -1)
+                                       << std::endl;
+                }
+                return taken;
+            }
+
             bool __cdecl OnBulletSight(const CVector& from, const CVector& to, void* point, u8** entity,
                                        bool buildings, bool cars, bool peds, bool objects, bool dummies,
                                        bool seeThrough, bool camera, bool shootThrough)
@@ -137,9 +207,11 @@ namespace stories
                 const bool hit = originalBulletSight(from, to, point, entity, buildings, cars, peds, objects,
                                                      dummies, seeThrough, camera, shootThrough);
                 const auto& game = Current();
-                if (!hit || !booted || !selected || !game || game->m_bStopped || !game->m_pWorld ||
-                    !game->m_pWorld->m_bStopRifleBulletsAtBuildings || !entity || !*entity ||
-                    ((*entity)[sa::addr::EntityTypeOffset] & 7) != 1)
+                if (!booted || (!selected && !lcsSelected) || !game || game->m_bStopped || !game->m_pWorld)
+                    return hit;
+                const bool stop = hit && game->m_pWorld->m_bStopRifleBulletsAtBuildings && entity && *entity &&
+                                  ((*entity)[sa::addr::EntityTypeOffset] & 7) == 1;
+                if (!stop && !game->m_pWorld->IsLcs())
                     return hit;
 
                 // SA passes copies on the stack. Match both endpoints so
@@ -153,11 +225,35 @@ namespace stories
                         continue;
                     if ((from + bullet.velocity * dt - to).GetLength() < .001f)
                     {
-                        bullet.exists = false;
+                        // SA publishes the final segment after this call. Its vectors persist
+                        // between shots, so expose them to scripts for one update only.
+                        if (bullet.weapon == 34)
+                            game->m_pWorld->m_bSniperTrace = true;
+                        if (stop)
+                            bullet.exists = false;
                         break;
                     }
                 }
                 return hit;
+            }
+
+            // Filter at the SA call sites so a tutorial cannot replace an active
+            // Stories hint or enter the brief history, regardless of language.
+            void __cdecl NativeTutorial(const char* text, bool quick, bool permanent, bool brief)
+            {
+                if (!selected && !lcsSelected)
+                    reinterpret_cast<void(__cdecl*)(const char*, bool, bool, bool)>(sa::addr::SetHelpMessage)(
+                        text, quick, permanent, brief);
+            }
+
+            using BarFn = void(__cdecl*)(float, float, int, int, float, int, int, int, unsigned, unsigned);
+            BarFn originalHealthChart;
+            void __cdecl HealthChart(float x, float y, int width, int height, float progress, int add,
+                                     int percent, int border, unsigned colour, unsigned increment)
+            {
+                if (const auto& game = Current(); booted && (selected || lcsSelected) && game && !game->m_bStopped && game->m_pWorld)
+                    game->m_pWorld->m_Hud.m_nHealthBottom = int(std::lround(y)) + u8(height);
+                originalHealthChart(x, y, width, height, progress, add, percent, border, colour, increment);
             }
 
             template <CHud::eComponent Slot, typename... Args> struct tHudDraw
@@ -167,10 +263,38 @@ namespace stories
                 static void __cdecl Draw(Args... args)
                 {
                     const auto& game = Current();
-                    if (booted && selected && game && !game->m_bStopped && game->m_pWorld)
+                    if (booted && (selected || lcsSelected) && game && !game->m_bStopped && game->m_pWorld)
                     {
-                        const auto& hidden = game->m_pWorld->m_Hud.m_HiddenBy;
-                        if (hidden[Slot] || (Slot == CHud::Ammo && hidden[CHud::Weapon]))
+                        auto& hud = game->m_pWorld->m_Hud;
+                        const auto& hidden = hud.m_HiddenBy;
+                        if constexpr (Slot == CHud::Clock)
+                        {
+                            // The Pricedown clock's upper stroke is below the
+                            // PrintString origin. Use the current scaled edge.
+                            const float scale = *reinterpret_cast<const float*>(0xC71A68);
+                            const auto edge = *reinterpret_cast<const u8*>(0xC71A9B);
+                            hud.m_nClockTop = int(std::lround(std::get<1>(std::tuple{args...}) + scale * edge));
+                        }
+                        // SA calls both functions even when a weapon has no
+                        // ammo. Resolve the icon when both anchors are known.
+                        if constexpr (Slot == CHud::Weapon)
+                        {
+                            const auto [ped, x, y, alpha] = std::tuple{args...};
+                            hud.m_nWeaponX = x;
+                            hud.m_nWeaponY = y;
+                            return;
+                        }
+                        if constexpr (Slot == CHud::Ammo)
+                        {
+                            if (hidden[CHud::Weapon])
+                                return;
+                            if (!hud.DrawWeaponIcon(*game->m_pWorld, args...))
+                            {
+                                const auto [ped, x, y, alpha] = std::tuple{args...};
+                                tHudDraw<CHud::Weapon, Args...>::original(ped, hud.m_nWeaponX, hud.m_nWeaponY, alpha);
+                            }
+                        }
+                        if (selected && hidden[Slot])
                             return;
                     }
                     original(args...);
@@ -211,7 +335,8 @@ namespace stories
                 if (current.m_Vehicles != next.m_Vehicles || current.m_Timecycle != next.m_Timecycle ||
                     current.m_Buildings != next.m_Buildings)
                     CloseVehicleRender();
-                if (!next.m_bBlur || current.m_bBlur != next.m_bBlur || current.m_Filter != next.m_Filter ||
+                if (!next.UsesFrameHistory(weather.m_Story) || !current.UsesFrameHistory(weather.m_Story) ||
+                    current.m_Filter != next.m_Filter ||
                     current.m_Buildings != next.m_Buildings || current.m_Timecycle != next.m_Timecycle ||
                     current.m_Vehicles != next.m_Vehicles)
                     game.m_PostEffects.ClearHistory();
@@ -238,7 +363,7 @@ namespace stories
                 const auto& weather = game->m_pWorld->m_Weather;
                 if (weather.m_Graphics.m_Timecycle == eTimecycleSource::SA)
                     return originalSunAndMoon();
-                if (!game->m_pWorld->CanSeeOutside() || SkipEffects() || weather.m_fExtraBlend > 0.f ||
+                if (!game->m_pWorld->CanSeeOutside() || SkipEffects() || weather.OverridesSky() ||
                     !weather.m_bUpdated || *reinterpret_cast<const float*>(sa::addr::UnderWaterness) >= 1.f)
                 {
                     *reinterpret_cast<bool*>(sa::addr::SunBlockedByClouds) = false;
@@ -290,6 +415,7 @@ namespace stories
                 if (booted && game && !game->m_bStopped && game->m_pWorld)
                 {
                     game->m_pWorld->m_CutsceneMgr.RenderObjects();
+                    game->m_pWorld->RenderCraneCables();
                 }
                 originalRenderCoronas();
                 if (booted && selected && game && !game->m_bStopped && game->m_pWorld)
@@ -299,7 +425,7 @@ namespace stories
                 {
                     auto& weather = game->m_pWorld->m_Weather;
                     if (weather.m_Graphics.m_Timecycle != eTimecycleSource::SA && weather.m_bUpdated &&
-                        !SkipEffects() && weather.m_fExtraBlend <= 0.f)
+                        !SkipEffects() && !weather.OverridesSky())
                         CCoronas::RenderSun(weather.m_Current, game->m_SunIntensity, game->m_pSunRaster,
                                             weather.Sky(), game->m_nSunJitter);
                 }
@@ -326,7 +452,7 @@ namespace stories
                     graphics.m_Filter = eColourFilter::Off;
                 }
                 if (!post.Render(device, row, GetTickCount(), world.m_nArea, world.m_CutsceneMgr.m_bPlaying,
-                                 graphics))
+                                 world.m_Weather.m_Story, graphics))
                 {
                     post.Close();
                     game.m_bPostEffectsFailed = true;
@@ -437,16 +563,29 @@ namespace stories
         void InstallPostEffects()
         {
             using namespace sa::addr;
+            originalPhotograph = reinterpret_cast<PhotographFn>(OriginalCall(TakePhotographCall, TakePhotograph));
+            Branch(TakePhotographCall, uintptr_t(&OnTakePhotograph), 0xE8);
             originalBulletSight =
                 reinterpret_cast<BulletSightFn>(OriginalCall(BulletSightCall, ProcessLineOfSight));
             Branch(BulletSightCall, uintptr_t(&OnBulletSight), 0xE8);
+            sa::tPickup::InstallWeaponDrops();
             CHud::InstallMissionTimers();
+            for (auto site : TutorialHelpCalls)
+            {
+                if (DirectsTo(site, SetHelpMessage))
+                    Branch(site, uintptr_t(&NativeTutorial), 0xE8);
+                else
+                    LogLine("HUD tutorial call modified at %08X, leaving it untouched", unsigned(site));
+            }
             tHudDraw<CHud::Weapon, void*, int, int, float>::Install(DrawWeaponCall, DrawWeaponIcon);
             tHudDraw<CHud::Ammo, void*, int, int, float>::Install(DrawPlayerAmmoCall, DrawAmmo);
             tHudDraw<CHud::Clock, float, float, const char*>::Install(DrawClockCall, PrintString);
             tHudDraw<CHud::Money, float, float, const char*>::Install(DrawMoneyCall, PrintString);
             tHudDraw<CHud::Armour, int, int, int>::Install(DrawArmourCall, RenderArmourBar);
             tHudDraw<CHud::Health, int, int, int>::Install(DrawHealthCall, RenderHealthBar);
+            // CHud::RenderHealthBar resolves the actual height after HUD scaling.
+            originalHealthChart = reinterpret_cast<BarFn>(OriginalCall(0x589395, DrawBarChart));
+            Branch(0x589395, uintptr_t(&HealthChart), 0xe8);
             tHudDraw<CHud::Wanted>::Install(DrawWantedCall, DrawWanted);
             tHudDraw<CHud::VehicleName>::Install(DrawVehicleNameCall, DrawVehicleName);
             originalSunAndMoon =
@@ -505,11 +644,12 @@ namespace stories
     extern "C" void VcsSessionEnd(bool reuseWorld)
     {
         debug::CDebugLog::Enable(false);
+        host::saTrails.Close();
         host::CloseVehicleRender(!reuseWorld);
         host::CloseBuildingRender();
         host::SetBuildingDayNight(false);
         swimTest = false;
-        testForkAxis = 0;
+        testForkAxis = testReverse = 0;
         auto& s = Current();
         if (!s)
             return;
@@ -517,6 +657,7 @@ namespace stories
         if (s->m_pWorld)
         {
             auto& b = *s->m_pWorld;
+            host::CTxdStore::DiscardQueuedShadows();
             if (reuseWorld)
             {
                 for (int i = 0; i < 30; ++i)
@@ -575,6 +716,24 @@ namespace stories
             using PlaceSet =
                 void(__cdecl*)(u32, uint16_t, CVector&, float, u8, u8, u8, u8, uint16_t, float, int16_t);
             constexpr uint16_t cylinder = 1;
+            using Arrow = void(__cdecl*)(CVector, float, int, int, int, int, float, float, float);
+            if (const auto& target = b.m_Markers.m_NavigationTarget)
+            {
+                // SLUS-21423 0x151898 places the navigation pointer in front
+                // of the camera. It is separate from arrows over checkpoints.
+                const auto offset = *reinterpret_cast<const u8*>(sa::addr::ActiveCam) * sa::addr::CamSize;
+                const auto front = *reinterpret_cast<const CVector*>(sa::addr::CamFront + offset);
+                auto pos = *reinterpret_cast<const CVector*>(sa::addr::CamSource + offset) + front * 3.f;
+                pos.z += .8f;
+                const auto delta = pos - *target;
+                const float length = delta.GetLength();
+                if (length > .001f)
+                {
+                    const auto dir = delta * (1.f / length);
+                    reinterpret_cast<Arrow>(sa::addr::DirectionArrowSet)(pos, .8f, 0, 139, 64, 200,
+                                                                         dir.x, dir.y, dir.z);
+                }
+            }
             for (const auto& marker : cylinders)
             {
                 auto pos = marker.position;
@@ -586,10 +745,10 @@ namespace stories
                     if (!found)
                         continue;
                 }
+                using Place = void*(__cdecl*)(u32, uint16_t, CVector&, float, u8, u8, u8, u8, uint16_t,
+                                              float, int16_t, CVector, bool);
                 if (marker.ring)
                 {
-                    using Place = void*(__cdecl*)(u32, uint16_t, CVector&, float, u8, u8, u8, u8, uint16_t,
-                                                  float, int16_t, CVector, bool);
                     constexpr uint16_t torus = 4;
                     const auto& c = marker.colour;
                     reinterpret_cast<Place>(sa::addr::PlaceMarker)(marker.id, torus, pos, marker.radius, c[0],
@@ -600,11 +759,16 @@ namespace stories
                 if (marker.checkpoint)
                 {
                     const auto& c = marker.colour;
-                    reinterpret_cast<PlaceSet>(sa::addr::PlaceMarkerSet)(marker.id, 2, pos, marker.radius, c[0],
-                                                                         c[1], c[2], 255, 128, 0.f, 1);
+                    // PlaceMarkerSet forces rotation, even for a stationary tube.
+                    // Keep the LCS cylinder transform stable across render frames.
+                    if (s.m_pWorld->IsLcs())
+                        reinterpret_cast<Place>(sa::addr::PlaceMarker)(marker.id, 2, pos, marker.radius, c[0],
+                                                                      c[1], c[2], 85, 128, 0.f, 0, {}, false);
+                    else
+                        reinterpret_cast<PlaceSet>(sa::addr::PlaceMarkerSet)(marker.id, 2, pos, marker.radius, c[0],
+                                                                             c[1], c[2], 255, 128, 0.f, 1);
                     if (marker.direction.GetLength() > 0.f)
                     {
-                        using Arrow = void(__cdecl*)(CVector, float, int, int, int, int, float, float, float);
                         const auto& rgb = marker.arrowColour;
                         const auto& dir = marker.direction;
                         pos.z += marker.arrowHeight;
@@ -644,7 +808,8 @@ namespace stories
         if (!m)
         {
             v.Mouse();
-            if (v.m_bQuick || v.m_bLockText)
+            // Do not pass a held click through to the weapon after T opens F10.
+            if (v.m_bQuick || v.m_bLockText || v.m_bLmb || v.m_bRmb)
                 std::memset(reinterpret_cast<void*>(sa::addr::PadState), 0, 48);
             return v.m_bQuick || v.m_bLockText;
         }
@@ -694,13 +859,15 @@ namespace stories
         auto& s = GetGame();
         if (!s.m_pWorld || *reinterpret_cast<bool*>(sa::addr::MenuActive))
             return;
-        if (s.m_pWorld->IsVcs() && !s.m_bStopped && !s.m_pWorld->m_CutsceneMgr.m_bPlaying)
-        {
-            s.m_pWorld->m_Hud.DrawBinoculars();
-            s.m_pWorld->m_Hud.DrawCredits();
-            s.m_pWorld->m_Hud.m_Empire.Draw(s.m_pWorld->m_bHudHidden, s.m_pWorld->m_CutsceneMgr.m_PermanentHelp);
-        }
-        if (!s.m_bStopped && !s.m_pWorld->m_bHudHidden && !s.m_pWorld->m_CutsceneMgr.m_bPlaying)
+        if (s.m_bStopped || s.m_pWorld->m_CutsceneMgr.m_bPlaying)
+            return;
+        auto& hud = s.m_pWorld->m_Hud;
+        if (s.m_pWorld->IsVcs())
+            hud.DrawBinoculars();
+        hud.DrawCredits();
+        if (s.m_pWorld->IsVcs())
+            hud.m_Empire.Draw(s.m_pWorld->m_bHudHidden, s.m_pWorld->m_CutsceneMgr.m_PermanentHelp);
+        if (!s.m_pWorld->m_bHudHidden)
         {
             if (s.m_pWorld->IsVcs())
                 s.m_pWorld->m_Hud.DrawPager();

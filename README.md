@@ -1,8 +1,8 @@
-# San Andreas Legacy Framework (SALF) Extended
+# San Andreas Stories Runtime (SASR)
 
 ## Overview
 
-**SALF.STORIES** extends the San Andreas Legacy Framework with one SCM runtime for *Grand Theft Auto: Vice City Stories* (VCS) and *Grand Theft Auto: Liberty City Stories* (LCS). Select a game in SALF's New Game menu. The virtual machine executes the original US PS2 `MAIN.SCM` bytecode.
+**San Andreas Stories** Runtime (SASR) adds a shared SCM runtime to San Andreas Legacy Framework (SALF) for *Grand Theft Auto: Vice City Stories* (VCS) and *Grand Theft Auto: Liberty City Stories* (LCS). Select a game in SALF's New Game menu. The virtual machine executes the original US PS2 `MAIN.SCM` bytecode.
 
 The [LCS installer](docs/lcs-conversion.md) reads the US PS2 ISO from the New Game menu. After verification SALF starts MPACK5 and loads the converted world. Both titles use the same world, scheduler and host command handlers. Script coverage and gameplay fidelity remain incomplete. See [script verification](docs/stories.md) for test modes and limitations.
 
@@ -18,7 +18,9 @@ ninja
 ninja headers
 ```
 
-Ninja writes the shared runtime `SALF.STORIES.asi`, display helper `VCSDisplay.asi`, `vcs.modloader.dll`, `StoriesInstaller.exe`, and `scm.exe` to `build\`.
+Ninja writes the shared runtime `SASR.asi`, `vcs.modloader.dll`, `StoriesInstaller.exe`, and `scm.exe` to `build\`.
+
+SASR stores the [graphics settings](docs/post-effects.md) for both games in `scripts\SASR.ini`. SALF keeps its own settings in `scripts\SALF.ini`.
 
 For an LCS installation test, place the SLUS-21423 image in the existing sandbox at `build\sandbox\update\gtalcs\Grand Theft Auto - Liberty City Stories (USA).iso`. The development launcher can select the menu row automatically. Players can select it directly without Python.
 

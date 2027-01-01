@@ -9,6 +9,7 @@ namespace stories::install
     inline constexpr char HandlingConfig[] = ".install/source/handling.ps2";
     inline constexpr char VehiclePhysics[] = ".install/source/dynamics.tsv";
     void FinalizeVehiclePackage(const fs::path& work, bool lcs, const std::function<void()>& poll);
+    bool ConvertMovingParts(std::span<u8> dff, int role);
     Bytes ConvertVehiclePhysics(CISOReader& disc, bool lcs);
     void MigrateVehicleTables(CGameInstaller& installer, bool lcs);
     void InstallVehicles(CGameInstaller& installer);

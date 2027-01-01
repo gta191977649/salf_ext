@@ -8,6 +8,21 @@
 
 namespace stories
 {
+    struct tScriptText
+    {
+        // SLUS 0x255A64 initialises a separate style for each queued line.
+        enum eFlag : uint8_t
+        {
+            Justify = 1, Centre = 2, CentreSize = 4, Background = 16, FixedWidth = 32, Right = 64
+        };
+        float x{}, y{}, sx = .5f, sy = 1.f, wrap = 480.f;
+        std::array<uint8_t, 4> colour{255, 255, 255, 255};
+        uint8_t flags = 0, font = 1;
+        std::string text;
+        void SetFlag(eFlag flag, bool enabled);
+        bool HasFlag(eFlag flag) const { return (flags & flag) != 0; }
+    };
+
     struct tCounterColours
     {
         std::optional<std::array<uint8_t, 4>> colour, background;

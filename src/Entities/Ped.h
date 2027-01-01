@@ -22,9 +22,12 @@ namespace stories
             uint64_t attackStarted = 0;
             bool AllowsGangDamage(int type) const;
             bool canBeGrabbed = true;
-            int streamedMoveGroup = -1;
+            int streamedMoveGroup = -1, overrideMoveGroup = -1;
+            unsigned moveClipMask = 0;
             int waitState = 0, waitDuration = -1;
             uint64_t waitUntil = 0;
+            std::string waitPose;
+            void EndWaitPose(int actor);
             int attackInterval = 0, burstDuration = 0, combatMode = 0;
             int leader = -1, followTask = -1;
             uint64_t nextFollow = 0, duckUntil = 0, chatUntil = 0;
@@ -41,7 +44,11 @@ namespace stories
             uint64_t nextScan = 0, driveByBurstEnd = 0, driveByResume = 0;
             CVector minArea{}, maxArea{}, destination{};
             bool seekingCoordinate = false;
+            int coordinateSpeed = 0;
             int pathTask = 0;
+            int routeId = -1, routeMode = 0, routePoint = 0, routeStep = 1;
+            int formationTarget = -1, formation = 0;
+            uint64_t nextFormation = 0;
             float guardRadius = -1.f;
             bool guarding = false, guardPending = false;
             std::int8_t pathSearchRadius = 0;
@@ -67,6 +74,24 @@ namespace stories
             uint64_t owner = 0;
         };
         std::array<tCollective, 4> m_Collectives;
+        struct tPedRoute
+        {
+            uint64_t owner{};
+            std::vector<CVector> points;
+        };
+        struct tAreaMember
+        {
+            int group = -1, ped = -1;
+            uint64_t owner = 0;
+            int fleeTarget = -1;
+            bool fleePoint = false, fleeAlways = false;
+        };
+        std::map<int, tPedRoute> m_Routes;
+        std::array<tAreaMember, 32> m_AreaMembers;
+        int m_nNextAreaGroup = 0;
+        int CollectAreaPeds(CVector centre, float radius, uint64_t owner);
+        void ProcessFormation(CWorld& world, int ped, tScriptState& state);
+        void ProcessRoute(CWorld& world, int ped, tScriptState& state);
         uint64_t m_nCollectiveFrame = 0;
         bool m_bRefreshCollectives = false;
         bool AddToCollective(int group, int ped, uint64_t owner);

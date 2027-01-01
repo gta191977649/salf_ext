@@ -85,5 +85,32 @@ namespace stories
         Require(file.eof() && section.empty() &&
                     std::count(seen.begin(), seen.end(), true) == (off == 9 ? 39 : 25),
                 "Incomplete radio catalog");
+        // CDSTREAM.IRX uses the radio-off index for CITY, followed by
+        // WATER and SAWMILL. Keep these streams out of station selection.
+        for (unsigned i = 0; i < radio.m_Ambience.size(); ++i)
+        {
+            auto source = std::make_shared<tRadioPlayback>();
+            const auto& stream = install::ambience[i];
+            const auto path = audio / (off == 9 ? "streams" : "music") / (std::string(stream.name) + ".vb");
+            source->path = RadioFile(path);
+            std::error_code error;
+            const auto size = fs::file_size(source->path, error);
+            if (error || !size || size > INT32_MAX || size % CStoriesDecoder::Pair)
+            {
+                host::LogLine("SFX missing ambience %s", stream.name);
+                continue;
+            }
+            source->size = u32(size);
+            auto decoder = std::make_unique<CStoriesDecoder>(source);
+            if (!decoder->Open())
+                continue;
+            std::array<short, 512> probe{};
+            if (decoder->Read(probe.data(), sizeof(probe)) != sizeof(probe) || source->failed)
+                continue;
+            decoder->Seek(0);
+            host::LogLine("SFX ambience title=%s stream=%u name=%s bytes=%u peak=%d", off == 9 ? "VCS" : "LCS",
+                          off + i, stream.name, source->size, int(source->peak));
+            radio.m_Ambience[i] = std::move(decoder);
+        }
     }
 } // namespace stories

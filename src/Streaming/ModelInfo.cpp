@@ -1,5 +1,6 @@
 #include "Core/GameResources.h"
 #include "Streaming/ModelInfo.h"
+#include "Audio/Audio.h"
 #include "Platform/SA/GameAudio.h"
 #include "Platform/SA/Host.h"
 #include "Installer/VehicleColours.h"
@@ -168,7 +169,22 @@ namespace stories
             for (int slot = 0; slot < 13; ++slot)
                 if (*reinterpret_cast<int*>(ped + PedWeapons + slot * WeaponSize) == type)
                 {
-                    m_Elements.Bind({eElement::Weapon, actor, slot}, source, type);
+                    const CElementStore::tInstance key{eElement::Weapon, actor, slot};
+                    const bool changed = m_Elements.Source(key, type) != source;
+                    m_Elements.Bind(key, source, type);
+                    if (changed)
+                    {
+                        // SA initialises a new gun before the source element exists.
+                        // A subsequent ammo grant must not refill a partial clip.
+                        auto gun = ped + PedWeapons + slot * WeaponSize;
+                        const auto it = m_SourceWeapons.find(source);
+                        if (it != m_SourceWeapons.end() && it->second.fire == 1)
+                            *reinterpret_cast<int*>(gun + WeaponClip) = std::min(
+                                it->second.clip, *reinterpret_cast<const int*>(gun + WeaponTotalAmmo));
+                        const int visual = WeaponVisual(source);
+                        if (visual >= CModelBindings::ExtendedStart)
+                            reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(visual, 0);
+                    }
                     return slot;
                 }
         return -1;
@@ -192,9 +208,26 @@ namespace stories
         {
             if ((vcs ? CWeapon::ToNative(i) : CWeapon::FromLiberty(i)) != type)
                 continue;
-            if (result != -1)
-                return -1; // Shared native action without provenance.
-            result = i;
+            if (result == -1)
+            {
+                result = i;
+                continue;
+            }
+            // An ordinary SA pickup supplies only the primary weapon. The
+            // grenade rows share that model and all its handling data. LCS
+            // also names a detonator on the alternate row. Explicit element
+            // bindings above always win, including when restoring a save.
+            const auto a = m_SourceWeapons.find(result), b = m_SourceWeapons.find(i);
+            if (a == m_SourceWeapons.end() || b == m_SourceWeapons.end())
+                return -1;
+            auto first = a->second, next = b->second;
+            if (first.secondModel >= 0 && next.secondModel >= 0)
+                return -1;
+            if (first.secondModel >= 0)
+                result = i;
+            first.secondModel = next.secondModel = -1;
+            if (first.model < 0 || first != next)
+                return -1; // Different profiles sharing an SA action, e.g. M4 and M249.
         }
         return result;
     }
@@ -211,10 +244,9 @@ namespace stories
         for (std::string line; std::getline(input, line);)
         {
             std::istringstream row(line);
-            int secondModel, flags;
             tWeaponData w{};
             Require((row >> id >> w.fire >> w.range >> w.interval >> w.reload >> w.clip >> w.damage >> w.model) &&
-                        (vcs || (row >> secondModel)) && (row >> w.slot) && (vcs || (row >> flags)) &&
+                        (vcs || (row >> w.secondModel)) && (row >> w.slot) && (vcs || (row >> w.flags)) &&
                         (row >> std::ws).eof() && id == int(m_SourceWeapons.size()) &&
                         w.range > 0 && w.range < 1000 && w.interval > 0 && w.interval <= 60000 &&
                         w.reload > 0 && w.reload <= 60000 && unsigned(w.clip) <= 65535 &&
@@ -266,16 +298,16 @@ namespace stories
         }
         Require(vehicles.eof() && records.empty() && m_Vehicles.size() == 111, "incomplete VCS vehicle bindings");
         LoadWeapons();
+        unsigned hitscan = 0;
         for (const auto& [id, w] : m_SourceWeapons)
-        {
-            const int type = CWeapon::ToNative(id);
-            // Only one-to-one hitscan bindings. SA applies damage per pellet and
-            // some heavy weapons share an action with a different VCS gun.
-            if (w.fire == 1 && type >= 0 && w.slot != 4 && GetModelId(w.model) >= 0)
-                m_Weapons.try_emplace(type, w);
-        }
+            if (w.fire == 1)
+            {
+                Require(CWeapon::ToNative(id) > 0 && WeaponVisual(id) >= CModelBindings::ExtendedStart,
+                        "unbound VCS hitscan weapon");
+                ++hitscan;
+            }
         CGameAudio::Open(*this, log);
-        log << "CONFIG PS2 vehicles=" << m_Vehicles.size() << " weaponTypes=" << m_Weapons.size()
+        log << "CONFIG PS2 vehicles=" << m_Vehicles.size() << " weaponTypes=" << hitscan
             << " sourceWeapons=" << m_SourceWeapons.size() << "\n";
     }
 
@@ -316,7 +348,7 @@ namespace stories
         reinterpret_cast<void(__thiscall*)(void*, int)>(AddWeaponModel)(ped, visual);
     }
 
-    void CModelInfo::UpdateVehicles()
+    void CModelInfo::UpdateVehicles(CAERadioTrackManager* radio)
     {
         // Parked cars and restored vehicles can bypass CREATE_CAR. Track the
         // generation of each pool slot without keeping entity pointers alive.
@@ -335,6 +367,8 @@ namespace stories
             if (std::exchange(m_PoolFlags[i], flag) == flag)
                 continue;
             const int handle = int(i << 8) | flag;
+            if (radio && i < radio->m_Receivers.size() && radio->m_Receivers[i].handle != handle)
+                radio->m_Receivers[i] = {};
             const auto binding = m_Bindings.find(i);
             if (binding != m_Bindings.end() && binding->second.handle != handle)
                 m_Bindings.erase(binding);
@@ -343,10 +377,12 @@ namespace stories
         }
         for (auto& [slot, binding] : m_Bindings)
         {
-            if (!binding.boat)
+            if (!radio && !binding.boat)
                 continue;
             auto car = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(binding.handle);
-            if (car && *reinterpret_cast<u8**>(car + VehicleHandling) == binding.applied)
+            if (car && radio)
+                radio->ObserveVehicle(*this, binding.handle, car);
+            if (car && binding.boat && *reinterpret_cast<u8**>(car + VehicleHandling) == binding.applied)
                 binding.boat->ProcessControl(car);
         }
     }
@@ -555,6 +591,8 @@ namespace stories
             binding.boat->Bind(car);
         }
         original = applied;
+        // A moving donor or restored vehicle may have more forward gears.
+        car[VehicleCurrentGear] = std::min(car[VehicleCurrentGear], u8(h.gears));
         *reinterpret_cast<float*>(car + PhysicalMass) = h.mass;
         *reinterpret_cast<float*>(car + PhysicalTurnMass) = water ? CBoat::TurnMass(h.turn) : h.turn;
         // Constructors calculate the springs and road height before our per-source

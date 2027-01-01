@@ -95,7 +95,8 @@ namespace stories
         Require(limit > entry.offset && limit <= u32(bytes) - sizeof(bank), "invalid PCM offsets");
         const auto size = limit - entry.offset;
         const auto rate = frequency ? frequency : entry.rate;
-        Require(size && !(size % 2) && size <= 2000000 && rate >= 6400 && rate <= 48000, "invalid effect");
+        // LCS police speech includes 5200 Hz clips and 5486 Hz radio noise.
+        Require(size && !(size % 2) && size <= 2000000 && rate >= 5200 && rate <= 48000, "invalid effect");
         m_Format = {WAVE_FORMAT_PCM, 1, rate, 2 * rate, 2, 16, 0};
         m_Bytes.resize(size);
         file.seekg(sizeof(bank) + entry.offset);
@@ -116,7 +117,7 @@ namespace stories
     {
         // SLUS 00366500 routes these SCM sounds to the frontend mixer.
         // The pager draw path at 00322D44 requests the same event (0x65) as sound 34.
-        const char* sample = install::EffectsBank;
+        std::string sample = install::EffectsBank;
         unsigned bankId = 0, frequency = 0;
         float gain = 1.f;
         auto vary = [](int base, int spread)
@@ -138,6 +139,13 @@ namespace stories
             case 9:
                 bankId = 233;
                 break;
+            case 3:
+                // SLUS-21423 0x1B2964. SFX_COL_GATE, bank 0. Use the source
+                // index here, since the installed PCM table omits some entries.
+                bankId = 116;
+                frequency = vary(10600, 331);
+                gain = (60.f / 127.f) * std::clamp(1.f - distance / 40.f, 0.f, 1.f);
+                break;
             case 10:
                 bankId = 193;
                 break;
@@ -148,20 +156,39 @@ namespace stories
             case 16:
                 bankId = 9;
                 break;
+            case 19:
+            case 20:
+                // SLUS-21423 0x1B28FC / 0x1B2930 -> 0x1A8618. The
+                // positional ambulance events use the male/female pain sets.
+                bankId = sound == 19 ? 0xA37 + std::rand() % 51 : 0x5C8 + std::rand() % 34;
+                gain = std::clamp(1.f - distance / 40.f, 0.f, 1.f);
+                break;
             case 52:
             case 53:
-                bankId = 6 + sound - 52;
-                gain = std::clamp(1.f - distance / 50.f, 0.f, 1.f);
-                break;
+            case 54:
+            case 55:
+            case 56:
+            case 57:
+            case 58:
+            case 59:
+            case 60:
             case 61:
             case 62:
-                bankId = sound == 61 ? 312 : 35; // Wooden and cardboard box impacts.
-                frequency = vary(18600, 1500);
-                gain = std::clamp(1.f - distance / 60.f, 0.f, 1.f);
-                break;
             case 63:
-                bankId = 103 + std::rand() % 5; // SFX_COL_CAR_1 through SFX_COL_CAR_5.
+            {
+                // SLUS-21423 dispatch 0x3B26C0, cases 0x1B1EEC..0x1B21D8.
+                // The final pair are the alternating DOCK_BA / DOCK_BB voices.
+                static constexpr unsigned samples[] = {6, 7, 8, 155, 156, 157, 158, 159, 157, 160, 161, 162};
+                bankId = samples[sound - 52];
+                frequency = 12000;
                 gain = std::clamp(1.f - distance / 40.f, 0.f, 1.f);
+                break;
+            }
+            case 66:
+                // SLUS-21423 0x1B22F4 selects the Throwpizza VAG at SDT 241.
+                bankId = 241;
+                frequency = 0x4EBF;
+                gain = (70.f / 127.f) * std::clamp(1.f - distance / 40.f, 0.f, 1.f);
                 break;
             case 68:
             case 69:
@@ -269,12 +296,26 @@ namespace stories
                 std::ifstream slots(root / "pcm.tsv");
                 std::string header, path;
                 std::getline(slots, header);
-                const unsigned bank = sound == 70 ? 3 : 0;
+                const unsigned bank = sound == 70 ? 3 : (sound == 19 || sound == 20) ? 2 : 0;
+                if (bank == 2)
+                {
+                    const auto base = (fs::file_size(root / "bank0.sdt") + fs::file_size(root / "bank1.sdt")) / 12;
+                    if (base > bankId)
+                        return false;
+                    bankId -= unsigned(base);
+                }
                 unsigned group, index, id;
                 while (slots >> group >> index >> path >> id && (group != bank || index != bankId))
                 {
                 }
-                if (!slots || path != std::string("audio/sfx/") + sample)
+                if (bank == 2)
+                {
+                    if (!path.starts_with("audio/sfx/lcs2_") || path.size() <= 15 ||
+                        path.find_first_not_of("0123456789", 15) != std::string::npos)
+                        return false;
+                    sample = fs::path(path).filename().string();
+                }
+                if (!slots || path != "audio/sfx/" + sample)
                     return false;
                 LoadBankEntry(root / sample, id, frequency);
             }
@@ -297,14 +338,14 @@ namespace stories
             }
             Play();
             host::LogLine("%s sound=%d sample=%s rate=%u duration=%u volume=%d bankId=%u",
-                          sound == 34 ? "PAGER activate" : "SFX", sound, sample, unsigned(m_Format.nSamplesPerSec),
+                          sound == 34 ? "PAGER activate" : "SFX", sound, sample.c_str(), unsigned(m_Format.nSamplesPerSec),
                           GetLength(), volume, bankId);
             return true;
         }
         catch (const std::exception& e)
         {
             Close();
-            host::LogLine("WARNING SFX %s unavailable: %s", sample, e.what());
+            host::LogLine("WARNING SFX %s unavailable: %s", sample.c_str(), e.what());
             return false;
         }
     }

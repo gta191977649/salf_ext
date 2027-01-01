@@ -1,4 +1,4 @@
-# Stories traffic and population
+# San Andreas Stories Runtime traffic and population
 
 ## Liberty City Stories
 
@@ -247,6 +247,47 @@ Allow the drive to finish, then run
 Check movement through the entrance and the stop in the final exterior shot.
 The wheel test detects sustained slip but cannot establish the final position
 or prove mission completion.
+
+## Ambient aircraft
+
+The native installer writes `.install/source/flight-v1.dat` under each
+title's root and fills a missing file on publication with the source disc
+present. A read-only session can load the same data directly from the disc.
+An older installation with neither source has no ambient aircraft until
+the disc is mounted again. Scripted vehicles use their existing commands.
+
+| US PS2 source | LCS SLUS_214.23 | VCS SLUS_215.90 |
+| --- | --- | --- |
+| GAME.DTZ flight pointer and node count | 0xD0, 105 | 0xD8, 260 |
+| Plane constructor model operand | 0x261C74, 200 | 0x22D14C, 280 |
+| Timetable and pose | 0x261D10, 0x261F10 | 0x22D1F8, 0x22D418 |
+| Wanted helicopter count | 0x2F4EE8 | 0x3AAE58 |
+| Police helicopter model operand | 0x256B6C, 199 | 0x2EA0AC, 261 |
+
+Three aircraft share the original five motion intervals and a 524288 ms
+cycle. Each aircraft uses its title's model binding. The SA flyby generator
+and its independent sky trails are bypassed during Stories sessions. LCS
+registers a trail above 100 units using the corresponding aircraft slot.
+VCS opcode `0534` at 0x3D9320 suspends the service when its operand is zero.
+Re-enabling it resumes the timetable at the current game time.
+
+World startup and shutdown clear trails and the previous dispatch deadline.
+SA clears helicopter references on restart but keeps the deadline even
+when the game clock restarts. LCS initializes this timer at 0x25609C.
+
+The wanted dispatcher retains SA flight AI and requests at most one
+police helicopter at three through six stars. Constructor substitution
+applies only to that dispatcher. The PS2 passenger plane initialization
+does not establish an additional civilian helicopter schedule.
+
+For an assisted test, set `STORIES_AIR_TEST=1` and `STORIES_EXIT_TEST=1`
+and run `.\run.ps1 -Build -SwitchTest LCS -BackgroundTest`. The probe
+skips intros by input, temporarily enables damage protection and changes
+the wanted level. It repeats the request if a script clears the stars
+and reports the count in `repeats`. Check `AIR TEST` for each leg, the active model and
+element bindings, motion when enabled, suspension when requested by SCM,
+and the absence of a second helicopter after the next dispatch interval.
+This exercise does not establish visual parity or mission completion.
 
 ## Reproduction
 

@@ -50,7 +50,8 @@ namespace stories::debug
         static int WeatherId(std::string_view text, bool vcs);
         bool m_bVcs = true;
         void Complete(ImGuiInputTextCallbackData& data);
-        void EditLine(bool quick);
+        bool EditLine(bool quick);
+        bool m_bFocusFull = false;
         static int EditCallback(ImGuiInputTextCallbackData* data);
         bool m_bEditingQuick = false;
         std::vector<std::string> m_Matches;
@@ -58,31 +59,38 @@ namespace stories::debug
         std::string m_CompletedLine;
         int m_nCompletedCursor = 0;
         std::string m_QuickBuffer;
-        void QuickInput()
+        bool QuickInput()
         {
             // Share imgui-console history and completion without changing the F10 draft.
             m_Buffer.swap(m_QuickBuffer);
-            EditLine(true);
+            const bool send = EditLine(true);
             m_Buffer.swap(m_QuickBuffer);
+            return send;
         }
         bool m_bPreviousConsole = false;
-        template <class F> void Tabs(bool& opcodes, bool& selectTab, F renderTable)
+        template <class F, class G>
+        void Tabs(bool& opcodes, bool& debugger, bool& selectTab, F renderTable, G renderDebugger)
         {
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, m_WindowAlpha);
-            bool visible = ImGui::Begin(m_ConsoleName.c_str(), nullptr, ImGuiWindowFlags_MenuBar);
+            const bool compact = debugger;
+            if (compact)
+                ImGui::SetNextWindowBgAlpha(1.f);
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, compact ? 1.f : m_WindowAlpha);
+            bool visible = ImGui::Begin(m_ConsoleName.c_str(), nullptr, compact ? ImGuiWindowFlags_NoCollapse : ImGuiWindowFlags_MenuBar);
             ImGui::PopStyleVar();
             if (visible)
             {
-                MenuBar();
+                if (!compact)
+                    MenuBar();
                 if (ImGui::BeginTabBar("Debug"))
                 {
-                    const bool choose = selectTab, wantOpcodes = opcodes;
+                    const bool choose = selectTab, wantOpcodes = opcodes, wantDebugger = debugger;
                     selectTab = false;
                     if (ImGui::BeginTabItem("Console", nullptr,
-                                            choose && !wantOpcodes ? ImGuiTabItemFlags_SetSelected : 0))
+                                            choose && !wantOpcodes && !wantDebugger ? ImGuiTabItemFlags_SetSelected
+                                                                                    : 0))
                     {
                         if (!choose)
-                            opcodes = false;
+                            opcodes = debugger = false;
                         if (m_FilterBar)
                             FilterBar();
                         LogWindow();
@@ -97,9 +105,24 @@ namespace stories::debug
                                             choose && wantOpcodes ? ImGuiTabItemFlags_SetSelected : 0))
                     {
                         if (!choose)
+                        {
                             opcodes = true;
+                            debugger = false;
+                        }
                         m_bPreviousConsole = false;
                         renderTable();
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("SCM Debugger", nullptr,
+                                            choose && wantDebugger ? ImGuiTabItemFlags_SetSelected : 0))
+                    {
+                        if (!choose)
+                        {
+                            debugger = true;
+                            opcodes = false;
+                        }
+                        m_bPreviousConsole = false;
+                        renderDebugger();
                         ImGui::EndTabItem();
                     }
                     ImGui::EndTabBar();

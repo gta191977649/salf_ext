@@ -34,10 +34,12 @@ namespace stories::scm
     {
         Require(ptr != nullptr, "expected writable variable");
         *ptr = v;
+        written = true;
     }
 
     void CRunningScript::UpdateCompareFlag(bool value, bool neg)
     {
+        m_nRawCondition = value;
         value = (value != neg);
         if (m_nLogic >= 1 && m_nLogic <= 8)
         {
@@ -126,9 +128,15 @@ namespace stories::scm
             {
                 int which = m_Image.Read<u8>(pc++), count = m_Image.Read<u8>(pc++);
                 int index = GetLocal(t, which + t.m_nBase).AsInt();
-                if (index < 0 || index >= count)
+                if (lcs)
                 {
-                    Require(!lcs, "invalid LCS array index");
+                    // SLUS-21423 uses a signed upper limit in both array forms
+                    // (0x10996C and 0x109A08). The final word is checked below.
+                    Require(count > 0, "empty LCS array");
+                    index = std::min(index, count - 1);
+                }
+                else if (index < 0 || index >= count)
+                {
                     m_Invalid = {};
                     a.ptr = &m_Invalid;
                     return a;
@@ -181,17 +189,25 @@ namespace stories::scm
         }
         Require(n <= 106, "excessive arguments");
         if (spec.form == eOperandForm::Name8 || spec.form == eOperandForm::IndexName8 ||
-            spec.form == eOperandForm::PairName8)
+            spec.form == eOperandForm::PairName8 || spec.form == eOperandForm::TripleName8 ||
+            spec.form == eOperandForm::TwoNames8 || spec.form == eOperandForm::FourArgsTwoNames8)
         {
-            if (spec.form == eOperandForm::PairName8)
+            const bool twoKeys = spec.form == eOperandForm::TwoNames8 || spec.form == eOperandForm::FourArgsTwoNames8;
+            const int prefix = spec.form == eOperandForm::FourArgsTwoNames8 ? 4
+                               : spec.form == eOperandForm::TripleName8 ? 3
+                               : spec.form == eOperandForm::PairName8 ? 2
+                               : spec.form == eOperandForm::IndexName8 ? 1 : 0;
+            Require(n >= prefix + (twoKeys ? 2 : 1), "Invalid named command arity");
+            for (int i = 0; i < prefix; ++i)
                 d.args.push_back(ReadParameter(t, p));
-            if (spec.form != eOperandForm::Name8)
-                d.args.push_back(ReadParameter(t, p));
-            auto bytes = m_Image.Read<std::array<char, 8>>(p);
-            auto& name = d.args.emplace_back();
-            name.type = 10;
-            name.val.str.assign(bytes.begin(), std::find(bytes.begin(), bytes.end(), '\0'));
-            p += bytes.size();
+            for (int i = 0; i < (twoKeys ? 2 : 1); ++i)
+            {
+                auto bytes = m_Image.Read<std::array<char, 8>>(p);
+                auto& name = d.args.emplace_back();
+                name.type = 10;
+                name.val.str.assign(bytes.begin(), std::find(bytes.begin(), bytes.end(), '\0'));
+                p += bytes.size();
+            }
             Require(n >= int(d.args.size()), "Invalid named command arity");
             while (d.args.size() < size_t(n))
                 d.args.push_back(ReadParameter(t, p));
@@ -295,6 +311,10 @@ namespace stories::scm
         auto jump = [&]() { t.m_nCurrentIP = GetBranchTarget(t, a.at(0).AsInt()); };
         switch (d.operation)
         {
+        case eOperation::LibertyReleaseCommand1476:
+            // SLUS-21423 table 0x3BA140 selects 0x24DDB4. Return 0 without reading
+            // operands or changing the comparison result. The unknown case returns -1.
+            return Continue;
         case eOperation::Nop:
             return Continue;
         case eOperation::MessageWait:
@@ -329,6 +349,11 @@ namespace stories::scm
             return Continue;
         case eOperation::DivideFloat:
             a[0].Set(SCRIPT_VAR::FromFloat(a[0].AsFloat() / a[1].AsFloat()));
+            return Continue;
+        case eOperation::SquareRoot:
+            // SLUS-21423 0x25B668 uses EE SQRT.S (absolute radicand).
+            Require(a[1].ptr, "Missing square root output");
+            a[1].Set(SCRIPT_VAR::FromFloat(std::sqrt(std::abs(a[0].AsFloat()))));
             return Continue;
         case eOperation::Sine:
         case eOperation::Cosine:
@@ -384,6 +409,7 @@ namespace stories::scm
                 Require(ptr && ptr != &m_Invalid, "invalid SCM call output");
                 frame.outs.push_back(ptr);
             }
+            frame.debugId = m_nSteps;
             t.m_Stack.push_back(std::move(frame));
             t.m_nBase += d.advance;
             for (int i = 0; i < d.in; ++i)
@@ -413,20 +439,19 @@ namespace stories::scm
         {
             const auto id = a.at(0).AsInt();
             Require(id >= 0 && size_t(id) + 1 < m_Image.m_Offsets.size(), "invalid mission");
-            if (vcsSource)
-            {
-                m_Image.LoadMission(id);
-                StartNewScript(m_Image.m_Offsets[id], id).m_Name = "mission" + std::to_string(id);
-                return Yield;
-            }
+            // SLUS-21590 0x3B230C..0x3B2328. Both editions reserve two
+            // words before the persistent globals. Reset the mission range
+            // on every launch, including a segment already in the cache.
             const auto table = m_Image.m_nMissionTable;
             const auto first = 2u + m_Image.Read<uint16_t>(table + 8);
             const auto count = m_Image.Read<uint16_t>(table + 10);
-            Require(first + count == m_Image.m_nModelTable / 4 && first + count <= m_aScriptSpace.size(),
-                    "invalid LCS mission variable range");
+            Require((first + count) * 4 == m_Image.m_nModelTable && first + count <= m_aScriptSpace.size(),
+                    "invalid mission variable range");
             m_Image.LoadMission(id);
             std::fill_n(m_aScriptSpace.begin() + first, count, SCRIPT_VAR{});
-            StartNewScript(m_Image.m_Offsets[id], id);
+            auto& mission = StartNewScript(m_Image.m_Offsets[id], id);
+            if (vcsSource)
+                mission.m_Name = "mission" + std::to_string(id);
             return Yield;
         }
         case eOperation::Jump:
@@ -600,7 +625,14 @@ namespace stories::scm
             if (d.operation == eOperation::LaunchMission)
                 ++m_MissionRequests[d.args.at(0).AsInt()];
             const bool first = m_Visited.insert(d.pc).second;
-            if (first || m_bFull || d.operation == eOperation::RegisterMissionPassed)
+            // Keep a branch from each LCS attempt even when the retry follows a previously visited path.
+            if (!vcsSource && d.operation == eOperation::RegisterMissionGiven)
+                t.m_bTraceMissionBranch = true;
+            const bool branch = t.m_bTraceMissionBranch && d.operation == eOperation::JumpIfFalse &&
+                                d.pc >= m_VM.m_Image.m_nMainSize;
+            if (branch)
+                t.m_bTraceMissionBranch = false;
+            if (first || branch || m_bFull || d.operation == eOperation::RegisterMissionPassed)
             {
                 m_Last = Describe(t, d);
                 m_Log << m_VM.m_nClock << ' ' << m_Last << "\n";
@@ -725,6 +757,9 @@ namespace stories::scm
                         Require(n < 50000, "per-thread instruction budget exceeded");
                         d = m_VM.ReadCommand(t);
                         decoded = true;
+                        t.m_nRawCondition = -1;
+                        if (m_BeforeTrace)
+                            m_BeforeTrace(t, d);
                         auto result = m_VM.ProcessOneCommand(t, d);
                         Trace(t, d);
                         if (result != CScriptVM::Continue)

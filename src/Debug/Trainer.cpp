@@ -304,7 +304,7 @@ namespace stories::debug
         if (auto* ped = Entity(m_Player.handle, false))
         {
             auto& physical = *reinterpret_cast<u32*>(ped + PhysicalFlags);
-            if (m_bGod)
+            if (m_Player.protectedPlayer)
             {
                 ReplaceBits(physical, PhysicalDamageProofs, m_Player.physical);
                 if (auto* data = *reinterpret_cast<u8**>(ped + PedPlayerData))
@@ -327,7 +327,17 @@ namespace stories::debug
         m_Player = m_Vehicle = {};
     }
 
-    void CTrainer::Protect(CWorld& world, int actor)
+    void CTrainer::ProtectTestPlayer(CWorld& world, int remote)
+    {
+        if (!Flying() && !m_bGod && world.m_Player.m_bSpawned)
+        {
+            Protect(world, world.m_Player.m_nActor, true);
+            if (remote >= 0)
+                ProtectVehicle(remote);
+        }
+    }
+
+    void CTrainer::Protect(CWorld& world, int actor, bool playerOnly)
     {
         using namespace sa::addr;
         auto* ped = Entity(actor, false);
@@ -342,8 +352,9 @@ namespace stories::debug
             ReplaceBits(physical, PhysicalGravity | PhysicalDontApplySpeed, PhysicalDontApplySpeed);
             *reinterpret_cast<CVector*>(ped + MoveSpeedOffset) = {};
         }
-        if (!m_bGod)
+        if (!m_bGod && !playerOnly)
             return;
+        m_Player.protectedPlayer = true;
         physical |= PhysicalDamageProofs;
         if (auto* data = *reinterpret_cast<u8**>(ped + PedPlayerData))
         {
@@ -351,7 +362,13 @@ namespace stories::debug
             m_Player.control = flags;
             flags &= ~PlayerCanBeDamaged;
         }
-        const int handle = DrivenVehicle(world.m_ScriptEngine, actor);
+        if (!playerOnly)
+            ProtectVehicle(DrivenVehicle(world.m_ScriptEngine, actor));
+    }
+
+    void CTrainer::ProtectVehicle(int handle)
+    {
+        using namespace sa::addr;
         if (auto* car = Entity(handle, true))
         {
             auto& proofs = *reinterpret_cast<u32*>(car + PhysicalFlags);
@@ -366,14 +383,20 @@ namespace stories::debug
     {
         m_FlightInput = {};
         if (!Flying() || *reinterpret_cast<bool*>(sa::addr::MenuActive))
+        {
+            m_FlightVelocity = {};
             return;
+        }
         // Keep camera input, Start and Select. Flight owns movement and action keys.
         auto* pad = reinterpret_cast<short*>(sa::addr::PadState);
         pad[0] = pad[1] = 0;
         std::fill(pad + sa::addr::PadLeftShoulder, pad + 12, 0);
         std::fill(pad + sa::addr::PadSquare, pad + 22, 0);
         if (!focused || typing)
+        {
+            m_FlightVelocity = {};
             return;
+        }
         const auto held = [](int key) { return GetKeyState(key) < 0; };
         SetFlightInput({float(held('D') - held('A')), float(held('W') - held('S')), float(held('E') - held('Q'))},
                        held(VK_LSHIFT), held(VK_LMENU));
@@ -384,9 +407,13 @@ namespace stories::debug
         m_FlightInput = axes * ((fast ? 4.f : 1.f) * (slow ? .25f : 1.f));
     }
 
-    void CTrainer::Fly(CWorld& world, unsigned dt)
+    void CTrainer::AdvanceFlight(CWorld& world, float dtMs)
     {
         using namespace sa::addr;
+        if (!Flying() || !(dtMs > 0.f) || !std::isfinite(dtMs) || m_nFlyingPed != world.m_Player.m_nActor ||
+            !HasControl(world) ||
+            world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, m_nFlyingPed))
+            return;
         const auto camera = *reinterpret_cast<const u8*>(ActiveCam);
         if (camera < 3)
         {
@@ -399,7 +426,19 @@ namespace stories::debug
         const CVector right{m_Forward.y, -m_Forward.x, 0.f};
         CVector motion = m_Forward * m_FlightInput.y + right * m_FlightInput.x;
         motion.z = m_FlightInput.z;
-        m_FlightPosition = m_FlightPosition + motion * (.1f * dt);
+        // Integrate the exponential velocity curve over the whole frame. A shorter
+        // release keeps precise stops possible even when using the fast modifier.
+        const float dt = dtMs * .001f;
+        const auto target = motion * 100.f;
+        const bool braking = target.GetLength() == 0.f;
+        const float tau = braking ? .012f : .045f;
+        const float blend = -std::expm1(-dt / tau);
+        const auto change = target - m_FlightVelocity;
+        const auto travel = target * dt - change * (tau * blend);
+        m_FlightPosition = m_FlightPosition + travel;
+        m_FlightVelocity = m_FlightVelocity + change * blend;
+        if (braking && m_FlightVelocity.GetLength() < .001f)
+            m_FlightVelocity = {};
         const auto& p = m_FlightPosition;
         world.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_COORDINATES_NO_OFFSET, m_nFlyingPed, p.x, p.y,
                                             p.z);
@@ -408,11 +447,11 @@ namespace stories::debug
     void CTrainer::StopFlight()
     {
         m_nFlyingPed = -1;
-        m_FlightInput = {};
+        m_FlightInput = m_FlightVelocity = {};
         m_Forward = {0.f, 1.f, 0.f};
     }
 
-    void CTrainer::Update(CDebugMenu& menu, unsigned dt)
+    void CTrainer::Update(CDebugMenu& menu)
     {
         auto& world = *menu.m_pWorld;
         if (m_nPreviousLimit >= 0 && (!world.m_Player.m_bSpawned || !WantedLevel(world)))
@@ -429,8 +468,6 @@ namespace stories::debug
                 StopFlight();
                 menu.Reply("Airbrake Disabled");
             }
-            else
-                Fly(world, dt);
         }
         if (active && (m_bGod || Flying()))
             Protect(world, actor);

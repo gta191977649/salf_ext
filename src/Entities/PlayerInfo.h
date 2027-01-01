@@ -30,6 +30,9 @@ namespace stories
         tDrivingStats m_Driving;
         tEmpireStats m_Empire;
         tActivityStats m_Activities;
+        uint32_t m_nHitmenKilled = 0;
+        int m_nMaxCarnageSecondsLeft = 0;
+        int m_nIndustrialPassed{}, m_nCommercialPassed{}, m_nSuburbanPassed{};
         unsigned m_nOutfitChanges = 0;
         std::uint16_t m_nUnlockedCostumes = 0;
         std::string m_Outfit = "PLR";

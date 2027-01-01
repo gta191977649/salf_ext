@@ -5,6 +5,7 @@
 
 namespace stories
 {
+    class CStoriesDecoder;
     // A stable address is needed while waveOut holds these buffers.
     class CScriptSound
     {
@@ -15,6 +16,7 @@ namespace stories
         CScriptSound& operator=(const CScriptSound&) = delete;
         bool Create(int sound, CVector position, uint64_t owner);
         void Update(CVector listener);
+        void Stream(CStoriesDecoder* decoder, float gain);
         void Pause(bool paused);
         uint64_t m_nOwner = 0;
 
@@ -22,7 +24,7 @@ namespace stories
         struct tBuffer
         {
             WAVEHDR header{};
-            std::array<int16_t, 1200> pcm{};
+            std::array<int16_t, 3200> pcm{};
         };
         HWAVEOUT m_Device{};
         std::array<tBuffer, 4> m_Buffers{};
@@ -32,5 +34,6 @@ namespace stories
         float m_fRange = 0.f;
         unsigned m_nVolume = 0;
         void Close();
+        void Queue(float gain, CStoriesDecoder* decoder);
     };
 } // namespace stories

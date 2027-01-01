@@ -12,6 +12,7 @@ namespace stories
     public:
         void Initialise(std::ostream& log);
         void BindBuildings(std::ostream& log);
+        void BindExteriorSwaps(CWorld& world);
         void SetInteriorView(bool inside);
         int FindBuildingModel(std::string_view name) const;
         bool StreamSwaps(CWorld& world, bool request);
@@ -44,6 +45,7 @@ namespace stories
             u32 hash;
             int state, entity, model, group;
             CVector axis[4];
+            int original = -1;
         };
         struct tPoint
         {

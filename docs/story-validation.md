@@ -22,6 +22,27 @@ python -B -m tools.Validation.story --require-first-two
 
 StoryTest uses the existing Soldier travel and vehicle assistance. It follows the contact point published by the script after the barracks exit. In the next mission it requests a normal cutscene skip after three seconds, enters the marked vehicle and travels to coordinate blips when control returns. The driver follows live enemy blips and assigns native SA shooting and melee tasks to the player. Between missions, the driver visits the nearest pistol pickup published by INITPU and logs the actual inventory before approaching the next contact. SA resolves hits, damage, pickups and death. No test command grants weapons, armour or health. Passenger entry remains under game control. It captures the first marked enemies after control returns. It does not write the script's globals, start a particular segment or advance the instruction pointer. Run MapTest separately. MapTest requests the SA pause map after the barracks exit. The lab captures BMP frames under build\sandbox\probe. The test must be stopped before starting another run.
 
+### Failure paths and retry evidence
+
+~~~powershell
+ninja all headers test test-stories
+python -B -m tools.Validation.check_failures
+.\run.ps1 -Build -FailureTest -BackgroundTest
+# After the retry, preserve the log before launching a separate test.
+Copy-Item build/runtime.log build/failure-audit/death.log
+python -B -m tools.Validation.check_failures --log build/failure-audit/death.log
+~~~
+
+The inventory checks the original US script digest and instruction addresses. It includes the resident program, seven initialization segments, 59 story segments and 35 side or helper segments. The unit tests execute each original `009C` switch and each `009D` comparison with both interrupt states, including negated forms. They also exercise the outer call, nested unwind and original branch for every matching mission entry. The VM tests do not run the SA world.
+
+`build/failure-audit/missions.csv` lists each segment. The actor, vehicle, object, damage and clock columns count potential inputs to decisions. They also include checks on unrelated routes. The reachable columns follow the interrupted fallthrough, both sides of conditional transfers, calls to local and shared routines and their possible continuations. They exclude independently launched workers. `build/failure-audit/paths.json` records instruction addresses, raw opcodes, operands, direct handler calls and possible phase transitions. The scanner prints variable references with initial values. A candidate transition can be unreachable or have other uses. Neither a reachable print nor a reachable cleanup proves that live actors, timers or physical events can trigger it.
+
+`build/failure-audit/guards.csv` follows incoming jumps and calls to local failure handlers. Each row gives the nearest conditional along one predecessor path. `condition` is the aggregate result needed at that branch. `last_test` retains the raw opcode and `negated` identifies its NOT bit. Inspect earlier terms in a compound IF before attributing a failure to a single test. There can be several rows for one transfer. For example, in `JER_A02` the call at `0xbee08` follows a false `IS_CAR_STILL_ALIVE`, while the call at `0xbee2e` follows a false `IS_CHAR_STILL_ALIVE`. Phase-based handlers require following the candidate writes in `paths.json` back to the original decision.
+
+`BUILDDE` has the same continuation for both values of `009D`. Segments 8 and 12 have no such entry. `SRANGE` has its own actor checks, failure print and cleanup. `QTTRIAL`, `BTRIAL`, `DTRIAL` and `GTRIAL` have separate cleanup routes that do not require the ordinary failure print on interruption.
+
+`-FailureTest` requests a normal opening skip and creates one nearby SA explosion after control returns. `-ArmedFailureTest` also uses the travel driver until the original script gives the player a weapon. Both are assisted tests. The validator requires matching build and segment hashes, the original resume address, a true `009D`, the failure print, cleanup, termination, a native inventory penalty and a new owner at the same entry. An armed probe must capture at least one weapon. Repeat `--log` for separate runs of the same build. These tests do not exercise a purchase, an arrest or every objective-specific loss. The strict success verifier excludes the probes.
+
 ### Checking the return to Fort Baxter in Conduct Unbecoming
 
 Use the [campaign controls](test-build.md#campaign-controls). Enable `shots on` after the club scene and before returning with Mary. Drive into the objective with Mary in the passenger seat. Leave observation enabled through the trailer shots and the completion cue. The first approach marker can lie outside the entry trigger. Follow the road into the base.

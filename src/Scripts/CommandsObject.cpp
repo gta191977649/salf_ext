@@ -1,5 +1,7 @@
 #include "World/World.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SA/BuildingRender.h"
+#include "Platform/SA/PlacementPool.h"
 namespace stories
 {
     namespace
@@ -183,8 +185,19 @@ namespace stories
         case scm::eOperation::SetObjectRotation:
         case scm::eOperation::SetObjectRotationDontUpdateFrame:
             if (!IsObjectValid(h))
+            {
+                m_Scripts.m_Log << "OBJECT rotation invalid handle=" << h
+                                << " tracked=" << m_Objects.m_Objects.Contains(h)
+                                << " live=" << m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, h)
+                                << "\n";
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_ROTATION, h, F(1), F(2), F(3));
+            }
+            // SLUS-21590 0x3111BC passes Y, X, Z to SetOrientation as
+            // X, Y, Z. The ordinary 02AC handler at 0x30FE80 already takes X, Y, Z.
+            if (d.operation == scm::eOperation::SetObjectRotationDontUpdateFrame)
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_ROTATION, h, F(2), F(1), F(3));
+            else
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_ROTATION, h, F(1), F(2), F(3));
             break;
         case scm::eOperation::AddToObjectVelocity:
             if (!(IsObjectValid(h)))
@@ -207,6 +220,19 @@ namespace stories
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_PROOFS, h, I(1), I(2), I(3), I(4), I(5));
             break;
+        case scm::eOperation::PlaceObjectRelativeToCar:
+        {
+            if (!IsObjectValid(h) || !IsVehicleValid(I(1)))
+                return false;
+            auto car = reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(I(1));
+            auto object = reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h);
+            if (!car || !object)
+                return false;
+            // CPhysical places the object once and transfers the vehicle's motion.
+            using tPlace = void(__cdecl*)(void*, void*, CVector);
+            reinterpret_cast<tPlace>(sa::addr::PlacePhysicalRelativeToOtherPhysical)(car, object, {F(2), F(3), F(4)});
+            break;
+        }
         case scm::eOperation::AttachObjectToCar:
             if (!(IsObjectValid(h) && IsVehicleValid(I(1))))
                 return false;
@@ -314,8 +340,9 @@ namespace stories
         {
             if (!IsObjectValid(h))
                 return false;
-            // US 0x30DBE0 takes a target heading and an angular step per script frame.
-            const float step = m_Scripts.m_VM.GetScriptFrameStep();
+            // SLUS-21423 0x226684..0x226704 applies the raw angle once per
+            // invocation. VCS 0x30DBE0 uses a step per nominal script frame.
+            const float step = IsLcs() ? 1.f : m_Scripts.m_VM.GetScriptFrameStep();
             if (step == 0.f)
             {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OBJECT_HEADING, h, sa::tScriptOutput{0});
@@ -325,6 +352,37 @@ namespace stories
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_ROTATE_OBJECT, h, F(1), F(2) * step, I(3)));
             break;
         }
+        case scm::eOperation::GetRandomObjectInAreaNoSave:
+        {
+            if (!a[4].ptr || a[4].ptr == &m_Scripts.m_VM.m_Invalid)
+                return false;
+            // SLUS 0x3A61B0 returns the first match scanning from the last
+            // pool slot. This lookup neither claims nor transfers ownership.
+            const sa::CPlacementPool pool(eElement::Object);
+            const auto [left, right] = std::minmax({F(0), F(2)});
+            const auto [bottom, top] = std::minmax({F(1), F(3)});
+            int result = -1;
+            for (int i = pool.Capacity() - 1; i >= 0; --i)
+            {
+                const int handle = pool.Handle(i);
+                const auto* object = pool.Resolve(handle);
+                if (!object)
+                    continue;
+                const auto* pose = *reinterpret_cast<const u8* const*>(object + sa::addr::PlaceableMatrix);
+                const auto& at = *reinterpret_cast<const CVector*>(
+                    pose ? pose + sa::addr::MatrixPosition : object + sa::addr::SimplePosition);
+                if (at.x >= left && at.x <= right && at.y >= bottom && at.y <= top)
+                {
+                    result = handle;
+                    if (!m_Objects.m_Objects.Contains(handle))
+                        m_Objects.m_Objects.Register(handle, 0);
+                    break;
+                }
+            }
+            a[4].Set(result);
+            break;
+        }
+        case scm::eOperation::SlideObjectRelative:
         case scm::eOperation::SlideObject:
         {
             if (!IsObjectValid(h))
@@ -342,8 +400,19 @@ namespace stories
                      m_ScriptEngine.GetFloatResult(2) == F(3));
                 break;
             }
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_SLIDE_OBJECT, h, F(1), F(2), F(3), F(4) * step,
-                                               F(5) * step, F(6) * step, I(7)));
+            auto delta = xyz(4);
+            if (d.operation == scm::eOperation::SlideObjectRelative)
+            {
+                // SLUS 0x30EBC0..0x30EC6C includes the translation row
+                // before taking the absolute value of each component.
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_OFFSET_FROM_OBJECT_IN_WORLD_COORDS, h, delta.x,
+                                              delta.y, delta.z, sa::tScriptOutput{0}, sa::tScriptOutput{1},
+                                              sa::tScriptOutput{2});
+                delta = {std::abs(m_ScriptEngine.GetFloatResult(0)), std::abs(m_ScriptEngine.GetFloatResult(1)),
+                         std::abs(m_ScriptEngine.GetFloatResult(2))};
+            }
+            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_SLIDE_OBJECT, h, F(1), F(2), F(3), delta.x * step,
+                                               delta.y * step, delta.z * step, I(7)));
             break;
         }
         case scm::eOperation::SetObjectInitialVelocity:
@@ -372,7 +441,14 @@ namespace stories
                 *reinterpret_cast<float*>(obj + sa::addr::PhysicalMass) = F(1);
                 *reinterpret_cast<float*>(obj + sa::addr::PhysicalTurnMass) = F(2);
                 *reinterpret_cast<float*>(obj + sa::addr::PhysicalAirResistance) = F(3);
-                if (F(1) >= 99999.f)
+                if (IsLcs())
+                {
+                    auto& physics = *reinterpret_cast<u32*>(obj + sa::addr::PhysicalFlags);
+                    constexpr u32 gravity = 1u << 1, immovable = (1u << 5) | (1u << 6);
+                    physics = F(1) >= 99998.f ? (physics & ~gravity) | immovable
+                                              : (physics & ~immovable) | gravity;
+                }
+                else if (F(1) >= 99999.f)
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_OBJECT_DYNAMIC, h, 0);
                 break;
             case scm::eOperation::UnknownObjectSetCommand7418:
@@ -384,6 +460,8 @@ namespace stories
                 // SA 0x73BB4F forwards hits to CObject::ObjectDamage only
                 // for breakable objects. Select the non-regenerating variant
                 // on this instance, leaving the shared model data alone.
+                if (IsVcs() && obj[sa::addr::ObjectDamageEffect] == 20)
+                    host::BindBreakable(obj);
                 if (obj[sa::addr::ObjectDamageEffect] < 200)
                     obj[sa::addr::ObjectDamageEffect] = 202;
                 state.sceneryArea = m_SharedEntities.contains({eElement::Object, h}) ? m_nSharedArea

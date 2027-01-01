@@ -20,7 +20,7 @@ namespace stories
         static bool DrawSecurityCamera(IDirect3DDevice9* device, unsigned timeMs);
         bool GradeDisplay(IDirect3DDevice9* device);
         bool Render(IDirect3DDevice9* device, const CTimeCycle::Row& colours, unsigned timeMs, int area,
-                    bool cutscene, const tGraphicsOptions& graphics = {});
+                    bool cutscene, eStory story, const tGraphicsOptions& graphics);
         unsigned FramesRendered() const;
 
     private:
@@ -55,6 +55,6 @@ namespace stories
                   const tRaster* previous = nullptr);
         bool Radiosity(int limit, int intensity);
         bool BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& colours,
-                         const tGraphicsOptions& graphics, bool history);
+                         eStory story, const tGraphicsOptions& graphics, bool history);
     };
 } // namespace stories

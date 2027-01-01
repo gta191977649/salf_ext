@@ -33,6 +33,7 @@ namespace stories
     {
     public:
         bool Render(IDirect3DDevice9* device, const tMesh& mesh, const CTimeCycle::Row& time,
-                    eVisualStyle pipe = eVisualStyle::VcsPS2, const tBuildingSampler* sampler = nullptr);
+                    eVisualStyle pipe = eVisualStyle::VcsPS2, const tBuildingSampler* sampler = nullptr,
+                    bool trails = true, float daylight = 0.f);
     };
 } // namespace stories

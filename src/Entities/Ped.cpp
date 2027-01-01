@@ -86,10 +86,146 @@ namespace stories
     void CPed::tScriptState::ClearMovement()
     {
         seekingCoordinate = guarding = guardPending = false;
+        routeId = formationTarget = -1;
+        coordinateSpeed = 0;
         pathTask = 0;
         destroyVehicle = destroyObject = -1;
         guardRadius = -1.f;
         pedFlags[0] &= ~(1ull << 40);
+    }
+
+    void CPed::ProcessFormation(CWorld& world, int ped, tScriptState& state)
+    {
+        auto& engine = world.m_ScriptEngine;
+        const int leader = state.formationTarget;
+        if (!world.IsPedValid(leader) || engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, leader))
+        {
+            state.ClearMovement();
+            return;
+        }
+        if (engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, ped) ||
+            engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+            return;
+        // LCS eFormation is relative to the target's axes. Undefined uses
+        // the target origin. Do not set a group leader or auto-board cars.
+        constexpr int directions[][2] = {
+            {0, 0}, {0, -1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}, {-1, 0}, {1, 0}, {0, 1}};
+        const auto& dir = directions[state.formation];
+        const float spacing = 1.75f * (1.f + .25f * float(std::rand()) / float(RAND_MAX));
+        engine.ExecuteCommand(sa::COMMAND_GET_OFFSET_FROM_CHAR_IN_WORLD_COORDS, leader, dir[0] * spacing,
+                              dir[1] * spacing, 0.f, sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
+        const CVector goal{engine.GetFloatResult(0), engine.GetFloatResult(1), engine.GetFloatResult(2)};
+        const float distance = (goal - world.GetPosition(ped)).GetLength();
+        if (distance <= 1.f)
+            return;
+        const auto target = reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetPed)(leader);
+        const int speed = distance > 3.f ? 6 : std::clamp(*reinterpret_cast<const int*>(target + sa::addr::PedMoveState), 4, 7);
+        if (state.pathTask && state.coordinateSpeed == speed && (goal - state.destination).GetLength() < .7f)
+        {
+            engine.ExecuteCommand(sa::COMMAND_GET_SCRIPT_TASK_STATUS, ped, state.pathTask, sa::tScriptOutput{0});
+            if (engine.GetResult() != 7)
+                return;
+        }
+        state.destination = goal;
+        state.coordinateSpeed = speed;
+        state.pathTask = int(sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD);
+        engine.ExecuteCommand(sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD, ped, goal.x, goal.y, goal.z, speed, -1);
+    }
+
+    void CPed::ProcessRoute(CWorld& world, int ped, tScriptState& state)
+    {
+        auto& engine = world.m_ScriptEngine;
+        const auto route = m_Routes.find(state.routeId);
+        if (route == m_Routes.end() || route->second.points.size() < 2)
+        {
+            state.ClearMovement();
+            return;
+        }
+        if (engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, ped) ||
+            engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+            return;
+        const auto& points = route->second.points;
+        const auto pos = world.GetPosition(ped);
+        if (state.pathTask)
+        {
+            const auto delta = pos - state.destination;
+            if (delta.x * delta.x + delta.y * delta.y >= 1.f)
+            {
+                engine.ExecuteCommand(sa::COMMAND_GET_SCRIPT_TASK_STATUS, ped, state.pathTask, sa::tScriptOutput{0});
+                if (engine.GetResult() != 7)
+                    return;
+            }
+            else
+                state.routePoint += state.routeStep;
+        }
+        // The first node is the route origin. LCS starts by seeking node one.
+        if (state.routePoint < 0 || state.routePoint >= int(points.size()))
+        {
+            if (state.routeMode == 1)
+            {
+                state.ClearMovement();
+                state.pedFlags[0] |= 1ull << 40;
+                return;
+            }
+            if (state.routeMode == 2)
+            {
+                state.routeStep = -state.routeStep;
+                state.routePoint = state.routeStep < 0 ? int(points.size()) - 2 : 1;
+            }
+            else
+                state.routePoint = 0;
+        }
+        const auto target = points[state.routePoint];
+        state.destination = target;
+        const auto task = state.ShouldUsePathNodes(pos) ? sa::COMMAND_TASK_FOLLOW_PATH_NODES_TO_COORD
+                                                        : sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD;
+        state.pathTask = int(task);
+        engine.ExecuteCommand(task, ped, target.x, target.y, target.z, m_Running.contains(ped) ? 6 : 4, -1);
+    }
+
+    int CPed::CollectAreaPeds(CVector centre, float radius, uint64_t owner)
+    {
+        using namespace sa::addr;
+        const int group = m_nNextAreaGroup;
+        m_nNextAreaGroup = group == std::numeric_limits<int>::max() ? 0 : group + 1;
+        int16_t count = 0;
+        u8* entities[64]{};
+        using tFind = void(__cdecl*)(const CVector&, float, bool, int16_t*, int16_t, u8**, bool, bool, bool, bool, bool);
+        reinterpret_cast<tFind>(FindObjectsInRange)(centre, radius, true, &count, 64, entities, false, true, true,
+                                                     false, false);
+        auto add = [&](u8* actor)
+        {
+            if (!actor || actor[PedCreatedByOffset] == 2)
+                return;
+            const int type = *reinterpret_cast<const int*>(actor + PedTypeOffset);
+            if (type < 4 || type == 6)
+                return;
+            const int handle = reinterpret_cast<int(__cdecl*)(const void*)>(GetPedReference)(actor);
+            tAreaMember* slot = nullptr;
+            for (auto& member : m_AreaMembers)
+            {
+                if (member.group == group && member.ped == handle)
+                    return;
+                if (!slot && member.group < 0)
+                    slot = &member;
+            }
+            if (slot)
+                *slot = {group, handle, owner};
+        };
+        for (int i = 0; i < count; ++i)
+        {
+            auto* entity = entities[i];
+            if ((entity[EntityTypeOffset] & 7) == 3)
+                add(entity);
+            else if ((entity[EntityTypeOffset] & 7) == 2)
+            {
+                // The driver and eight passenger pointers are contiguous in SA.
+                auto occupants = reinterpret_cast<u8**>(entity + VehicleDriver);
+                for (int seat = 0; seat <= 8; ++seat)
+                    add(occupants[seat]);
+            }
+        }
+        return group;
     }
 
     void CPed::tScriptState::StartMovement(float x, float y)
@@ -158,6 +294,45 @@ namespace stories
 
     namespace
     {
+        // LCS CPed::ProcessObjective seeks a leader on foot up to a two
+        // metre radius. Near a stationary leader, SA's seek task can choose
+        // an approach on the far side, even past the edge of a narrow pier.
+        bool SeekNearbyLeader(CWorld& world, int ped, CPed::tScriptState& state)
+        {
+            const auto position = world.GetPosition(ped);
+            const auto delta = world.GetPosition(state.leader) - position;
+            const auto distance = delta.GetLength();
+            if (distance >= 5.f || std::abs(delta.z) > 1.f)
+                return false;
+            auto& engine = world.m_ScriptEngine;
+            if (state.followTask == int(sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD))
+            {
+                engine.ExecuteCommand(sa::COMMAND_GET_SCRIPT_TASK_STATUS, ped, state.followTask, sa::tScriptOutput{0});
+                if (engine.GetResult() != 7)
+                    return true;
+                state.followTask = -1;
+            }
+            if (distance <= 2.f)
+                return true;
+            const auto approach = delta * ((distance - 2.f) / distance);
+            const auto goal = position + approach;
+            using Clear = bool(__cdecl*)(const CVector&, const CVector&, bool, bool, bool, bool, bool, bool, bool);
+            auto clear = reinterpret_cast<Clear>(sa::addr::GetIsLineOfSightClear);
+            if (!clear(position, goal, true, true, false, true, false, false, false))
+                return false;
+            const int steps = int(std::ceil(distance - 2.f));
+            for (int step = 1; step <= steps; ++step)
+            {
+                const auto point = position + approach * (float(step) / float(steps));
+                if (clear(point, point - CVector{0.f, 0.f, 2.f}, true, false, false, true, true, false, false))
+                    return false;
+            }
+            const int speed = distance <= 3.f ? 4 : 6;
+            state.followTask = int(sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD);
+            engine.ExecuteCommand(sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD, ped, goal.x, goal.y, goal.z, speed, -1);
+            return true;
+        }
+
         // SLUS 0x2048F0 and 0x205120 test the ped's current seek direction,
         // including intermediate path nodes. SA stores these on the active task.
         void CheckGroundAhead(u8* actor, CVector position)
@@ -752,6 +927,29 @@ namespace stories
                               state.burstDuration > 0 ? state.burstDuration : 1000);
     }
 
+    void CPed::tScriptState::EndWaitPose(int actor)
+    {
+        if (!waitPose.empty())
+        {
+            using namespace sa::addr;
+            auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+            auto clump = ped ? *reinterpret_cast<void**>(ped + EntityClump) : nullptr;
+            if (clump)
+            {
+                const auto find = reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(GetAssociation);
+                if (auto assoc = find(clump, waitPose.c_str()))
+                {
+                    assoc->delta = -8.f;
+                    assoc->flags |= CAnimBlendAssociation::REMOVE_ON_BLEND;
+                }
+            }
+            waitPose.clear();
+        }
+        waitState = 0;
+        waitUntil = 0;
+        waitDuration = -1;
+    }
+
     void CPed::ProcessCombat(CWorld& world, uint64_t now)
     {
         ProcessGrab(world, now);
@@ -786,19 +984,55 @@ namespace stories
                 }
             }
         }
+        for (auto& member : m_AreaMembers)
+        {
+            if (!member.fleePoint && member.fleeTarget < 0)
+                continue;
+            if (!engine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, member.ped))
+                member = {};
+            else if (!engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, member.ped))
+            {
+                if (member.fleePoint)
+                {
+                    const auto point = world.GetPosition(member.ped);
+                    engine.ExecuteCommand(sa::COMMAND_TASK_SMART_FLEE_POINT, member.ped, point.x, point.y, point.z,
+                                          60.f, -1);
+                }
+                else if (world.IsPedValid(member.fleeTarget))
+                    engine.ExecuteCommand(sa::COMMAND_TASK_SMART_FLEE_CHAR, member.ped, member.fleeTarget,
+                                          member.fleeAlways ? 9999.f : 60.f, member.fleeAlways ? -1 : 6000);
+                member.fleePoint = member.fleeAlways = false;
+                member.fleeTarget = -1;
+            }
+        }
         for (auto& [ped, state] : m_State)
         {
+            if (world.IsVcs() && state.waitUntil && now >= state.waitUntil)
+                state.EndWaitPose(ped);
             if (state.destroyObject >= 0)
                 ProcessObjectAttack(world, ped, state);
             if (state.footprintBudget)
                 state.ProcessFootprints(reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(ped), now);
+            // LCS can lock a script-selected locomotion group across SA
+            // weapon and task changes until SET_ANIM_GROUP_FOR_CHAR resets it.
+            if (state.overrideMoveGroup >= 0 && CAnimManager::IsMoveGroupLoaded(state.overrideMoveGroup))
+                if (auto actor = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(ped))
+                    *reinterpret_cast<int*>(actor + sa::addr::PedAnimGroup) = state.overrideMoveGroup;
             if (state.streamedMoveGroup >= 0)
             {
                 auto actor = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(ped);
                 if (actor)
-                    world.m_CutsceneMgr.m_Animations.UpdateMoveClips(
+                {
+                    const auto mask = world.m_CutsceneMgr.m_Animations.UpdateMoveClips(
                         *reinterpret_cast<void**>(actor + sa::addr::EntityClump), state.streamedMoveGroup,
-                        *reinterpret_cast<int*>(actor + sa::addr::PedAnimGroup));
+                        *reinterpret_cast<int*>(actor + sa::addr::PedAnimGroup), world.IsLcs());
+                    if (world.IsLcs() && (mask & ~state.moveClipMask))
+                    {
+                        state.moveClipMask |= mask;
+                        world.m_Scripts.m_Log << "PED_MOVE actor=" << ped << " group=" << state.streamedMoveGroup
+                                              << " slots=" << state.moveClipMask << "\n";
+                    }
+                }
             }
             if ((state.pedFlags[0] & (1ull << 33)) && ped != player.m_nActor && world.IsPedValid(ped) &&
                 !engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped) &&
@@ -914,6 +1148,13 @@ namespace stories
                                               state.destination.x, state.destination.y, state.destination.z, 4, -1);
                 }
             }
+            if (state.formationTarget >= 0 && now >= state.nextFormation && world.IsPedValid(ped))
+            {
+                state.nextFormation = now + 250;
+                ProcessFormation(world, ped, state);
+            }
+            if (state.routeId >= 0 && world.IsPedValid(ped))
+                ProcessRoute(world, ped, state);
             if (state.seekingCoordinate && world.IsPedValid(ped) &&
                 !engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
                 state.CheckArrival(world.GetPosition(ped));
@@ -994,26 +1235,58 @@ namespace stories
                     const auto task = from != -1 ? sa::COMMAND_TASK_LEAVE_CAR :
                                       to != -1 ? sa::COMMAND_TASK_ENTER_CAR_AS_PASSENGER : sa::COMMAND_TASK_GOTO_CHAR;
                     engine.ExecuteCommand(sa::COMMAND_GET_SCRIPT_TASK_STATUS, ped, int(task), sa::tScriptOutput{0});
-                    if ((from == -1 || from != to) && engine.GetResult() == 7)
+                    if ((from == -1 || from != to) && engine.GetResult() == 7 &&
+                        !(from == -1 && to == -1 && world.IsLcs() && SeekNearbyLeader(world, ped, state)))
                     {
                         if (from != -1)
                             engine.ExecuteCommand(task, ped, from);
                         else if (to != -1)
                             engine.ExecuteCommand(task, ped, to, -1, -1);
                         else
-                            engine.ExecuteCommand(task, ped, leader, -1, 1.6f);
+                            engine.ExecuteCommand(task, ped, leader, -1, world.IsLcs() ? 2.f : 1.6f);
                         state.followTask = int(task);
                     }
                 }
             }
             int target = state.attackTarget;
-            if (target < 0 || (!state.nextAttack && state.burstDuration <= 0 && state.attackInterval <= 0))
+            const bool attached = world.IsVcs() && ped != player.m_nActor && m_Attached.contains(ped);
+            if (target < 0 || (!attached && !state.nextAttack && state.burstDuration <= 0 && state.attackInterval <= 0))
                 continue;
             if (!IsValid(engine, player, ped) || !IsValid(engine, player, target) ||
                 engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, ped) ||
                 engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, target))
             {
                 state.attackTarget = -1;
+                continue;
+            }
+            if (attached)
+            {
+                using namespace sa::addr;
+                const auto actor = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(ped);
+                if (!actor || !*reinterpret_cast<void**>(actor + AttachedToOffset) || actor[PedActiveWeaponSlot] >= 13)
+                    continue;
+                const auto slot = actor[PedActiveWeaponSlot];
+                const auto type = *reinterpret_cast<const int*>(actor + PedWeapons + slot * WeaponSize);
+                const auto& models = world.m_ModelInfo;
+                const auto source = models.WeaponSource(ped, type, slot);
+                const auto config = models.m_SourceWeapons.find(source);
+                if (config == models.m_SourceWeapons.end() || config->second.fire != 1)
+                    continue;
+                const auto at = world.GetPosition(target);
+                if ((at - world.GetPosition(ped)).GetLength() > config->second.range || now < state.nextAttack)
+                    continue;
+                if (state.burstEnd && now >= state.burstEnd)
+                {
+                    state.burstEnd = 0;
+                    state.nextAttack = now + (state.attackInterval > 0 ? CombatDuration(state.attackInterval) : 500);
+                    continue;
+                }
+                if (!state.burstEnd)
+                    state.burstEnd = now + (state.burstDuration > 0 ? CombatDuration(state.burstDuration)
+                                                                 : 500 + std::rand() % 500);
+                // SA still resolves the shot, line of sight, dispersion,
+                // ammunition and hit damage at the current weapon cadence.
+                CWeapon::FireAtEntity(models, ped, actor, false, target, at);
                 continue;
             }
             // 03D6 sets the shoot timer. 03D7 counts from the end of that

@@ -110,6 +110,30 @@ namespace stories::host::setup
             Branch(site, uintptr_t(&DrawSplash), 0xe8);
     }
 
+    void CLoadingScreen::Shutdown()
+    {
+        m_Cancel = true;
+        if (m_aThread.joinable())
+        {
+            // The worker can still inspect the mounted package and publish staging files.
+            // Service sent window messages without dispatching queued input during rollback.
+            while (m_Phase == Working)
+            {
+                MSG message{};
+                PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+                Sleep(10);
+            }
+            m_aThread.join();
+        }
+        Release();
+        ReleaseSplashes();
+        m_Changes.reset();
+        m_Image.reset();
+        m_Candidate.reset();
+        m_NextMods.clear();
+        m_Phase = Idle;
+    }
+
     void CLoadingScreen::Release()
     {
         if (m_pTexture)
@@ -221,7 +245,7 @@ namespace stories::host::setup
             [this] { return m_Cancel.load(); });
         if (!lcs)
             task.m_Host = m_Root.parent_path().parent_path();
-        if (!fs::exists(m_Root / (lcs ? ".install/lcs.lst" : ".install/core.sha256")))
+        if (!CFileMgr::MultiInstance && !fs::exists(m_Root / (lcs ? ".install/lcs.lst" : ".install/core.sha256")))
             task.m_SourcePath = install::CPackageLocator::Disc(m_Root, m_Story);
         task.m_bConsent = consent;
         task.m_Background = [this, lcs](Bytes pixels)
@@ -233,13 +257,20 @@ namespace stories::host::setup
         };
         if (lcs)
         {
-            install::InstallLcs(task);
+            install::InstallLcs(task, CFileMgr::MultiInstance);
             LogLine("LCS INSTALL verified=%u written=%u reused=%u root=%s", task.m_nVerifiedMembers,
                     task.m_nWritten, task.m_nReused, m_Root.string().c_str());
         }
         else
         {
-            task.Install();
+            if (CFileMgr::MultiInstance)
+            {
+                task.Report("Verifying installed files");
+                Require(install::Ready(m_Root, task.m_Cancelled), "Repair VCS in the main sandbox first");
+                task.m_nVerifiedMembers = install::ValidateRuntimeFiles(m_Root);
+            }
+            else
+                task.Install();
             LogLine("INSTALL core ready written=%u reused=%u", task.m_nWritten, task.m_nReused);
             LogLine("INSTALL verified %u IMG members", task.m_nVerifiedMembers);
         }
@@ -276,7 +307,7 @@ namespace stories::host::setup
     {
         const auto game = m_Root.parent_path().parent_path();
         if (m_Story == eStory::VCS)
-            install::PrepareMissionPack(game / "userfiles");
+            install::PrepareMissionPack(CFileMgr::Profile);
         install::CPackageLocator::Publish(
             m_Root, m_Story,
             [this]
@@ -284,14 +315,13 @@ namespace stories::host::setup
                 if (m_Cancel)
                     throw install::Cancelled();
             },
-            consent);
+            consent, CFileMgr::MultiInstance);
         m_Candidate = std::make_unique<CGameResources>(m_Root, m_Story);
         Require(!m_Candidate->m_Bindings.m_bExtended || SupportsExtendedModels(),
                 "This Stories package requires the SALF 32000-slot model table");
         auto& manifest = m_Candidate->m_Manifest;
-        if (!choices.empty())
         {
-            Update("Loading Stories mods", 99);
+            Update("Loading Stories map and mods", 99);
             auto files = install::Resolve(game, choices, *m_Candidate);
             auto palette = files.extract("timecyc.dat");
             m_NextMods =
@@ -367,7 +397,7 @@ namespace stories::host::setup
                         if (!m_bDiagnostic)
                         {
                             const auto start = GetTickCount64();
-                            m_Root = install::CPackageLocator::Find(CFileMgr::Lab, m_Story);
+                            m_Root = install::CPackageLocator::Find(CFileMgr::Lab, m_Story, CFileMgr::MultiInstance);
                             const bool reuse = !consent && !m_bAudit && CanReuseInstallation();
                             if (!reuse)
                             {
@@ -377,11 +407,13 @@ namespace stories::host::setup
                                         "Return to the main menu before repairing a mounted package");
                                 Install(consent);
                             }
+                            if (m_Cancel)
+                                throw install::Cancelled{};
                             PrepareResources(choices, consent);
                             LogLine("INSTALL ready title=%s reuse=%d ms=%llu", lcs ? "LCS" : "VCS", int(reuse),
                                     static_cast<unsigned long long>(GetTickCount64() - start));
                         }
-                        if (lcs)
+                        if (lcs && !m_Cancel)
                             PrepareLcs(!m_bDiagnostic && !m_bAudit);
                         m_Phase = m_Cancel ? Cancelled : Complete;
                     }

@@ -1,8 +1,14 @@
 #include "Audio/RadioCatalog.h"
 #include "Audio/StoriesDecoder.h"
+#include "Audio/ScriptSound.h"
 #include "Core/GameResources.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Radio.h"
+#include "Renderer/Coronas.h"
+#include "Installer/Installer.h"
+#include "Installer/PackageLocator.h"
+#include "Installer/SoundBank.h"
+#include "World/World.h"
 namespace stories
 {
     CAERadioTrackManager::CAERadioTrackManager(scm::CTheScripts& owner) : m_Scripts(owner) {}
@@ -39,12 +45,158 @@ namespace stories
         return CGameResources::Active().m_Manifest.m_Story == eStory::LCS ? 10 : 9;
     }
 
+    void CAERadioTrackManager::LoadVehicleProfiles(const CModelInfo& models)
+    {
+        m_bProfilesLoaded = true;
+        const auto& manifest = CGameResources::Active().m_Manifest;
+        const bool liberty = manifest.m_Story == eStory::LCS;
+        const unsigned count = liberty ? 120 : 170;
+        const auto& root = manifest.m_Root;
+        try
+        {
+            Bytes profiles;
+            if (fs::is_regular_file(root / install::RadioProfiles))
+                profiles = install::SmallFile(root / install::RadioProfiles);
+            else if (const auto iso = install::CPackageLocator::Disc(root, manifest.m_Story); !iso.empty())
+            {
+                // Read-only and older packages do not have the installer cache.
+                install::CISOReader disc(iso, manifest.m_Story);
+                profiles = install::ConvertRadioProfiles(disc, liberty);
+            }
+            Require(profiles.size() == count * 2 + (liberty ? 217 : 281), "missing or invalid radio profiles");
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const auto first = profiles[i * 2], second = profiles[i * 2 + 1];
+                Require((first <= RadioOff() || first == install::FavouriteRadio) && second <= RadioOff(),
+                        "invalid driver presets");
+                const int model = models.GetModelId(i);
+                if (model > 0 && models.IsStoryPed(model))
+                    m_Drivers.emplace(model, std::array<u8, 2>{first, second});
+            }
+            for (auto it = profiles.begin() + count * 2; it != profiles.end(); ++it)
+                Require(*it <= RadioOff() || *it == install::RandomRadio || *it == install::RestrictedRadio,
+                        "invalid vehicle radio preset");
+            m_Defaults.assign(profiles.begin() + count * 2, profiles.end());
+            m_Scripts.m_Log << "RADIO profiles drivers=" << m_Drivers.size() << " models=" << m_Defaults.size()
+                            << "\n";
+        }
+        catch (const std::exception& e)
+        {
+            m_Drivers.clear();
+            m_Scripts.m_Log << "RADIO driver preferences unavailable " << e.what() << "\n";
+        }
+    }
+
+    void CAERadioTrackManager::ObserveVehicle(const CModelInfo& models, int handle, const u8* car)
+    {
+        using namespace sa::addr;
+        if (!m_bProfilesLoaded)
+            LoadVehicleProfiles(models);
+        const unsigned slot = unsigned(handle) >> 8;
+        if (slot >= 65536)
+            return;
+        if (slot >= m_Receivers.size())
+            m_Receivers.resize(slot + 1);
+        auto& receiver = m_Receivers[slot];
+        const auto driver = *reinterpret_cast<const u8* const*>(car + VehicleDriver);
+        const int actor = driver ? reinterpret_cast<int(__cdecl*)(const void*)>(GetPedReference)(driver) : -1;
+        if (receiver.handle == handle && receiver.driver == actor)
+            return;
+        const auto model = *reinterpret_cast<const uint16_t*>(car + EntityModelOffset);
+        const int source = models.VehicleSource(handle, model);
+        const bool liberty = models.m_Elements.Game() == eStory::LCS;
+        const int off = liberty ? 10 : 9;
+        const auto seed = *reinterpret_cast<const uint16_t*>(car + EntityRandomSeed);
+        if (receiver.handle != handle || receiver.source != source)
+        {
+            // Use the vehicle's seed without advancing SA's gameplay RNG.
+            const auto preset = unsigned(source) < m_Defaults.size() ? m_Defaults[source] : install::RandomRadio;
+            const bool restricted = preset == install::RestrictedRadio;
+            const int channel = restricted ? off : preset <= off ? preset : seed % off;
+            receiver = {handle, source, -1, channel, restricted};
+        }
+        receiver.driver = actor;
+        if (!driver || receiver.restricted || driver == *reinterpret_cast<const u8* const*>(PlayerPed))
+            return;
+
+        // A civilian driver's selection stays with the vehicle when it is
+        // parked or taken over by the player. Never reroll it every frame.
+        const auto ped = *reinterpret_cast<const uint16_t*>(driver + EntityModelOffset);
+        const auto found = m_Drivers.find(ped);
+        if (found == m_Drivers.end())
+            return;
+        if (found->second[0] == install::FavouriteRadio)
+        {
+            receiver.channel = int(std::max_element(m_Listened.begin(), m_Listened.begin() + off) - m_Listened.begin());
+            return;
+        }
+        const auto& pair = found->second;
+        if ((receiver.channel == pair[0] && (liberty || pair[0] != off)) ||
+            (!liberty && receiver.channel == pair[1] && pair[1] != off))
+            return;
+        const auto choice = pair[(*reinterpret_cast<const uint16_t*>(driver + EntityRandomSeed) ^ seed) & 1];
+        receiver.channel = !liberty && choice == off ? seed % off : choice;
+    }
+
+    void CAERadioTrackManager::SyncVehicle(CWorld& world)
+    {
+        auto& engine = world.m_ScriptEngine;
+        const int actor = world.m_Player.m_nActor;
+        int handle = -1;
+        if (world.m_Player.m_bSpawned && actor > 0 && engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, actor))
+        {
+            engine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, actor, sa::tScriptOutput{0});
+            handle = engine.GetResult();
+        }
+        SelectVehicle(world.m_ModelInfo, handle);
+    }
+
+    void CAERadioTrackManager::SelectVehicle(const CModelInfo& models, int handle)
+    {
+        if (handle < 0)
+        {
+            m_nVehicle = -1;
+            m_bRestricted = false;
+            return;
+        }
+        if (m_bForced)
+            return;
+        const unsigned slot = unsigned(handle) >> 8;
+        if (slot >= m_Receivers.size() || m_Receivers[slot].handle != handle)
+        {
+            const auto car = reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(handle);
+            if (!car || slot >= 65536)
+                return;
+            ObserveVehicle(models, handle, car);
+        }
+        const auto& receiver = m_Receivers[slot];
+        if (handle == m_nVehicle && m_nChannel == receiver.channel && m_bRestricted == receiver.restricted)
+            return;
+        m_nVehicle = handle;
+        m_bRestricted = receiver.restricted;
+        m_nChannel = receiver.channel;
+        m_Scripts.m_Log << "RADIO vehicle=" << handle << " source=" << receiver.source << " channel=" << m_nChannel
+                        << " restricted=" << m_bRestricted << "\n";
+    }
+
+    unsigned CAERadioTrackManager::BroadcastPosition(int id) const
+    {
+        const auto& s = m_aStations[id];
+        if (!s.size || id >= RadioOff())
+            return s.offset;
+        const auto now = m_Scripts.m_VM.m_nClock;
+        const auto elapsed = now >= s.syncedAt ? now - s.syncedAt : 0;
+        // One stereo pair contains 448 ms of audio. Retain the remainder
+        // across frames by measuring from the last seek or hardware cursor.
+        return unsigned((s.offset + elapsed * 256 / 7) % s.size);
+    }
+
     unsigned CAERadioTrackManager::GetPosition()
     {
         if (m_nChannel == RadioOff())
             return 0;
         if (!m_pPlayback || m_nStream != m_nChannel || m_bPlayingZone)
-            return m_aStations[m_nChannel].offset;
+            return BroadcastPosition(m_nChannel);
         return StreamPosition();
     }
 
@@ -59,7 +211,10 @@ namespace stories
         // 0x188F80 writes the stream's saved position without starting it.
         if (id < 0 || id >= int(std::size(m_aStations)) || offset < 0)
             return false;
-        m_aStations[id].offset = ToDisc(offset);
+        auto& station = m_aStations[id];
+        station.offset = ToDisc(offset);
+        station.syncedAt = m_Scripts.m_VM.m_nClock;
+        station.positioned = true;
         return true;
     }
 
@@ -74,7 +229,7 @@ namespace stories
         if (!m_pPlayback || !s.size)
             return s.offset;
         const int ms = sa::CRadio::Time(*this);
-        return ms < 0 ? s.offset : unsigned((uint64_t(ms) * 256 / 7) % s.size);
+        return ms < 0 ? BroadcastPosition(m_nStream) : unsigned((uint64_t(ms) * 256 / 7) % s.size);
     }
 
     void CAERadioTrackManager::Stop()
@@ -83,6 +238,7 @@ namespace stories
             return;
         auto& s = m_aStations[m_nStream];
         s.offset = StreamPosition();
+        s.syncedAt = m_Scripts.m_VM.m_nClock;
         m_pPlayback->cancelled = true;
         sa::CRadio::Stop(*this);
         m_Scripts.m_Log << "RADIO stop " << s.name << " played=" << m_nCompleted << " offset=" << s.offset
@@ -97,10 +253,18 @@ namespace stories
     {
         if (id < 0 || id > RadioOff())
             return;
+        if (!script && m_bRestricted && !m_bForced)
+            return;
         Stop();
+        if (!script && m_nVehicle >= 0)
+        {
+            auto& receiver = m_Receivers[unsigned(m_nVehicle) >> 8];
+            if (receiver.handle == m_nVehicle && !receiver.restricted)
+                receiver.channel = id;
+        }
         m_nChannel = id;
         if (id < RadioOff() && offset >= 0)
-            m_aStations[id].offset = ToDisc(offset);
+            SetStreamPosition(id, offset);
         m_bForced = script;
         if (m_bRegistered && m_bInCar && id == RadioOff())
             sa::CRadio::Start(*this);
@@ -120,18 +284,77 @@ namespace stories
         m_pPlayback->requestedAt = GetTickCount();
         m_pPlayback->path = s.path;
         m_pPlayback->size = s.size;
-        m_pPlayback->offset = s.offset % s.size;
+        m_pPlayback->offset = BroadcastPosition(m_nStream) % s.size;
         m_pPlayback->news = m_nStream >= 33;
         m_bAnnounced = false;
         m_nCompleted = 0;
         sa::CRadio::Start(*this);
     }
 
-    void CAERadioTrackManager::Update(sa::CScriptEngine& sa, int actor, bool control, bool pause)
+    void CAERadioTrackManager::UpdateAmbience(const CWorld& world, bool enabled, float elapsed)
     {
+        // SLUS-21590 0x18A248/0x18A538 and SLUS-21423 0x168C70/0x168F48.
+        // Several indoor stream IDs alias CITY in CDSTREAM.IRX.
+        CStoriesDecoder* decoder = nullptr;
+        const bool vcs = world.IsVcs();
+        float gain = (vcs ? 40.f : 110.f) / 127.f;
+        if (enabled && world.m_Player.m_bSpawned && !world.m_CutsceneMgr.m_bPlaying)
+        {
+            switch (world.m_nArea)
+            {
+            case 0:
+            case 13:
+            {
+                // Adapt the PS2 water visibility counter to SA's camera
+                // distance using reLCS SetUpCorrectAmbienceTrack's radius.
+                const bool water = *reinterpret_cast<const float*>(sa::addr::CameraDistanceToWater) <= 90.f;
+                const float step = elapsed * 30.f / (vcs ? 20.f : 75.f);
+                m_fWaterMix = std::clamp(m_fWaterMix + (water ? step : -step), 0.f, 1.f);
+                if (m_fWaterMix == 0.f || m_fWaterMix == 1.f)
+                    m_bWaterAmbience = water;
+                decoder = m_Ambience[m_bWaterAmbience].get();
+                gain *= m_bWaterAmbience ? m_fWaterMix : 1.f - m_fWaterMix;
+                break;
+            }
+            case 3:
+                decoder = m_Ambience[2].get();
+                break;
+            case 1:
+            case 2:
+                gain *= .3f;
+                [[fallthrough]];
+            case 4:
+            case 5:
+            case 14:
+            case 15:
+            case 16:
+            case 17:
+                decoder = m_Ambience[0].get();
+                break;
+            }
+            if (world.m_nArea != 0 && world.m_nArea != 13)
+                gain *= std::clamp((90.f - CCoronas::CameraPosition().z) / 70.f, 0.f, 1.f);
+        }
+        if (decoder && !m_AmbientOutput)
+            m_AmbientOutput = std::make_unique<CScriptSound>();
+        if (m_AmbientOutput)
+            m_AmbientOutput->Stream(decoder, gain);
+    }
+
+    void CAERadioTrackManager::Update(CWorld& world, bool control, bool pause)
+    {
+        const auto now = m_Scripts.m_VM.m_nClock;
+        const auto previous = std::exchange(m_nLastClock, now);
         if (m_bFailed || pause)
+        {
+            UpdateAmbience(world, false, 0.f);
             return;
-        m_bInCar = control && actor > 0 && sa.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, actor);
+        }
+        if (now > previous && m_bInCar && !m_bPlayingZone && m_nStream >= 0 && m_nStream < RadioOff() &&
+            m_bAnnounced && m_pPlayback)
+            m_Listened[m_nStream] += now - previous;
+        SyncVehicle(world);
+        m_bInCar = control && m_nVehicle >= 0;
         const bool vehicle = m_bEnabled && (m_bInCar || m_bForced) && m_nChannel != RadioOff();
         const bool zone = !m_bInCar && !m_bForced && m_nZone >= 0;
         const bool news = vehicle && !m_bForced && m_nNews >= 0;
@@ -141,9 +364,23 @@ namespace stories
             if (!m_bRegistered)
             {
                 LoadRadioCatalog(*this);
+                // Give each station its own initial phase. From here on the
+                // game clock advances all broadcasts, including untuned ones.
+                const auto seed = GetTickCount64();
+                for (int id = 0; id < RadioOff(); ++id)
+                {
+                    auto& s = m_aStations[id];
+                    if (s.size && !s.positioned)
+                    {
+                        s.offset = unsigned((seed * 256 / 7 + uint64_t(id) * 2654435761u) % s.size);
+                        s.syncedAt = m_Scripts.m_VM.m_nClock;
+                    }
+                }
                 sa::CRadio::Register(this);
                 m_bRegistered = true;
             }
+            const float elapsed = now > previous ? float(now - previous) / 1000.f : 0.f;
+            UpdateAmbience(world, stream < 0 && !m_bForced, elapsed);
             if (stream != m_nStream || zone != m_bPlayingZone)
             {
                 Stop();

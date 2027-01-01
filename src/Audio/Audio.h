@@ -33,7 +33,11 @@ namespace stories
         unsigned GetPosition() const;
     };
 
+    class CModelInfo;
+    class CWorld;
     struct tRadioPlayback;
+    class CScriptSound;
+    class CStoriesDecoder;
     class CAERadioTrackManager
     {
     public:
@@ -42,6 +46,8 @@ namespace stories
             std::string name;
             fs::path path;
             unsigned size = 0, offset = 0;
+            uint64_t syncedAt = 0;
+            bool positioned = false;
         };
         struct tAudioZone
         {
@@ -50,10 +56,16 @@ namespace stories
         };
         std::vector<tAudioZone> m_AudioZones;
         std::array<tStation, 53> m_aStations{};
+        std::array<std::unique_ptr<CStoriesDecoder>, 3> m_Ambience;
+        std::unique_ptr<CScriptSound> m_AmbientOutput;
+        float m_fWaterMix = 0.f;
+        bool m_bWaterAmbience = false;
+        void UpdateAmbience(const CWorld& world, bool enabled, float elapsed);
         int m_nStream = -1, m_nZone = -1, m_nNews = -1;
         float m_fZoneGain = 0.f;
         bool m_bPlayingZone = false;
         void UpdateZone(const CVector* listener);
+        unsigned BroadcastPosition(int id) const;
         unsigned StreamPosition();
         unsigned ActiveStreamPosition();
         bool IsStreamPlaying(int id) const;
@@ -64,6 +76,22 @@ namespace stories
         int m_nChannel = 0, m_nCompleted = 0;
         bool m_bEnabled = true, m_bForced = false, m_bInCar = false, m_bFailed = false;
         bool m_bRegistered = false, m_bAnnounced = false;
+        struct tReceiver
+        {
+            int handle = -1, source = -1, driver = -1, channel = -1;
+            bool restricted = false;
+        };
+        std::vector<tReceiver> m_Receivers;
+        std::map<int, std::array<u8, 2>> m_Drivers;
+        std::array<uint64_t, 10> m_Listened{};
+        std::vector<u8> m_Defaults;
+        int m_nVehicle = -1;
+        bool m_bRestricted = false, m_bProfilesLoaded = false;
+        uint64_t m_nLastClock = 0;
+        void LoadVehicleProfiles(const CModelInfo& models);
+        void ObserveVehicle(const CModelInfo& models, int handle, const u8* car);
+        void SelectVehicle(const CModelInfo& models, int handle);
+        void SyncVehicle(CWorld& world);
         explicit CAERadioTrackManager(scm::CTheScripts& owner);
         ~CAERadioTrackManager();
         static constexpr unsigned ToDisc(int script)
@@ -80,7 +108,7 @@ namespace stories
         void Tune(int id, int offset, bool script);
         void Rotate(int delta);
         void StartStream();
-        void Update(sa::CScriptEngine& sa, int actor, bool control, bool pause);
+        void Update(CWorld& world, bool control, bool pause);
         bool ProcessAudioCommand(const scm::tScriptCommand& d, bool attachedToVehicle);
     };
 

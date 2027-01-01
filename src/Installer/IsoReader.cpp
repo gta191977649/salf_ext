@@ -6,6 +6,41 @@ extern "C"
 }
 namespace stories::install
 {
+    const std::vector<std::string>& CISOReader::SoundBanks()
+    {
+        if (!m_SoundBanks.empty())
+            return m_SoundBanks;
+        // US CDSTREAM.IRX, ten bytes per bank followed by the two ISO9660
+        // printf formats. The separate SFX2_%d template is not in this table.
+        const auto module = Read(Find("MODULES/CDSTREAM.IRX"));
+        const bool liberty = m_Story == eStory::LCS;
+        const unsigned first = liberty ? 0x6700 : 0x7a10;
+        const unsigned format = liberty ? 0x69a0 : 0x7cb8;
+        const auto path = NameAt(module, format, 24);
+        Require(path == R"(\AUDIO\SET%s_PS.SDT;1)" &&
+                    NameAt(module, format + 24, 24) == R"(\AUDIO\SET%s_PS.RAW;1)",
+                "Unsupported CDSTREAM sound directory");
+        std::vector<std::string> banks;
+        for (unsigned at = first; at + 10 <= format; at += 10)
+        {
+            const auto name = NameAt(module, at, 10);
+            Require(name.size() >= 6 && name[0] >= '0' && name[0] <= '9' &&
+                        name.substr(1) == "\\SFX" + std::to_string(banks.size()),
+                    "Invalid CDSTREAM bank entry");
+            auto stem = path.substr(1, path.size() - 6);
+            stem.replace(stem.find("%s"), 2, name);
+            std::replace(stem.begin(), stem.end(), '\\', '/');
+            banks.push_back(std::move(stem));
+        }
+        m_SoundBanks = std::move(banks);
+        return m_SoundBanks;
+    }
+
+    const std::string& CISOReader::SoundBank(unsigned bank)
+    {
+        return SoundBanks().at(bank);
+    }
+
     View CISOReader::GameData()
     {
         if (!m_GameData.empty())
@@ -231,7 +266,10 @@ namespace stories::install
             lengths->clear();
         const Text keys = {{"VEEE", "F / ENTER"},  {"VEACC", "W"},     {"VEBRK", "S"},    {"SWIMD", "W A S D"},
                            {"PEDSPRINT", "SPACE"}, {"VECRS", "[ / ]"}, {"VEHB", "S"},     {"VELL", "Q"},
-                           {"VELR", "E"},          {"VEWEP", "LMB"},   {"VEWEI", "W / S"}};
+                           {"VELR", "E"},          {"VEWEP", "LMB"},   {"VEWEI", "W / S"},
+                           {"FLUP", "NUM 8 / DEL"}, {"FLDN", "NUM 2 / END"},
+                           {"AMMOV", "LEFT / RIGHT"}, {"AMBUY", "SPACE"}, {"AMEXI", "ENTER"}, {"ANS", "TAB"},
+                           {"TGSUB", "2 / NUM +"}, {"VEHN", "H / CAPS LOCK"}, {"VEWEA", "MOUSE"}};
         std::string out;
         for (auto& [k, v] : main)
         {

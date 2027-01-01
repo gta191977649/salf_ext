@@ -42,6 +42,9 @@ namespace stories
         class CTransit
         {
         public:
+            static void InstallAircraft();
+            static void ResetAircraft();
+            static void Fly(int handle, const tPose& pose, CVector right, float speed);
             static u8* Vehicle(int handle);
             static bool IsModel(int handle, int model);
             static int Load(CWorld& world, eChassis chassis);
@@ -51,6 +54,7 @@ namespace stories
             static void Lights(int handle, void* texture, bool front, bool rear);
             static void SetRamp(int handle, bool front, float fraction);
             static bool EnterPressed();
+            static bool CameraPressed();
             static int Attached(int handle);
             static void CarryPlayer(CVector delta, float floor);
             static void PositionCargo(int car, int ferry);

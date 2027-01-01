@@ -301,16 +301,21 @@ namespace stories
         return {};
     }
 
-    CVector CPathFind::FindPedNode(CVector point, unsigned rank) const
+    CVector CPathFind::FindPedNode(CVector point, unsigned rank, bool openLandOnly) const
     {
         Require(rank < m_PedNodes.size(), "pedestrian path node unavailable");
         std::vector<std::pair<float, unsigned>> candidates;
         candidates.reserve(m_PedNodes.size());
         for (unsigned i = 0; i < m_PedNodes.size(); ++i)
         {
+            if (openLandOnly && (Closed(FirstPed() + i) || Water(FirstPed() + i)))
+                continue;
             const auto d = m_PedNodes[i] - point;
-            candidates.emplace_back(std::abs(d.x) + std::abs(d.y) + 3.f * std::abs(d.z), i);
+            const float distance = std::abs(d.x) + std::abs(d.y) + 3.f * std::abs(d.z);
+            if (!openLandOnly || distance < 800.f)
+                candidates.emplace_back(distance, i);
         }
+        Require(rank < candidates.size(), "No eligible pedestrian path node in range");
         std::nth_element(candidates.begin(), candidates.begin() + rank, candidates.end());
         return m_PedNodes[candidates[rank].second];
     }

@@ -12,7 +12,7 @@
 namespace stories
 {
     extern bool swimTest;
-    extern short testForkAxis;
+    extern short testForkAxis, testReverse;
     class CGame
     {
     public:
@@ -53,6 +53,11 @@ namespace stories
         // Never drive foreground focus or global keyboard state.
         bool m_bTestConsole = false, m_bRequestedSkip = false;
         void ConsoleTest();
+        void TestFlightInput();
+        void DebuggerTest();
+        bool m_bTestDebugger = false;
+        unsigned m_nFeedTest = 0;
+        uint64_t m_nFeedEvent = 0, m_nFeedClock = 0;
         struct tConsolePed
         {
             int ped = -1, blip = -1;
@@ -64,6 +69,9 @@ namespace stories
 
         // Runs only inside the isolated MPACK. Drive the actual actor/vehicle and let SCM decide success.
         bool m_bTestMission = false;
+        bool m_bFailureBlast = false;
+        int m_nFailureWeapon = -1;
+        uint64_t m_nFailureStandingSince = 0;
         bool m_bTestGod = false;
         unsigned m_nTestHitsBlocked = 0;
         int m_nTestHelpState = 0;
@@ -114,6 +122,7 @@ namespace stories
         void CampaignCheckpoint();
         bool m_bHoldContacts = false, m_bPreviewMission = false;
         bool TestCombat(uint64_t now);
+        static bool FindFiringPosition(CVector target, CVector offset, CVector& point, bool level, bool seated);
         std::vector<std::string> m_SceneQueue;
         size_t m_nScene = 0;
         unsigned m_nMissingAnimations = 0;
@@ -130,6 +139,56 @@ namespace stories
         uint64_t m_nNextLibertyInput = 0;
         void CampaignInputLiberty();
         void TestLiberty(const scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        // The isolated driving probe can opt into assisted travel. SCM owns all objectives.
+        struct tPadTest
+        {
+            bool enabled = false, approach = false, failure = false, failed = false, immersed = false;
+            bool restoreMouseAim = false, dropped = false;
+            unsigned passes = 0, limit = 1;
+            int immersedEntity = -1;
+            int car = -1, blip = -1, pickup = -1;
+            int colourCheck = -1;
+            int streetSeats = 0, seats = 0, parked = -1, passengers = -1;
+            bool wantedCheck = false, avoidPolice = false;
+            uint64_t startDriving = 0, checkRide = 0, nextSeatCheck = 0;
+            std::optional<CVector> bay;
+            uint64_t shopOwner = 0, confirmPoll = 0, cancelPoll = 0, nextPress = 0, pressUntil = 0;
+            uint64_t nextRequest = 0;
+            int button = -1, secondButton = -1, protectedRemote = -1;
+            bool bought = false, engage = false;
+            bool guard = false, melee = false, hold = false, inspect = false;
+            bool snipe = false;
+            float tailDistance = 0.f;
+            float driveHeading = 0.f;
+            int driveDuration = 0;
+            bool rolling = false;
+            int exitVehicle = -1;
+            float exitDistance = 0.f;
+            CVector driveOrigin{};
+            uint64_t nextTail = 0, photoStart = 0;
+            bool photograph = false;
+            int opponent = -1, health = -1;
+            uint64_t nextFlank = 0;
+            std::optional<CVector> waypoint, lastContact;
+            uint64_t nextContact = 0, travelAfter = 0;
+            uint64_t owner = 0, nextAction = 0, nextSample = 0, nextSkip = 0, lastMove = 0, reverseUntil = 0;
+            std::optional<CVector> destination, stagedGoal, checkpoint;
+            std::map<int, int> markedPeds, markedCars;
+            float radius = 0.f;
+            uint64_t settleUntil = 0;
+            std::map<int, CVector> contacts;
+            CVector lastPosition{}, routeGoal{};
+            std::vector<CVector> route;
+            bool onFoot = false, inCar = false;
+            short steer = 0, forward = 0, gas = 0, brake = 0, enter = 0;
+            short target = 0, attack = 0;
+        } m_PadTest;
+        void ObservePadTest(const scm::CRunningScript& thread, const scm::tScriptCommand& command);
+        static int FindEscortVehicle(CWorld& world, CVector origin, int required);
+        void UpdatePadTest();
+        void ReadPadRequest(uint64_t now);
+        bool ApproachPadGoal(int car, CVector at, CVector goal, float radius);
+        void ApplyPadTest();
 
         // Test-only. Keep the VM parked at the first controllable frame during the sweep.
         // Place the player on each trigger, then run the ordinary gate and collision code.
@@ -182,8 +241,6 @@ namespace stories
         std::unique_ptr<scm::CTheScripts> m_pScripts;
         std::unique_ptr<CWorld> m_pWorld;
         void InitialiseWorld(scm::eScriptMode mode);
-        std::vector<CWorld::tTaxiStop> m_TaxiPickups;
-        std::optional<CWorld::tTaxiStop> m_TaxiDestination;
         bool ProcessSessionCommand(scm::CRunningScript& thread, const scm::tScriptCommand& command);
         void StartLcs(scm::CScriptImage&& image, unsigned ms);
         unsigned m_nPrevious = 0, m_nConvoyFrame = 0;

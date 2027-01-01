@@ -14,6 +14,20 @@ The resident and numbered sections share 141 missing IDs. Another 73 occur only 
 
 Two archived strict runs together exercised 416 of the 513 mapped IDs. These runs used test assistance for movement and vehicle entry. A hit records execution, without certifying fidelity or all argument combinations. Another 97 handlers have no hit in those runs. The 20 manually selected review prompts overlap both groups.
 
+## Failure-path review on 2026-12-30
+
+The US script uses 1,033 distinct IDs. The static audit found bindings for 1,025. All 28 remaining sites are in the resident program. The original 101 numbered segments have no direct missing IDs. Shared code can still depend on a missing operation. See [failure validation](story-validation.md#failure-paths-and-retry-evidence) for the inventory and runtime checks.
+
+| IDs | Remaining evidence needed |
+| --- | --- |
+| `039F`, `03F0` | Resolve why the retail functions return immediately while the instruction signatures include an operand. |
+| `03A0`, `0415`, `0416`, `041F`, `0420` | The retail handlers only collect inputs. They remain visible as missing under the existing policy. |
+| `044B` | Identify the consumer of the global written by the retail handler at `0x3340E0`. |
+
+The restart adapter captures the inventory immediately before SA applies a death or arrest penalty. It preserves source IDs for weapons sharing an SA action. `054E` reads the pending count. Only `052F` streams the models and gives the weapons back. An ambiguous source without a binding must fail explicitly. A successful capture alone cannot certify a purchase.
+
+The native `CDarkel` counter drives `012F` and `0130`. The gang override uses population weights, so actual SA spawns and target eligibility still need live tests. `04F1` applies the full object transform to the slide vector. `0209` retains the retail text flag without inventing a width. `054A` maps the original font index to an SA font. Visual equivalence, collision timing and all weapon variants need separate verification.
+
 ## Working with the tracker
 
 - **Summary** separates static coverage from manual progress. Its two work tables group the same backlog by batch and by lookup route. Do not add their totals.

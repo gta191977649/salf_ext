@@ -1093,6 +1093,16 @@ namespace stories::scm
         format.Bind(COMMAND_IS_CHAR_OBJ_NO_OBJ, 1, eOperation::IsCharObjNoObj);
         format.Bind(COMMAND_UNKNOWN_CAR_CHECK_F721, 1, eOperation::IsCarSirenOn);
         format.Bind(COMMAND_UNKNOWN_PLAYER_SET_COMMAND_7236, 2, eOperation::SetPlayerUnlimitedBreath);
+        format.Bind(COMMAND_FORCE_RANDOM_PED_TYPE, 1, eOperation::ForceRandomPedType);
+        format.Bind(COMMAND_GET_RANDOM_OBJECT_IN_AREA_NO_SAVE, 5, eOperation::GetRandomObjectInAreaNoSave);
+        format.Bind(COMMAND_RETURN_PLAYER_WEAPONS, 0, eOperation::ReturnPlayerWeapons);
+        format.Bind(COMMAND_GET_NUMBER_OF_WEAPONS_TO_RETURN_TO_PLAYER, 1,
+                    eOperation::GetNumberOfWeaponsToReturnToPlayer);
+        format.Bind(COMMAND_START_KILL_FRENZY, 9, eOperation::StartKillFrenzy);
+        format.Bind(COMMAND_UNKNOWN_SLIDE_OBJECT_5128, 8, eOperation::SlideObjectRelative);
+        format.Bind(COMMAND_ADD_TOGGLEABLE_BLIP_FOR_COORD, 4, eOperation::AddToggleableBlipForCoord);
+        format.Bind(COMMAND_SET_TEXT_CENTRE_SIZE, 1, eOperation::SetTextCentreSize);
+        format.Bind(COMMAND_UNKNOWN_COMMAND_6181, 1, eOperation::SetScriptTextFont);
         for (auto& spec : format.commands)
             if (spec.operation == eOperation::Unknown && spec.arity != -2)
                 spec.operation = eOperation::Missing;

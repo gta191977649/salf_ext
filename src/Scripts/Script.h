@@ -19,6 +19,7 @@ namespace stories::scm
         SCRIPT_VAR* ptr = nullptr;
         int type = 0;
         int index = -1;
+        mutable bool written = false;
         int AsInt() const;
         float AsFloat() const;
         void Set(SCRIPT_VAR v) const;
@@ -38,15 +39,19 @@ namespace stories::scm
         std::vector<SCRIPT_VAR*> outs;
         int inputCount = 0;
         bool neg = false, call = false;
+        uint64_t debugId = 0;
     };
     class CRunningScript
     {
     public:
         // Shared by nested workers of one mission, independent of the code segment.
         uint64_t m_nOwnerId = 0;
+        uint64_t m_nDebugId = 0;
+        int m_nRawCondition = -1;
         bool m_bMissionScoped = false;
         bool m_bResidentWorker = false, m_bSuspended = false;
         bool m_bRequiredForProgress = false;
+        bool m_bTraceMissionBranch = false;
         u32 m_nCurrentIP = 0;
         int m_nMissionId = -1;
         std::string m_Name = "MAIN";
@@ -116,6 +121,7 @@ namespace stories::scm
     public:
         eOpcodeStatus m_Status = eOpcodeStatus::VM;
         eScriptSeverity m_Severity = eScriptSeverity::None;
+        std::function<void(CRunningScript&, const tScriptCommand&)> m_BeforeTrace;
         std::function<void(const CRunningScript&, const tScriptCommand&, eOpcodeStatus)> m_Observe;
         CScriptVM m_VM;
         std::ostream& m_Log;

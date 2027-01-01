@@ -1,4 +1,5 @@
 #include "Platform/SA/Pickup.h"
+#include "Platform/SA/Pad.h"
 #include "Entities/Boat.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/FxSystem.h"
@@ -8,12 +9,12 @@
 #include "Core/GameResources.h"
 namespace stories
 {
-    static int CreateInteriorPickup(CVector at, int model, u8 type, int quantity)
+    static int CreateNativePickup(CVector at, int model, u8 type, int quantity, unsigned daily = 0)
     {
         // The SA opcode handlers treat Z <= -100 as an outdoor ground query.
         // Use their native allocator with the original explicit indoor height.
         using Generate = int(__cdecl*)(CVector, unsigned, u8, unsigned, unsigned, bool, const char*);
-        return reinterpret_cast<Generate>(sa::addr::GenerateNewPickup)(at, model, type, quantity, 0, false,
+        return reinterpret_cast<Generate>(sa::addr::GenerateNewPickup)(at, model, type, quantity, daily, false,
                                                                        nullptr);
     }
 
@@ -25,8 +26,12 @@ namespace stories
         {
             if (now < item.next)
                 continue;
-            item.next = now + (item.smoke ? 100 : 50);
-            auto* system = reinterpret_cast<void**>(sa::addr::FxSystems)[item.smoke ? 9 : 11];
+            using enum tParticleEmitter::eType;
+            const bool rocket = item.type == RocketTrail;
+            const bool flash = rocket && item.next == item.start;
+            const bool flame = item.type == SmallFire || flash;
+            item.next = now + (item.type == DarkSmoke ? 100 : item.type == DryIce || item.type == SmokeTrail ? 33 : 67);
+            auto* system = reinterpret_cast<void**>(sa::addr::FxSystems)[flame ? 11 : 9];
             if (!system)
                 continue;
             struct tMultiplier
@@ -35,12 +40,36 @@ namespace stories
             };
             using Emit = void(__thiscall*)(void*, const CVector&, const CVector&, float, const tMultiplier&, float,
                                            float, float, bool);
-            const tMultiplier mult = item.smoke ? tMultiplier{.17f, .15f, .14f, .84f, item.size, 1.f, 1.f}
-                                                 : tMultiplier{1.f, .49f, .08f, 1.f, item.size, 1.f, .65f};
+            auto at = item.origin;
             auto velocity = item.velocity;
-            velocity.z += item.smoke ? .65f : 1.2f;
-            reinterpret_cast<Emit>(sa::addr::AddParticle)(system, item.origin, velocity, 0.f, mult, -1.f, 1.2f,
-                                                         .6f, false);
+            tMultiplier mult{.17f, .15f, .14f, .84f, item.size, 1.f, 1.f};
+            if (flame)
+            {
+                mult = {1.f, .49f, .08f, 1.f, item.size, 1.f, .65f};
+                if (!flash)
+                    velocity = {0.f, 0.f, 1.2f};
+            }
+            else if (rocket)
+            {
+                // Follow the leading flash. SA shared particles do not expose
+                // a persistent particle pointer, so integrate its initial speed.
+                at = at + velocity * (float(now - item.start) * .001f);
+                velocity = velocity * -.8f;
+                mult.size *= 1.5f;
+            }
+            else if (item.type == DarkSmoke)
+            {
+                mult.r = mult.g = mult.b = 16.f / 255.f;
+                velocity.z += .65f;
+            }
+            else if (item.type == DryIce)
+            {
+                mult = {.85f, .87f, .9f, .64f, item.size, 1.f, 1.f};
+                velocity = {};
+            }
+            else
+                mult = {item.colour.x, item.colour.y, item.colour.z, 1.f, item.size, 1.f, 1.f};
+            reinterpret_cast<Emit>(sa::addr::AddParticle)(system, at, velocity, 0.f, mult, -1.f, 1.2f, .6f, false);
         }
     }
 
@@ -52,12 +81,7 @@ namespace stories
         auto F = [&](int i) { return a.at(i).AsFloat(); };
         auto xyz = [&](int i) { return CVector{F(i), F(i + 1), F(i + 2)}; };
         auto test = [&](bool value) { t.UpdateCompareFlag(value, d.neg); };
-        auto resolveWeapon = [&](int id)
-        {
-            if (!IsVcs() && (id < 0 || id > 36))
-                return -1;
-            return CWeapon::Resolve(m_ScriptEngine, !IsVcs() && id > 13 ? id + 2 : id);
-        };
+        auto resolveWeapon = [&](int id) { return CWeapon::Resolve(m_ScriptEngine, m_ModelInfo, id); };
         auto pickupAt = [&](int i)
         {
             // SLUS 0x2D7BA4, 0x2D7DC8 and 0x2D7F14 add half a unit only to ground queries.
@@ -72,6 +96,95 @@ namespace stories
 
         switch (d.operation)
         {
+        case scm::eOperation::RegisterHitmanKilled:
+            ++m_Player.m_nHitmenKilled;
+            break;
+        case scm::eOperation::SetIndustrialPassed:
+            m_Player.m_nIndustrialPassed = h;
+            break;
+        case scm::eOperation::SetCommercialPassed:
+            m_Player.m_nCommercialPassed = h;
+            break;
+        case scm::eOperation::SetSuburbanPassed:
+            m_Player.m_nSuburbanPassed = h;
+            break;
+        case scm::eOperation::RegisterMaxSecondsOnCarnageLeft:
+            m_Player.m_nMaxCarnageSecondsLeft = std::max(m_Player.m_nMaxCarnageSecondsLeft, h);
+            break;
+        case scm::eOperation::SetAllowedCollisionForLevel:
+            if (!IsLcs() || I(0) < 0 || I(0) > 3 || I(1) < 0 || I(1) > 3)
+                return false;
+            m_AllowedCollision = {I(0), I(1)};
+            m_nAllowedCollisionOwner = I(0) || I(1) ? t.m_nOwnerId : 0;
+            break;
+        case scm::eOperation::RequestCollision:
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_COLLISION, F(0), F(1));
+            break;
+        case scm::eOperation::IsCharDucking:
+            test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_DUCKING, h));
+            break;
+        case scm::eOperation::IsCharDrowningInWater:
+        {
+            // The SA script entry at 0521 is unused. Read CPed::bIsDrowning,
+            // distinct from the flag that controls whether drowning is allowed.
+            const auto ped = reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetPed)(h);
+            test(ped && (*reinterpret_cast<const u32*>(ped + sa::addr::PedSecondaryFlags) & sa::addr::PedDrowning));
+            break;
+        }
+        case scm::eOperation::ClearCharLastWeaponDamage:
+            if (!IsPedValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_CHAR_LAST_WEAPON_DAMAGE, h);
+            break;
+        case scm::eOperation::SetLoadCollisionForCharFlag:
+            if (!IsPedValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_LOAD_COLLISION_FOR_CHAR_FLAG, h, I(1));
+            break;
+        case scm::eOperation::SetLoadCollisionForCarFlag:
+        case scm::eOperation::SetCanResprayCar:
+        case scm::eOperation::MarkCarAsConvoyCar:
+        case scm::eOperation::FreezeCarPositionAndDontLoadCollision:
+        {
+            if (!IsVehicleValid(h))
+                return false;
+            const auto op = d.operation == scm::eOperation::SetLoadCollisionForCarFlag
+                                ? sa::COMMAND_SET_LOAD_COLLISION_FOR_CAR_FLAG
+                            : d.operation == scm::eOperation::SetCanResprayCar ? sa::COMMAND_SET_CAN_RESPRAY_CAR
+                            : d.operation == scm::eOperation::MarkCarAsConvoyCar ? sa::COMMAND_MARK_CAR_AS_CONVOY_CAR
+                                                                                : sa::COMMAND_FREEZE_CAR_POSITION_AND_DONT_LOAD_COLLISION;
+            m_ScriptEngine.ExecuteCommand(op, h, I(1));
+            break;
+        }
+        case scm::eOperation::HasObjectBeenDamagedByWeapon:
+        {
+            const int weapon = I(1) < 0 ? I(1) : CWeapon::DamageType(I(1), IsLcs());
+            if (weapon < 0 && I(1) >= 0)
+                return false;
+            test(IsObjectValid(h) &&
+                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_OBJECT_BEEN_DAMAGED_BY_WEAPON, h, weapon));
+            break;
+        }
+        case scm::eOperation::ClearObjectLastWeaponDamage:
+            if (!IsObjectValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_OBJECT_LAST_WEAPON_DAMAGE, h);
+            break;
+        case scm::eOperation::SetObjectRenderedDamaged:
+        {
+            if (!IsObjectValid(h))
+                return false;
+            auto object = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetObjectFromPool)(h);
+            if (!object)
+                return false;
+            *reinterpret_cast<u32*>(object + sa::addr::EntityFlagsOffset) |= sa::addr::RenderDamaged;
+            break;
+        }
+        case scm::eOperation::ForceRandomPedType:
+            if (h != -1 && (h < 7 || h > 15))
+                return false;
+            m_Population.m_nForcedPedType = h;
+            break;
         case scm::eOperation::DrawCoronaWithExplosion:
         case scm::eOperation::AddPedStaticShadow:
         {
@@ -261,7 +374,7 @@ namespace stories
         {
             // SLUS 0x2D3C50 selects pad zero using the player ped. SA 0x53F910
             // stores an index into a ten-sample steering history, not a time.
-            if (!m_Player.m_bSpawned || h != m_Player.m_nActor || unsigned(I(1)) >= sa::addr::SteeringHistorySize)
+            if (!IsScriptPlayer(h) || unsigned(I(1)) >= sa::addr::SteeringHistorySize)
                 return false;
             auto& delay = *reinterpret_cast<int*>(sa::addr::PadState + sa::addr::DrunkDrivingBufferUsed);
             if (m_nPreviousSteeringDelay < 0)
@@ -276,6 +389,37 @@ namespace stories
         case scm::eOperation::PointCameraAtPlayer:
             if (!IsScriptPlayer(h))
                 return false;
+            // A fixed shot follows the player's physical carrier. SA otherwise
+            // alternates its target between the seated ped and the vehicle.
+            if (I(1) == 15 && I(2) == 2 &&
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, m_Player.m_nActor))
+            {
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, m_Player.m_nActor,
+                                              sa::tScriptOutput{0});
+                const int car = m_ScriptEngine.GetResult();
+                const auto cam = *reinterpret_cast<const u8*>(sa::addr::ActiveCam);
+                if (car > 0 && m_Camera.m_nFixedVehicle == car && cam < 3 &&
+                    *reinterpret_cast<const uint16_t*>(sa::addr::CameraMode + cam * sa::addr::CamSize) == 15)
+                {
+                    // SetCamPositionForFixedMode writes to CCamera. SA only
+                    // copies it to CCam on a switch. Keep an ongoing shot
+                    // moving without restarting the camera each frame.
+                    m_Camera.SampleVehicle(car, GetPosition(car, true), m_Scripts.m_VM.m_nClock);
+                    const auto offset = cam * sa::addr::CamSize;
+                    *reinterpret_cast<CVector*>(sa::addr::CamFixedSource + offset) =
+                        *reinterpret_cast<const CVector*>(sa::addr::FixedSource);
+                    *reinterpret_cast<CVector*>(sa::addr::CamFixedUpOffset + offset) =
+                        *reinterpret_cast<const CVector*>(sa::addr::FixedUpOffset);
+                    break;
+                }
+                if (car > 0)
+                {
+                    m_Camera.CancelPan();
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_CAR, car, I(1), I(2));
+                    m_Camera.SampleVehicle(car, GetPosition(car, true), m_Scripts.m_VM.m_nClock);
+                    break;
+                }
+            }
             m_Camera.CancelPan();
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_CHAR, m_Player.m_nActor, I(1), I(2));
             break;
@@ -322,7 +466,8 @@ namespace stories
             }
             if (pedestrian)
             {
-                setPoint(output, m_PathFind.FindPedNode(point, rank));
+                // SLUS-21423 0x25EC44 uses an 800 m limit and excludes disabled and water nodes.
+                setPoint(output, m_PathFind.FindPedNode(point, rank, IsLcs() && !nth));
                 break;
             }
             auto road = m_PathFind.FindRoad(point, rank, pair ? F(3) : 0.f, pair ? F(4) : 10000.f);
@@ -381,6 +526,8 @@ namespace stories
             if (!IsPedValid(h) || weapon < 0)
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_AMMO_TO_CHAR, h, weapon, I(2));
+            if (weapon > 0)
+                m_ModelInfo.RecordWeapon(h, weapon, I(1));
             break;
         }
         case scm::eOperation::IsCharFighting:
@@ -437,6 +584,28 @@ namespace stories
         case scm::eOperation::UnknownRadarSetCoordsCommand0472:
             m_RadarOrigin = xyz(0);
             break;
+        case scm::eOperation::IsSniperBulletInArea:
+        {
+            struct tColLine
+            {
+                CVector start;
+                float startSize;
+                CVector end;
+                float endSize;
+            };
+            struct tBox
+            {
+                CVector low, high;
+            };
+            static_assert(sizeof(tColLine) == 0x20 && sizeof(tBox) == 0x18);
+            const tColLine line{*reinterpret_cast<const CVector*>(sa::addr::SniperStart), 0.f,
+                                *reinterpret_cast<const CVector*>(sa::addr::SniperEnd), 0.f};
+            const tBox box{{std::min(F(0), F(3)), std::min(F(1), F(4)), std::min(F(2), F(5))},
+                           {std::max(F(0), F(3)), std::max(F(1), F(4)), std::max(F(2), F(5))}};
+            using tIntersect = bool(__cdecl*)(const tColLine&, const tBox&);
+            test(m_bSniperTrace && reinterpret_cast<tIntersect>(sa::addr::TestLineBox)(line, box));
+            break;
+        }
         case scm::eOperation::IsExplosionInArea:
             test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_EXPLOSION_IN_AREA, h, std::min(F(1), F(4)),
                                                std::min(F(2), F(5)), std::min(F(3), F(6)), std::max(F(1), F(4)),
@@ -522,16 +691,25 @@ namespace stories
             constexpr int Smoke = 9, Spark = 10, SparkSmall = 11, WaterSplash = 14;
             const bool single = d.operation == scm::eOperation::CreateSingleParticle;
             // LCS particle objects use a different ID table from individual particles.
-            // SMALL_FIRE and SMOKE_TRAIL are visual emitters, independent of script fires.
-            if (!IsVcs() && !single && (h == 10 || h == 17))
+            using enum tParticleEmitter::eType;
+            const auto type = static_cast<tParticleEmitter::eType>(h);
+            if (IsLcs() && !single && (type == DarkSmoke || type == SmallFire || type == DryIce ||
+                                       type == SmokeTrail || type == RocketTrail))
             {
-                const auto at = xyz(1), velocity = xyz(4);
+                auto at = xyz(1);
+                const auto velocity = xyz(4);
                 if (!std::isfinite(at.GetLength()) || !std::isfinite(velocity.GetLength()) ||
                     !std::isfinite(F(7)) || I(11) < 0)
                     return false;
                 const uint64_t now = m_Scripts.m_VM.m_nClock;
                 const auto end = I(11) ? now + I(11) : UINT64_MAX;
-                m_ParticleEmitters.push_back({at, velocity * 30.f, F(7) > 0.f ? F(7) : 1.f, h == 17, now, end});
+                if (at.z <= -100.f)
+                    at.z = reinterpret_cast<float(__cdecl*)(float, float)>(sa::addr::FindGroundZForCoord)(at.x, at.y);
+                CVector colour{};
+                if (type == SmokeTrail)
+                    colour = CVector{float(u8(I(8))), float(u8(I(9))), float(u8(I(10)))} * (1.f / 255.f);
+                m_ParticleEmitters.push_back(
+                    {at, velocity * 30.f, F(7) > 0.f ? F(7) : 1.f, type, colour, now, now, end});
                 ProcessParticleEmitters();
                 break;
             }
@@ -561,7 +739,10 @@ namespace stories
                 {54, SparkSmall, .01f, 255, 255, 128}, // HELI_ATTACK
                 {78, WaterSplash, 1.f, 230, 230, 255}, // HELI_WATER_DROP
             };
-            const tPreset* preset = nullptr;
+            // LCS PARTICLE_BLOOD_SMALL maps to Fx_c::m_Blood (slot 0).
+            // The texture supplies the colour and SCM supplies the size.
+            constexpr tPreset smallBlood{7, 0, .01f, 255, 255, 255};
+            const tPreset* preset = !IsVcs() && single && h == smallBlood.id ? &smallBlood : nullptr;
             if (single)
                 for (const auto& entry : presets)
                     if (entry.id == h)
@@ -616,6 +797,7 @@ namespace stories
         case scm::eOperation::FreezeOnscreenTimer:
             m_OnscreenTimer.Freeze(t.m_nOwnerId, h != 0);
             break;
+        case scm::eOperation::DisplayOnscreenTimer:
         case scm::eOperation::DisplayOnscreenTimerWithString:
         case scm::eOperation::ClearOnscreenTimer:
         {
@@ -626,6 +808,11 @@ namespace stories
             {
                 if (m_OnscreenTimer.index == a[0].index)
                     m_OnscreenTimer.Clear();
+                break;
+            }
+            if (d.operation == scm::eOperation::DisplayOnscreenTimer)
+            {
+                m_OnscreenTimer.Start(a[0].index, I(1) != 0, t.m_nOwnerId, {}, std::exchange(m_NextCounterColours, {}));
                 break;
             }
             const auto& messages = m_CutsceneMgr.m_Messages;
@@ -724,20 +911,34 @@ namespace stories
             break;
         }
         case scm::eOperation::SetTextBackground:
-            m_TextStyle.background = h != 0;
+            m_TextStyle.SetFlag(tScriptText::Background, h != 0);
+            break;
+        case scm::eOperation::SetTextProportional:
+            m_TextStyle.SetFlag(tScriptText::FixedWidth, h == 0);
             break;
         case scm::eOperation::SetTextScale:
             m_TextStyle.sx = F(0);
             m_TextStyle.sy = F(1);
             break;
         case scm::eOperation::SetTextJustify:
-            m_TextStyle.justify = h != 0;
+            m_TextStyle.SetFlag(tScriptText::Justify, h != 0);
             break;
         case scm::eOperation::SetTextRightJustify:
-            m_TextStyle.right = h != 0;
+            m_TextStyle.SetFlag(tScriptText::Right, h != 0);
             break;
         case scm::eOperation::SetTextCentre:
-            m_TextStyle.centred = h != 0;
+            m_TextStyle.SetFlag(tScriptText::Centre, h != 0);
+            break;
+        case scm::eOperation::SetTextCentreSize:
+            // 0x3DBD08 sets bit 2, not a float width. Both original draw
+            // passes keep this flag independent of alignment and wrapping.
+            m_TextStyle.SetFlag(tScriptText::CentreSize, h != 0);
+            break;
+        case scm::eOperation::SetScriptTextFont:
+            // 0x3DDAC0 writes the low byte of the PS2 font index.
+            if (u8(h) >= 4)
+                return false;
+            m_TextStyle.font = u8(h);
             break;
         case scm::eOperation::SetTextWrapx:
             if (!std::isfinite(F(0)))
@@ -849,13 +1050,25 @@ namespace stories
                 test(CBoat::IsBoat(vehicle));
             break;
         }
+        case scm::eOperation::TaxiPickup:
         case scm::eOperation::SetRestartMissionTaxiStart:
             // The US script registers up to sixteen independent pickup sites.
             if (m_TaxiStarts.size() < 16)
                 m_TaxiStarts.push_back({xyz(0), F(3)});
+            if (IsLcs())
+                m_Scripts.m_Log << "SESSION taxiPickups=" << m_TaxiStarts.size() << "\n";
             break;
+        case scm::eOperation::TaxiDestination:
         case scm::eOperation::SetRestartMissionTaxiDestination:
             m_TaxiDestination = tTaxiStop{xyz(0), F(3)};
+            break;
+        case scm::eOperation::DoesShortcutTaxiExist:
+            test(DoesShortcutTaxiExist());
+            break;
+        case scm::eOperation::ClearTaxiShortcut:
+            ClearShortcutTaxi();
+            m_bTaxiRestartPending = false;
+            m_TaxiDestination.reset();
             break;
         case scm::eOperation::VcsClearTaxiShortcut:
             m_TaxiDestination.reset();
@@ -913,8 +1126,8 @@ namespace stories
             test(m_ModelInfo.WeaponSource(h, CurrentWeaponType(h)) == I(1));
             break;
         case scm::eOperation::IsPlayerUsingFirstPersonCamera:
-            // SLUS 0x37C568 tests weapon camera modes, independent of zoom.
-            if (h != m_Player.m_nActor)
+            // LCS takes the player slot. VCS passes the actor handle.
+            if (h != (IsLcs() ? m_Player.m_nPlayer : m_Player.m_nActor))
                 return false;
             test(reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::Using1stPersonWeaponMode)(
                 reinterpret_cast<void*>(sa::addr::TheCamera)));
@@ -1099,6 +1312,53 @@ namespace stories
                                               : sa::COMMAND_ADD_POLICE_RESTART,
                                           F(0), F(1), F(2), F(3), 0);
             break;
+        case scm::eOperation::StartKillFrenzy:
+        {
+            using namespace sa::addr;
+            const int actor = m_Player.m_nActor;
+            if (!IsPedValid(actor) || reinterpret_cast<bool(__cdecl*)()>(FrenzyOnGoing)())
+                return false;
+            UpdateFrenzy(false);
+            const auto& messages = m_CutsceneMgr.m_Messages;
+            const auto label = messages.find(a[0].val.str);
+            // The original MAIN table has no entry for the empty caption.
+            if (label == messages.end() && a[0].val.str != "BLANK")
+                return false;
+            std::array<int, 4> targets{};
+            for (int i = 0; i < 4; ++i)
+            {
+                const int id = I(i + 4);
+                // Both games use negative target categories, not SCM model slots.
+                targets[i] = id < 0 ? id : m_ModelInfo.GetModelId(id);
+                if (id < -3 || (id >= 0 && targets[i] < 0))
+                    return false;
+            }
+            const int source = I(1);
+            const int weapon = source >= 42 ? CWeapon::DamageType(source) : resolveWeapon(source);
+            if (weapon < 0)
+                return false;
+            // SLUS 0x2AA4DC equips the drive-by SMG for damage type 45.
+            const int equipped = source == 45 ? 25 : source;
+            if (equipped > 0 && equipped < 40)
+            {
+                const int type = resolveWeapon(equipped);
+                if (type < 0)
+                    return false;
+                const auto* info = reinterpret_cast<const u8*(__cdecl*)(int, int)>(GetWeaponInfo)(type, 1);
+                if (!info)
+                    return false;
+                const int slot = *reinterpret_cast<const int*>(info + WeaponSlot);
+                if (const auto* item = m_ModelInfo.m_Elements.Find({eElement::Weapon, actor, slot}))
+                    m_InterruptedWeapon = *item;
+            }
+            m_FrenzyMessage.emplace(label == messages.end() ? "" : label->second);
+            using Start = void(__cdecl*)(int, int, uint16_t, int, const char*, int, int, int, bool, bool);
+            reinterpret_cast<Start>(StartFrenzy)(weapon, I(2), uint16_t(I(3)), targets[0], m_FrenzyMessage->c_str(),
+                                                 targets[1], targets[2], targets[3], I(8) != 0, false);
+            if (equipped > 0 && equipped < 40)
+                m_ModelInfo.RecordWeapon(actor, CWeapon::ToNative(equipped), equipped);
+            break;
+        }
         case scm::eOperation::GetProgressPercentage:
         case scm::eOperation::ReadKillFrenzyStatus:
             if (!a[0].ptr)
@@ -1183,6 +1443,47 @@ namespace stories
             for (unsigned i = 1; i <= 6; i++)
                 a[i].Set(m_ScriptEngine.GetResult(i - 1));
             break;
+        case scm::eOperation::CreateProtectionPickup:
+        {
+            const auto model = *reinterpret_cast<const uint16_t*>(sa::addr::RevenuePickupModel);
+            if (!a[5].ptr || model == UINT16_MAX || I(3) < 0 || unsigned(I(4)) > UINT16_MAX)
+                return false;
+            constexpr u8 assetRevenue = 16;
+            const auto pickup = CreateNativePickup(pickupAt(0), model, assetRevenue, I(3), I(4));
+            if (pickup <= 0)
+                return false;
+            m_Pickups.Register(pickup, t.m_nOwnerId);
+            m_ModelInfo.m_Elements.Bind({eElement::Pickup, pickup}, int(d.op), model);
+            a[5].Set(pickup);
+            break;
+        }
+        case scm::eOperation::GetWeaponTypeForPickupInArea:
+        {
+            if (!a[4].ptr)
+                return false;
+            const auto at = xyz(0);
+            int weapon = -1;
+            const auto* pool = reinterpret_cast<const sa::tPickup*>(sa::addr::PickupArray);
+            // SLUS-21423 0x250084 scans live pickup objects in ascending order.
+            for (unsigned i = 0; i < sa::addr::PickupCount; ++i)
+            {
+                const auto& p = pool[i];
+                const CVector pos{p.x / 8.f, p.y / 8.f, p.z / 8.f};
+                if (!p.type || !p.object || (at - pos).GetLength() >= F(3))
+                    continue;
+                weapon = -1;
+                const int model = *reinterpret_cast<const uint16_t*>(p.object + sa::addr::EntityModelOffset);
+                for (const auto& [id, source] : m_ModelInfo.m_SourceWeapons)
+                    if (source.model >= 0 && (m_ModelInfo.WeaponVisual(id) == model ||
+                                              m_ModelInfo.GetPickupModel(source.model) == p.model))
+                    {
+                        weapon = id;
+                        break;
+                    }
+            }
+            a[4].Set(weapon);
+            break;
+        }
         case scm::eOperation::CreateMoneyPickup:
         {
             if (!a.at(4).ptr)
@@ -1192,7 +1493,7 @@ namespace stories
             if (HasExplicitHeight(at))
             {
                 constexpr u8 money = 8;
-                pickup = CreateInteriorPickup(at, *reinterpret_cast<const uint16_t*>(sa::addr::MoneyPickupModel),
+                pickup = CreateNativePickup(at, *reinterpret_cast<const uint16_t*>(sa::addr::MoneyPickupModel),
                                               money, I(3));
             }
             else
@@ -1221,7 +1522,7 @@ namespace stories
             int kind = type == 11 ? 2 : 3;
             int id;
             if (HasExplicitHeight(at))
-                id = CreateInteriorPickup(at, model, u8(kind), ammo ? I(2) : 0);
+                id = CreateNativePickup(at, model, u8(kind), ammo ? I(2) : 0);
             else
             {
                 if (ammo)
@@ -1347,19 +1648,36 @@ namespace stories
             break;
         case scm::eOperation::GetCharWeaponInSlot:
         {
-            if (!IsPedValid(h) || I(1) < 1 || I(1) > 13)
+            // Both PS2 commands index ten one-based inventory slots. SA
+            // stores SMGs, throwables and heavy weapons in different slots.
+            using namespace sa::addr;
+            if (!IsPedValid(h) || I(1) < 1 || I(1) > 10)
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_WEAPON_IN_SLOT, h, I(1), sa::tScriptOutput{0},
-                                          sa::tScriptOutput{1}, sa::tScriptOutput{2});
-            const int id = m_ScriptEngine.GetResult();
-            const int weapon = m_ModelInfo.WeaponSource(h, id, I(1) - 1);
-            const auto def = m_ModelInfo.m_SourceWeapons.find(weapon);
-            const int source = id && def != m_ModelInfo.m_SourceWeapons.end() ? def->second.model : 0;
-            if (weapon < 0)
+            const auto ped = reinterpret_cast<const u8*(__cdecl*)(int)>(GetPed)(h);
+            if (!ped)
                 return false;
+            // LCS CPickups::ModelForWeapon reads weapon.dat even for
+            // WEAPONTYPE_UNARMED. Zero is a different model (the player).
+            int weapon = 0, ammo = 0, model = IsVcs() ? 0 : m_ModelInfo.m_SourceWeapons.at(0).model;
+            for (int slot = 0; slot < 13; ++slot)
+            {
+                const auto gun = ped + PedWeapons + slot * WeaponSize;
+                const int type = *reinterpret_cast<const int*>(gun);
+                if (!type)
+                    continue;
+                const int source = m_ModelInfo.WeaponSource(h, type, slot);
+                const auto def = m_ModelInfo.m_SourceWeapons.find(source);
+                if (def == m_ModelInfo.m_SourceWeapons.end() || def->second.slot != I(1) - 1)
+                    continue;
+                weapon = source;
+                ammo = *reinterpret_cast<const int*>(gun + WeaponTotalAmmo);
+                model = def->second.model;
+                if (slot == ped[PedActiveWeaponSlot])
+                    break;
+            }
             a[2].Set(weapon);
-            a[3].Set(id ? m_ScriptEngine.GetResult(1) : 0);
-            a[4].Set(source);
+            a[3].Set(ammo);
+            a[4].Set(model);
             break;
         }
         case scm::eOperation::FreezeCharPosition:
@@ -1426,6 +1744,13 @@ namespace stories
         case scm::eOperation::ClearArea:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_AREA, F(0), F(1), F(2), F(3), I(4));
             break;
+        case scm::eOperation::GetNumberOfWeaponsToReturnToPlayer:
+            if (!a[0].ptr || a[0].ptr == &m_Scripts.m_VM.m_Invalid)
+                return false;
+            a[0].Set(m_PlayerRules.WeaponsToReturn());
+            break;
+        case scm::eOperation::ReturnPlayerWeapons:
+            return m_PlayerRules.ReturnWeapons(*this);
         case scm::eOperation::RemoveAllCharWeapons:
             if (!IsPedValid(h))
                 return false;
@@ -1511,6 +1836,8 @@ namespace stories
             break;
         case scm::eOperation::GetPadState:
         {
+            if (a.size() != 2 || !a[1].ptr || a[1].ptr == &m_Scripts.m_VM.m_Invalid)
+                return false;
             if (!IsVcs() && (h == 1 || h == 22))
             {
                 const auto read = h == 1 ? sa::addr::GetBrake : sa::addr::GetAccelerate;
@@ -1518,9 +1845,30 @@ namespace stories
                     reinterpret_cast<const void*>(sa::addr::PadState))));
                 break;
             }
-            if (h == 0)
+            if (IsLcs() && (h == 8 || h == 9))
             {
-                a[1].Set(int(*reinterpret_cast<const int16_t*>(sa::addr::PadState + 0x1c) != 0));
+                // SLUS-21423 0x171310 / 0x171388 use the current sample.
+                // Unlike VCS there is no first-frame or release suppression.
+                const auto pad = sa::tPadSnapshot::Capture();
+                const bool locked = *reinterpret_cast<const uint16_t*>(sa::addr::ControlsDisabled) != 0;
+                const bool left = pad.current[5] != 0, right = pad.current[7] != 0;
+                a[1].Set(int(!locked && left != right && (h == 8 ? left : right)));
+                break;
+            }
+            if (IsLcs() && h == 14)
+            {
+                // 0x1715F0 returns a boolean for held vehicle fire, including
+                // the alternate SA binding. Releasing fire ends the throw.
+                const auto held = reinterpret_cast<int16_t(__thiscall*)(const void*)>(sa::addr::GetCarGunFired)(
+                    reinterpret_cast<const void*>(sa::addr::PadState));
+                a[1].Set(int(held != 0));
+                break;
+            }
+            if (!IsVcs() && h >= 38 && h <= 43)
+            {
+                a[1].Set(int(sa::tPadSnapshot::Capture().ReadLcsMenu(
+                    h, reinterpret_cast<const int16_t*>(sa::addr::NewStandardKeys),
+                    reinterpret_cast<const int16_t*>(sa::addr::OldStandardKeys))));
                 break;
             }
             // 0377 uses VCS action ids, distinct from the physical buttons of 007F.
@@ -1533,30 +1881,23 @@ namespace stories
                 a[1].Set(int(pressed != 0));
                 break;
             }
-            if (h >= 38 && h <= 43)
+            // Both titles poll the held TOGGLE_SUBMISSIONS control until release.
+            if (!IsVcs() && h != 0 && (h < 38 || h > 44))
+                return false;
+            const auto pad = sa::tPadSnapshot::Capture();
+            const bool locked = *reinterpret_cast<const uint16_t*>(sa::addr::ControlsDisabled) != 0;
+            const auto value = pad.ReadVcsAction(h, locked);
+            if (!value)
+                return false;
+            if (h != 44)
             {
-                auto pad = reinterpret_cast<const int16_t*>(sa::addr::PadState);
-                if (h == 42 || h == 43)
-                    a[1].Set(int(pad[h == 42 ? 16 : 17] != 0));
-                else
-                {
-                    // SLUS 0x286C08..0x286D04 combines independent stick and D-pad edges.
-                    // SA orders physical buttons up, down, left, right.
-                    const auto old = pad + 24;
-                    const int button = h < 40 ? h - 28 : h - 32;
-                    const int axis = h < 40 ? 0 : 1;
-                    const bool stick = h == 39   ? pad[axis] >= 26 && old[axis] <= 20
-                                       : h == 41 ? pad[axis] >= 16 && old[axis] <= 5
-                                                 : pad[axis] < -15 && old[axis] >= -5;
-                    a[1].Set(int(stick || (pad[button] && !old[button])));
-                }
+                a[1].Set(*value);
                 break;
             }
-            if (h != 44)
-                return false;
-            // Expose pad edges, including a release between successive skip requests.
+            // Both Stories games read the Cross edge for action 44.
+            // LCS GetSkipCutscene returns the boolean GetCrossJustDown().
             m_bPadRead = true;
-            a[1].Set(m_bPadPressed ? 255 : 0);
+            a[1].Set(int(*value || m_bPadPressed));
             if (m_bPadPressed && m_bSkipPending)
             {
                 m_bSkipPending = false;
@@ -1582,8 +1923,8 @@ namespace stories
         case scm::eOperation::HasModelLoaded:
         case scm::eOperation::MarkModelAsNoLongerNeeded:
         {
-            int id = m_ModelInfo.GetModelId(h);
-            if (!IsVcs() && id < 0)
+            int id = ResolveScriptModel(h);
+            if (!IsVcs() && id < 0 && h != 0)
             {
                 const auto& bindings = CGameResources::Active().m_Bindings;
                 int source = h;
@@ -1627,8 +1968,8 @@ namespace stories
             if (d.operation == scm::eOperation::GiveWeaponToChar && !I(1))
                 break;
             // Inventory queries must not stream every weapon model during a save.
-            const int w = !IsVcs() && d.operation == scm::eOperation::GetAmmoInCharWeapon
-                              ? CWeapon::FromLiberty(I(1))
+            const int w = d.operation == scm::eOperation::GetAmmoInCharWeapon
+                              ? (IsVcs() ? CWeapon::ToNative(I(1)) : CWeapon::FromLiberty(I(1)))
                               : resolveWeapon(I(1));
             if (w < 0)
                 return false;
@@ -1638,9 +1979,17 @@ namespace stories
                 a[2].Set(m_ModelInfo.WeaponSource(h, w) == I(1) ? m_ScriptEngine.GetResult() : 0);
             }
             else if (d.operation == scm::eOperation::SetCharAmmo)
+            {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_AMMO, h, w, I(2));
+                if (w > 0 && I(2) > 0)
+                    m_ModelInfo.RecordWeapon(h, w, I(1));
+            }
             else if (d.operation == scm::eOperation::SetCurrentCharWeapon)
+            {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, h, w);
+                if (w > 0 && m_ModelInfo.WeaponSource(h, w) == I(1))
+                    m_ModelInfo.RefreshWeapon(h, I(1));
+            }
             else
             {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_GIVE_WEAPON_TO_CHAR, h, w, std::min(9999, I(2)));
@@ -1682,10 +2031,24 @@ namespace stories
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_ON_ANY_BIKE, h));
             break;
         case scm::eOperation::IsPlayerControlOn:
-            if (h != m_Player.m_nActor)
+        {
+            if (h != m_Player.m_nActor || !IsPedValid(h))
                 return false;
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_PLAYER_CONTROL_ON, m_Player.m_nPlayer));
+            // SLUS-21590 0x2D3A40 reads the player's ped state, health and
+            // airborne flags. The driving state (0x37 in 0x418398) is accepted
+            // even while 0107 temporarily locks pad input for a button release.
+            const auto actor = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(h);
+            if (!actor)
+                return false;
+            constexpr int jump = 41, evadeDive = 45, driving = 50, openDoor = 53, exitCar = 61;
+            const auto state = *reinterpret_cast<const int*>(actor + sa::addr::PedState);
+            const bool transitioning = (state >= jump && state <= evadeDive) ||
+                                       (state >= openDoor && state <= exitCar);
+            test(state == driving ||
+                 (!transitioning && *reinterpret_cast<const float*>(actor + sa::addr::PedHealth) > 0.f &&
+                  reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::IsPedInControl)(actor)));
             break;
+        }
         case scm::eOperation::IsCharInControl:
         {
             // SLUS-21590 0x4178C8 resolves a ped handle, including mission NPCs.
@@ -1973,7 +2336,9 @@ namespace stories
             model < 0 ? m_ModelInfo.Store().FindModel(m_Scripts.m_VM.m_Image.GetModelName(model)) : model;
         const int host = m_ModelInfo.GetPickupModel(slot);
         const int kind = args.at(1).AsInt();
-        if (!args.back().ptr || (kind != 2 && kind != 3 && kind != 15))
+        // LCS and SA use matching street, one-shot and timed pickup types.
+        // SA GenerateNewOne starts the 20 s (4) and 120 s (5) expiry clocks.
+        if (!args.back().ptr || (kind != 2 && kind != 3 && kind != 4 && kind != 5 && kind != 15))
             return false;
         if (withAmmo)
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_PICKUP_WITH_AMMO, host, kind, args[2].AsInt(),

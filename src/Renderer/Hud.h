@@ -1,5 +1,7 @@
 #pragma once
 #include "Renderer/UserDisplay.h"
+#include "Platform/SA/TxdStore.h"
+#include <map>
 #include "Renderer/Credits.h"
 #include "Renderer/EmpireHud.h"
 #include "Audio/Audio.h"
@@ -20,6 +22,9 @@ namespace stories
         ~CHud();
         void Process(unsigned dt, bool hidden);
         void DrawPager();
+        int m_nWeaponX = 0, m_nWeaponY = 0;
+        int m_nClockTop = 0, m_nHealthBottom = 0;
+        bool DrawWeaponIcon(CWorld& world, void* ped, int ammoX, int& ammoY, float alpha);
         bool StartCredits(int id);
         void DrawCredits();
         CCredits m_Credits;
@@ -40,6 +45,8 @@ namespace stories
     private:
         CAudioVoice m_PagerTone;
         bool m_bLoaded = false;
+        int m_nIconModel = -1;
+        std::map<int, host::tIconFrame> m_IconFrames;
         void* m_pHud = nullptr;
         void* m_pFonts = nullptr;
         void* m_pBinoculars = nullptr;

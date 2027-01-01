@@ -11,7 +11,15 @@ namespace stories
         const auto& paths = world.m_PathFind;
         if (!paths.HasTrafficData() && paths.m_PedGroups.empty())
             return;
-        const auto info = world.m_Zones.PopulationAt(centre, hour);
+        auto info = world.m_Zones.PopulationAt(centre, hour);
+        // SLUS 0x2B1D54 selects a gang by ped type. Override the pedestrian
+        // cumulative weights only, without editing the zone or car records.
+        if (m_nForcedPedType >= 7)
+        {
+            info[34] = 0;
+            for (int i = 0; i < 9; ++i)
+                info[25 + i] = i < m_nForcedPedType - 7 ? 0 : 1000;
+        }
         sa::CTraffic::Gangs gangs{};
         for (unsigned i = 0; i < gangs.size(); ++i)
         {

@@ -8,6 +8,7 @@ namespace stories
     {
     public:
         sa::CTraffic m_Traffic;
+        int m_nForcedPedType = -1;
         float m_fPedDensity = 1.f, m_fCarDensity = 1.f;
         void Process(CWorld& world, CVector centre);
         void Clear();

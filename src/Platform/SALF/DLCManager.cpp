@@ -2,6 +2,7 @@
 #include "Platform/SA/Host.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/TxdStore.h"
+#include "Platform/SA/VehicleFeatures.h"
 #include "Platform/SALF/Offsets.h"
 namespace stories::host
 {
@@ -28,6 +29,12 @@ namespace stories::host
         LogLine("PACK SALF new game reload=%u", manager[ReloadWorld]);
         // SALF treats SA to SA as a script-only restart. Each Stories package has its own IPLs and models.
         manager[ReloadWorld] = 1;
+        // The request has been accepted. Drop our references before recording the
+        // outgoing native dictionaries, just as for a switch back to a native game.
+        if (booted)
+            UnmountStoryResources();
+        else
+            CTxdStore::DiscardQueuedShadows();
         CTxdStore::BeforeWorldChange();
         pendingWorldRestart = true;
         return true;
@@ -41,6 +48,30 @@ namespace stories::host
     DataLoad engineDefault, engineWorld;
     FileOpen engineWater, engineSCM, engineIndex, engineStock;
     DataLoad engineObjects;
+    static void* (__cdecl* engineObjectModel)(const char*, int*);
+    static unsigned mappedProfiles;
+
+    static void* __cdecl FindObjectModel(const char* name, int* index)
+    {
+        // CObjectData reads the legacy export names before IPL placement.
+        // Resolve them through the same binding as the streamed DFF. Without
+        // a physics profile SA creates a building instead of a moving door.
+        if (selected && name)
+        {
+            const std::string key = std::string(name) + ".dff";
+            auto member = CGameResources::Active().m_Bindings.Member(key);
+            if (member != key && member.ends_with(".dff"))
+            {
+                member.resize(member.size() - 4);
+                if (auto model = engineObjectModel(member.c_str(), index))
+                {
+                    ++mappedProfiles;
+                    return model;
+                }
+            }
+        }
+        return engineObjectModel(name, index);
+    }
     // US 1.0 CText::LoadMissionPackText reads the file synchronously but returns
     // without closing it on both exit paths. Only own opens within our MPACK4 call.
     static void** packTextOwner = nullptr;
@@ -83,6 +114,50 @@ namespace stories::host
         }
         return engineAnimation(kind, access, path);
     }
+    static unsigned BindScriptObjectProfiles()
+    {
+        // SA 1.0 US CBaseModelInfo::m_nObjectInfoIndex and CObjectData.
+        // Older exports contain a second, simplified object.dat row for
+        // script models. Its explosion bit can disagree with the same PS2
+        // object's canonical profile. Bind the original profile before IPL
+        // placement without modifying a shared native row or a modded mesh.
+        constexpr uintptr_t profiles = 0xBB4A90;
+        constexpr unsigned count = 160, stride = 0x50, indexOffset = 0x10;
+        const auto& bindings = CGameResources::Active().m_Bindings;
+        std::ifstream objects(ResourcePath("OBJECTS"));
+        unsigned rebound = 0;
+        for (std::string line; std::getline(objects, line);)
+        {
+            std::istringstream row(line);
+            std::string name;
+            int slot, source;
+            if (!(row >> name >> slot >> source) || source <= 0)
+                continue;
+            const auto original = bindings.m_Models.find(source);
+            if (original == bindings.m_Models.end() || original->second == slot)
+                continue;
+            const auto alias = ModelInfo(slot);
+            const auto canonical = ModelInfo(original->second);
+            if (!alias || !canonical)
+                continue;
+            auto& index = *reinterpret_cast<uint16_t*>(alias + indexOffset);
+            const auto target = *reinterpret_cast<const uint16_t*>(canonical + indexOffset);
+            if (index >= count || target >= count || index == target)
+                continue;
+            const auto from = reinterpret_cast<const u8*>(profiles + index * stride);
+            const auto to = reinterpret_cast<const u8*>(profiles + target * stride);
+            // Match the physical signature of a legacy smashable. Leave
+            // independent responses and intentional explosives alone.
+            if (from[28] != 20 || to[28] != 20 || !from[31] || to[31] ||
+                std::memcmp(from, to, 6 * sizeof(float)) || from[29] != to[29] || from[30] != to[30])
+                continue;
+            LogLine("PACK object source=%d slot=%d profile=%u canonical=%u", source, slot, index, target);
+            index = target;
+            ++rebound;
+        }
+        return rebound;
+    }
+
     void __cdecl LoadObjects(const char* path)
     {
         if (selected || (lcsSelected && CGameResources::Active().m_Manifest.Find("OBJECT")))
@@ -90,7 +165,10 @@ namespace stories::host
             path = EngineResource("OBJECT");
             LogLine("PACK physics %s", path);
         }
+        mappedProfiles = 0;
         engineObjects(path);
+        if (selected)
+            LogLine("PACK physics mapped=%u rebound=%u", mappedProfiles, BindScriptObjectProfiles());
     }
     void* __cdecl StreamIndex(const char* path, const char* mode)
     {
@@ -119,12 +197,22 @@ namespace stories::host
             LogLine("PACK leave VCS targetPack=%u reload=%u", packId, manager[salf::offset::ReloadWorld]);
             manager[salf::offset::ReloadWorld] = 1;
         }
-        VcsSessionEnd();
+        UnmountStoryResources();
         CTxdStore::BeforeWorldChange();
+        LogLine("PACK VCS unmounted");
+    }
+    void UnmountStoryResources()
+    {
+        const auto start = GetTickCount();
+        const int outgoing = lcsSelected ? lcsPack : selected ? vcsPack : 0;
+        // World destructors still need the old manifest and model bindings.
+        VcsSessionEnd();
         booted = selected = lcsSelected = worldOpened = scrOpened = pendingWorldRestart = false;
         activeMods.clear();
+        sa::CVehicleFeatures::Bind(nullptr);
         CGameResources::Activate(nullptr);
-        LogLine("PACK VCS unmounted");
+        if (outgoing)
+            LogLine("PACK released id=%d ms=%lu", outgoing, GetTickCount() - start);
     }
     void __cdecl LoadDefaults(const char* path)
     {
@@ -224,6 +312,8 @@ namespace stories::host
         engineWater = reinterpret_cast<FileOpen>(OriginalCall(0x6eaf4d, 0x538900));
         engineStock = reinterpret_cast<FileOpen>(OriginalCall(0x468ec9, 0x538900));
         engineObjects = reinterpret_cast<DataLoad>(OriginalCall(0x5b925f, 0x5b5360));
+        engineObjectModel = reinterpret_cast<decltype(engineObjectModel)>(OriginalCall(0x5B5571, 0x4C5940));
+        Branch(0x5B5571, uintptr_t(&FindObjectModel), 0xE8);
         engineAnimation = reinterpret_cast<OpenAnimation>(OriginalCall(0x4d565a, 0x7ecef0));
         Branch(0x4d565a, uintptr_t(&OnOpenAnimation), 0xe8);
         Branch(0x5b925f, uintptr_t(&LoadObjects), 0xe8);

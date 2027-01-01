@@ -21,8 +21,14 @@ namespace stories
 
     CCutsceneData::tKeyFrame CCutsceneData::tTrack::Sample(float seconds) const
     {
-        const auto next = std::upper_bound(keys.begin(), keys.end(), seconds,
-                                           [](float t, const tKeyFrame& k) { return t < k.seconds; });
+        // LCS advances in file order while the remaining delta is nonpositive.
+        // Some ANPK tracks contain a short backwards step. The first future
+        // key still wins, and its immediate predecessor supplies the start pose.
+        const auto next = ordered
+                              ? std::upper_bound(keys.begin(), keys.end(), seconds,
+                                                 [](float t, const tKeyFrame& k) { return t < k.seconds; })
+                              : std::find_if(keys.begin(), keys.end(),
+                                             [seconds](const tKeyFrame& k) { return k.seconds > seconds; });
         if (next == keys.begin())
             return keys.front();
         if (next == keys.end())
@@ -63,6 +69,33 @@ namespace stories
         if (extract || !translated)
             return reset;
         return skinned ? key.position : reset + key.position;
+    }
+
+    bool CCutsceneData::MatchesRigidChild(const tTracks& tracks, const std::string& child)
+    {
+        // Some rigid DFFs keep the cutscene prefix on the mesh while the
+        // matching IFP omits it. Both translated frames must remain distinct.
+        return tracks.size() == 2 && tracks[0].translated && tracks[1].translated && tracks[0].tag < 0 &&
+               tracks[1].tag < 0 && !_stricmp(tracks[0].name.c_str(), "DummyRoot") && !tracks[1].name.empty() &&
+               !_strnicmp(child.c_str(), "cs", 2) && !_stricmp(child.c_str() + 2, tracks[1].name.c_str());
+    }
+
+    bool CCutsceneData::MatchesRigidClump(const tTracks& tracks, const std::string& child)
+    {
+        if (tracks.size() < 2 || !tracks.front().translated || tracks.front().tag >= 0 ||
+            _stricmp(tracks.front().name.c_str(), "DummyRoot") || !_stricmp(child.c_str(), "DummyRoot"))
+            return false;
+        // A single rigid mesh can carry a clip authored with separate
+        // moving parts. Only the named mesh has a frame for local rotation.
+        int matches = 0;
+        for (size_t i = 1; i < tracks.size(); ++i)
+        {
+            if (tracks[i].translated || tracks[i].tag >= 0)
+                return false;
+            if (!_stricmp(tracks[i].name.c_str(), child.c_str()))
+                ++matches;
+        }
+        return matches == 1;
     }
 
     void CCutsceneData::ReadClips(const std::string& bytes, bool tracks)
@@ -143,9 +176,10 @@ namespace stories
                         if (track.translated)
                             memcpy(&sample.position, src + 16, 12);
                         memcpy(&sample.seconds, src + stride - 4, 4);
-                        Require(std::isfinite(sample.seconds) && sample.seconds >= previous &&
+                        Require(std::isfinite(sample.seconds) && sample.seconds >= 0.f &&
                                     std::isfinite(sample.position.GetLength()),
                                 "invalid animation sample");
+                        track.ordered &= sample.seconds >= previous;
                         previous = sample.seconds;
                     }
                 }

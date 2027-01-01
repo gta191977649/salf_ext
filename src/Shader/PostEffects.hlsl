@@ -5,6 +5,7 @@ sampler2D snapshot : register(s1);
 sampler2D history : register(s2);
 float4 parameters : register(c0);
 float4 offsets : register(c1);
+float fullResolutionBlur : register(c2);
 
 float3 Bytes(sampler2D source, float2 uv)
 {
@@ -48,7 +49,15 @@ float3 WhiteSprite(float3 source)
 
 float4 CopyColour(float2 uv : TEXCOORD0) : COLOR
 {
-    return float4(WhiteSprite(Bytes(scene, uv)) / 255.0, 1);
+    // Average the source footprint before the GS byte conversion. A 1x1 grid
+    // retains the original centre sample for VCS and native-resolution LCS.
+    float2 start = uv - 0.5 * (parameters.xy - 1) * parameters.zw;
+    float3 sum = 0;
+    for (int y = 0; y < parameters.y; ++y)
+        for (int x = 0; x < parameters.x; ++x)
+            sum += tex2Dlod(scene, float4(start + float2(x, y) * parameters.zw, 0, 0)).rgb;
+    float3 bytes = floor(sum * (255.0 / (parameters.x * parameters.y)) + 0.5);
+    return float4(WhiteSprite(bytes) / 255.0, 1);
 }
 
 float3 BlendSprite(float3 dst, float3 src, float weight)
@@ -58,17 +67,22 @@ float3 BlendSprite(float3 dst, float3 src, float weight)
 
 float3 Smear(float3 dst, float2 uv)
 {
-    float3 mixed = BlendSprite(dst, Bytes(snapshot, uv), parameters.w);
+    // Reproduce the copy's white modulation without downsampling the HD scene.
+    float3 source = fullResolutionBlur > 0 ? WhiteSprite(Bytes(scene, uv)) : Bytes(snapshot, uv);
+    float3 mixed = BlendSprite(dst, source, parameters.w);
     return all(uv >= 0) ? mixed : dst;
 }
 
 float4 ApplyColour(float2 uv : TEXCOORD0) : COLOR
 {
     float3 dst = Bytes(scene, uv);
-    float2 p = uv - offsets.xy;
-    dst = Smear(dst, float2(p.x, uv.y));
-    dst = Smear(dst, p);
-    dst = Smear(dst, float2(uv.x, p.y));
+    if (parameters.w > 0)
+    {
+        float2 p = uv - offsets.xy;
+        dst = Smear(dst, float2(p.x, uv.y));
+        dst = Smear(dst, p);
+        dst = Smear(dst, float2(uv.x, p.y));
+    }
     // Leeds PS2 adds a modulated copy. PSP uses a per-channel gain. SA-PC is already filtered by the host.
     if (offsets.w == 1.0)
         dst = min(255.0, dst + floor(Bytes(snapshot, uv) * (parameters.xyz / 128.0)));

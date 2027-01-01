@@ -44,7 +44,7 @@ namespace stories
                 Require((row >> source >> slot >> donor) && (row >> std::ws).eof() && source >= 0 &&
                             slot >= ExtendedStart && slots.insert(slot).second && definitions.contains(slot) &&
                             donor >= 400 && donor <= 611 && definitions.contains(donor) &&
-                            m_LibertyVehicles.emplace(source, std::pair{slot, donor}).second,
+                            m_VehicleSlots.emplace(source, std::pair{slot, donor}).second,
                         "Invalid LCS vehicle binding " + line);
             }
             Require(rows.eof() && (slots.size() == 75 || slots.size() == 87), "Incomplete LCS vehicle table");
@@ -90,11 +90,33 @@ namespace stories
             for (const auto& [source, slot] : active)
             {
                 const auto donor = donors.at(source);
-                Require(donor >= 400 && donor <= 611 && slot >= ExtendedStart && definitions.contains(slot) &&
-                            definitions.contains(donor), "Missing vehicle IDE");
+                Require(manifest.m_Story == eStory::VCS && donor >= 400 && donor <= 611 &&
+                            slot >= ExtendedStart && definitions.contains(slot) && definitions.contains(donor) &&
+                            m_VehicleSlots.emplace(source, std::pair{slot, donor}).second, "Missing vehicle IDE");
                 Require(m_Aliases.emplace(definitions.at(donor) + ".dff", definitions.at(slot) + ".dff").second,
                         "Duplicate vehicle alias");
             }
+        }
+        for (const auto& [source, binding] : m_VehicleSlots)
+        {
+            const auto [slot, donor] = binding;
+            int role = donor;
+            // Some legacy file slots were chosen only for uniqueness. Match
+            // the playable chassis instead of inheriting RC, trailer or train logic.
+            if (manifest.m_Story == eStory::VCS)
+            {
+                switch (donor)
+                {
+                case 501: role = 469; break; // Autogyro
+                case 590: role = 452; break; // Speeder
+                case 606: role = 473; break; // Jet Ski
+                case 607: role = 484; break; // Rio
+                case 608: role = 446; break; // Scarab
+                }
+            }
+            else if (donor == 430 && source == 193) // Ghost shares Predator audio.
+                role = 452;
+            Require(m_VehicleRoles.emplace(slot, role).second, "Duplicate vehicle stream slot");
         }
         std::ifstream in(manifest.Get("MODEL_BINDINGS").absolute);
         for (std::string line; std::getline(in, line);)
@@ -110,6 +132,10 @@ namespace stories
             {
                 Require(manifest.m_Story == eStory::LCS && slot >= ExtendedStart && source > 0 &&
                             m_WeaponModels.emplace(source, slot).second, "Invalid weapon model: " + line);
+                // The original LCS raster name follows the source model hash.
+                std::string hash, icon;
+                if (row >> hash >> icon)
+                    m_WeaponIcons.emplace(slot, icon);
                 continue;
             }
             // Retain every mapped variant, including non-canonical models.
@@ -147,11 +173,43 @@ namespace stories
             }
             Require(rows.eof() && !m_BuildingSamplers.empty(), "Missing LCS sector samplers");
         }
+        if (const auto table = manifest.Find("LCS_SECTORS"))
+        {
+            std::ifstream rows(table->absolute);
+            unsigned count;
+            Require(!m_BuildingSamplers.empty() && rows >> count && count && count <= 65535,
+                    "Invalid LCS sector table");
+            // Zero is reserved for IPL pairs and interior-only overlays.
+            m_SectorVisibility.resize(count + 1);
+            for (unsigned i = 1; i <= count; ++i)
+            {
+                std::string bits;
+                auto& mask = m_SectorVisibility[i];
+                Require(rows >> bits && bits.size() == mask.size() && bits.find_first_not_of("01") == std::string::npos,
+                        "Invalid LCS observer mask");
+                mask = std::bitset<40 * 46>(bits);
+            }
+            std::set<std::string> seen;
+            for (std::string name; rows >> name;)
+            {
+                auto it = m_BuildingSamplers.find(name);
+                Require(it != m_BuildingSamplers.end() && seen.insert(name).second, "Unknown or repeated LCS sector");
+                for (auto& sampler : it->second)
+                    Require(rows >> sampler.sectorMask && sampler.sectorMask <= count, "Invalid LCS material sector");
+            }
+            Require(rows.eof() && seen.size() == m_BuildingSamplers.size(), "Incomplete LCS sector bindings");
+        }
         std::sort(m_PlacementSources.begin(), m_PlacementSources.end());
         for (size_t i = 1; i < m_PlacementSources.size(); ++i)
             Require(m_PlacementSources[i - 1].first != m_PlacementSources[i].first, "Duplicate placement slot");
         Require(!m_Models.empty(), "Missing script model bindings");
     }
+    int CModelBindings::VehicleRole(int model) const
+    {
+        const auto it = m_VehicleRoles.find(model);
+        return it == m_VehicleRoles.end() ? model : it->second;
+    }
+
     int CModelBindings::LegacySlot(int model) const
     {
         const auto it = m_LegacySlots.find(model);

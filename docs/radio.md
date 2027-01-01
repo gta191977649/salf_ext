@@ -1,4 +1,4 @@
-# Stories radio
+# San Andreas Stories Runtime radio
 
 ## Sources
 
@@ -25,6 +25,18 @@ A tagged radio request selects [StoriesDecoder.cpp](../src/Audio/StoriesDecoder.
 
 The decoder outputs full-scale PCM. The channel applies the scripted level once, including during widescreen playback. The native music setting and additional attenuation remain effective. `hostDb` and `mixDb` report the native channel levels before and after adjustment, ahead of the master volume. `peak` measures decoded samples. Neither value measures speaker output. Dialogue uses a separate player.
 
+## Vehicle stations
+
+The tuner belongs to a live vehicle. Its key includes the SA pool generation, so reusing a freed slot does not inherit the previous vehicle's station. A manual change, including Radio Off, stays with that instance until it is removed. The dial uses Stories model IDs for the active title. Two vehicles with the same model can have different settings.
+
+The US PS2 constructors at `SLUS_215.90` 0x3F3790 and `SLUS_214.23` 0x327640 normally select a random station. The runtime derives this choice from the vehicle's random seed to avoid consuming SA gameplay random numbers. The Freeway and Angel use station 4 on both dials, which means VCFL Radio in VCS and LIPS 106 in LCS. Vehicles with a police dispatch receiver or no receiver keep the music dial disabled. This restriction does not provide dispatch speech.
+
+The ASI installer reads the two preferred channels per driver and VCS model overrides from the local disc's `GAME.DTZ`. It extracts the model ranges, fixed channels, favourite-station drivers and receiver restrictions from the verified US executable. The combined cache is `.install/source/radio-v2.dat`. A read-only session can read the same table directly from the disc for an older installation. If both sources are absent, the runtime logs the missing profiles and falls back to the per-vehicle seed without model or driver preferences. An NPC's selection survives a driver change to the player. Attached-passenger script audio and ordinary vehicle tuning use separate state.
+
+## Broadcast time
+
+VCS and LCS use the same station clock. The initial position varies by session and channel unless the script has already selected a position. While tuned, the SA audio cursor supplies the current position. When the player leaves a vehicle or changes stations, the manager records the cursor and the script clock. Elapsed game time advances each untuned station, wrapping at the end of its own stream. A script seek replaces the saved position. News and fixed audio zones keep their own playback rules.
+
 ## Verification
 
 ```powershell
@@ -32,7 +44,7 @@ ninja -j 5 install
 .\run.ps1 -Smoke -Strict
 ```
 
-Wait for `SMOKE end` and the full `MODELS bound` count of stream results before running `python -B -m tools.Validation.check_smoke`. Run `python -B -m tools.Validation.check_radio --smoke <pid>` to compare the native slot and displayed label. Check frames `210004`, `210005` and `210007` for Flash FM, V Rock and Fresh 105 FM. The driver skips opening scenes through input, uses a test vehicle and queues the tail of a real news bulletin to check station restoration. This run does not certify mission completion.
+Wait for `SMOKE end` and the full `MODELS bound` count of stream results before running `python -B -m tools.Validation.check_smoke`. Run `python -B -m tools.Validation.check_radio --smoke <pid>` to compare the native slot and displayed label. The smoke driver records the entry channel and selects Flash FM for the HUD sweep. Check frames `210004`, `210005` and `210007` for Flash FM, V Rock and Fresh 105 FM. The driver skips opening scenes through input, uses a test vehicle and queues the tail of a real news bulletin to check station restoration. This run does not certify mission completion.
 
 After closing the smoke instance, run the three-leg switch test.
 
@@ -41,4 +53,4 @@ $env:STORIES_RADIO_TEST='1'
 try { .\run.ps1 -SwitchTest LCS -Strict } finally { Remove-Item Env:STORIES_RADIO_TEST }
 ```
 
-Wait for `STORIES TEST end pack=4 legs=2 capture=0` in `build/sandbox/host.log`. Run `python -B -m tools.Validation.check_radio <pid>` with the PID printed by the launcher. The test checks the native menu lookup, decoded signal, seek to 66 seconds, advancing SA clock and Radio Off on every leg. Manual listening and controller tests are separate checks.
+Wait for `STORIES TEST end pack=4 legs=2 capture=0` in `build/sandbox/host.log`. Run `python -B -m tools.Validation.check_radio <pid>` with the PID printed by the launcher. The assisted test checks the native police vehicle selector, the VCS bike and rider, two Freeway instances with independent tuning, an NPC driver's station, the native menu lookup, decoded signal, seek to 66 seconds, advancing SA clock, elapsed time while tuned away and Radio Off on every leg. It uses the normal intro skip input and temporarily selects the bike rotation for the native selector check. Manual listening and controller tests are separate checks.

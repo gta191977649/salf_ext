@@ -1,6 +1,6 @@
 # VCS mission pack and host
 
-The development launcher checks the game, SALF, and plugin versions before starting `D:\dev\salf_ext\build\sandbox\SALF-STORIES.exe`. The plugin runs only in this standalone sandbox. Keep it out of other game installations and multiplayer clients.
+The development launcher checks the game, SALF, and plugin versions before starting `D:\dev\salf_ext\build\sandbox\SASR.exe`. The plugin runs only in this standalone sandbox. Keep it out of other game installations and multiplayer clients.
 
 ## Loading sequence
 

@@ -220,7 +220,7 @@ namespace stories::debug
         return 0;
     }
 
-    void CDebugConsole::EditLine(bool quick)
+    bool CDebugConsole::EditLine(bool quick)
     {
         if (quick != m_bEditingQuick || ImGui::IsWindowAppearing())
             m_Matches.clear();
@@ -228,14 +228,23 @@ namespace stories::debug
         const auto flags = ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_CallbackCharFilter |
                            ImGuiInputTextFlags_CallbackCompletion | ImGuiInputTextFlags_EnterReturnsTrue |
                            ImGuiInputTextFlags_CallbackAlways;
-        ImGui::SetNextItemWidth(-ImGui::GetStyle().ItemSpacing.x * 7);
-        if (ImGui::IsWindowAppearing())
+        const float sendWidth = ImGui::CalcTextSize("Send").x + 2.f * ImGui::GetStyle().FramePadding.x;
+        ImGui::SetNextItemWidth(-sendWidth - ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::IsWindowAppearing() || (!quick && m_bFocusFull))
+        {
             ImGui::SetKeyboardFocusHere();
-        const bool enter = ImGui::InputText("Input", &m_Buffer, flags, EditCallback, this);
+            if (!quick)
+                m_bFocusFull = false;
+        }
+        const bool enter = ImGui::InputText("##Command", &m_Buffer, flags, EditCallback, this);
         if (ImGui::IsItemEdited() && !m_WasPrevFrameTabCompletion)
             m_CmdSuggestions.clear();
         m_WasPrevFrameTabCompletion = false;
         ImGui::SetItemDefaultFocus();
+        // Restore keyboard focus while the command field is still the last item.
+        // Waiting until the button is drawn loses the first key of a rapid follow-up.
+        if (!quick && enter)
+            ImGui::SetKeyboardFocusHere(-1);
         if (enter || !ImGui::IsItemActive())
         {
             m_Matches.clear();
@@ -274,14 +283,17 @@ namespace stories::debug
             }
             ImGui::EndTooltip();
         }
-        if (enter && !quick)
+        ImGui::SameLine();
+        const bool send = ImGui::Button("Send", {sendWidth, 0.f}) || enter;
+        if (send && !quick)
         {
             if (!m_Buffer.empty())
                 System().RunCommand(m_Buffer);
             m_Buffer.clear();
             m_FullHistory = {};
             m_ScrollToBottom = true;
-            ImGui::SetKeyboardFocusHere(-1);
+            m_bFocusFull = !enter;
         }
+        return send;
     }
 } // namespace stories::debug

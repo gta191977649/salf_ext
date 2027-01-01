@@ -77,10 +77,14 @@ namespace stories
             break;
         }
         case scm::eOperation::ChangeBlipScale:
+            // SLUS-21423 0x119518 discards stale generations. The final
+            // checkpoint can retire the preview before its last style update.
             if (!m_Markers.HasBlip(h))
-                return false;
+                return IsLcs();
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_SCALE, h, I(1));
             break;
+        case scm::eOperation::AddToggleableBlipForCoord:
+            return m_Radar.m_MapBlips.Add(h, F(1), F(2));
         case scm::eOperation::AddBlipForPickup:
         case scm::eOperation::AddBlipForCoordOld:
         case scm::eOperation::AddBlipForCar:
@@ -161,6 +165,12 @@ namespace stories
                 reinterpret_cast<void(__cdecl*)(int, int)>(sa::addr::ChangeBlipBrightness)(h, style.bright);
                 applyColour(h);
             }
+            break;
+        case scm::eOperation::SetNavigationArrow:
+            m_Markers.m_NavigationTarget = ResolveScriptGround({F(0), F(1), F(2)});
+            break;
+        case scm::eOperation::ClearNavigationArrow:
+            m_Markers.m_NavigationTarget.reset();
             break;
         case scm::eOperation::DrawCheckpointWithAlpha:
             // SLUS 0x4063B8 requests a type 8 ring. Operand 10 is size, not alpha.
@@ -257,6 +267,13 @@ namespace stories
                                           sa::tScriptOutput{0});
             a[2].Set(scm::SCRIPT_VAR::FromFloat(m_ScriptEngine.GetFloatResult(0)));
             break;
+        case scm::eOperation::GenerateRandomInt:
+            if (!a.at(0).ptr)
+                return false;
+            // PS2 CGeneral::GetRandomNumber returns an unsigned 16-bit value.
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GENERATE_RANDOM_INT_IN_RANGE, 0, 65536, sa::tScriptOutput{0});
+            a[0].Set(m_ScriptEngine.GetResult());
+            break;
         case scm::eOperation::GenerateRandomIntInRange:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GENERATE_RANDOM_INT_IN_RANGE, h, I(1), sa::tScriptOutput{0});
             a[2].Set(m_ScriptEngine.GetResult());
@@ -318,7 +335,7 @@ namespace stories
             if (!IsPedValid(h))
                 return false;
             const int type = CurrentWeaponType(h);
-            int w = IsVcs() ? CWeapon::ToScript(type) : m_ModelInfo.WeaponSource(h, type);
+            const int w = m_ModelInfo.WeaponSource(h, type);
             if (w < 0)
                 return false;
             a[1].Set(w);
@@ -330,6 +347,19 @@ namespace stories
             break;
         case scm::eOperation::MissionHasFinished:
         {
+            // VCS 0x254068 calls the same widescreen release as 01AE 0.
+            // A cancelled menu can go straight to cleanup without issuing it.
+            if (m_nWidescreenOwner && m_nWidescreenOwner == t.m_nOwnerId)
+                SetWidescreen(false, 0);
+            // LCS CMissionCleanup::Process calls MakePlayerSafe(false), the same
+            // release as SET_PLAYER_CONTROL. Leave other control owners alone.
+            if (IsLcs() && m_nPlayerControlOwner && m_nPlayerControlOwner == t.m_nOwnerId)
+                SetPlayerControl(1, t, d);
+            if (m_nAllowedCollisionOwner && m_nAllowedCollisionOwner == t.m_nOwnerId)
+            {
+                m_AllowedCollision = {};
+                m_nAllowedCollisionOwner = 0;
+            }
             if (m_nBrakeOwner && m_nBrakeOwner == t.m_nOwnerId)
             {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_APPLY_BRAKES_TO_PLAYERS_CAR, m_Player.m_nPlayer, 0);
@@ -391,6 +421,10 @@ namespace stories
             for (auto& group : m_Peds.m_Collectives)
                 if (group.owner == t.m_nOwnerId)
                     group = {};
+            for (auto& member : m_Peds.m_AreaMembers)
+                if (member.owner == t.m_nOwnerId)
+                    member = {};
+            std::erase_if(m_Peds.m_Routes, [&](const auto& route) { return route.second.owner == t.m_nOwnerId; });
             for (int id : m_Peds.m_Peds.Release(t.m_nOwnerId))
             {
                 m_Peds.RemoveFromCollectives(id);
@@ -409,6 +443,7 @@ namespace stories
             for (int id : m_Vehicles.m_Cars.Release(t.m_nOwnerId))
             {
                 m_Vehicles.m_Boats.erase(id);
+                m_Vehicles.m_TankDetonators.erase(id);
                 m_Vehicles.m_HealthLimits.erase(id);
                 m_Vehicles.m_LastCollision.erase(id);
                 m_Vehicles.m_Released.erase(id);

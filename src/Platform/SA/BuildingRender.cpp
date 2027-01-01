@@ -1,13 +1,16 @@
 #include "Core/GameResources.h"
 #include "Platform/SA/BuildingRender.h"
+#include "Installer/BuildingConverter.h"
 #include "Platform/SALF/Offsets.h"
 #include "Platform/SA/Addresses.h"
 #include <unordered_map>
 #include <unordered_set>
 #include "Platform/SA/MeshRender.h"
+#include "Platform/SA/PedRender.h"
 #include "Platform/SA/Host.h"
 #include "Core/Game.h"
 #include "Renderer/CustomBuildingRenderer.h"
+#include "Renderer/Coronas.h"
 
 namespace stories::host
 {
@@ -20,16 +23,35 @@ namespace stories::host
         using CheckFn = int(__cdecl*)(uintptr_t);
         CheckFn checkAtomic;
         DrawFn drawMesh, drawDayNight;
+        // SA 1.0 US CRenderer::RenderRoads sets CULLBACK once and bypasses
+        // RenderOneNonRoad's entity flag check, including for vision effects.
+        constexpr uintptr_t RoadVision = 0x553A7E, RoadNormal = 0x553A8C;
+
+        extern "C" __attribute__((used)) void __cdecl StoriesRenderRoad(u8* entity)
+        {
+            const auto table = *reinterpret_cast<uintptr_t**>(entity);
+            const auto render = reinterpret_cast<void(__thiscall*)(void*)>(table[0x48 / sizeof(uintptr_t)]);
+            const auto flags = *reinterpret_cast<const u32*>(entity + sa::addr::EntityFlagsOffset);
+            if ((selected || lcsSelected) && !(flags & sa::addr::EntityCulled))
+            {
+                CPedCullMode twoSided;
+                render(entity);
+            }
+            else
+                render(entity);
+        }
+
+        __attribute__((naked)) void RoadRenderCall()
+        {
+            __asm__("pushl %esi\ncall _StoriesRenderRoad\naddl $4, %esp\nret");
+        }
         CCustomBuildingRenderer renderer;
         bool reported;
 
         // SA 1.0 US RpGeometry and the native ExtraVertColour plugin. Day and
         // night belong to the geometry, while each clone has its own pipeline.
         using tColour = std::array<u8, 4>;
-        struct tTriangle
-        {
-            uint16_t vertex[3], material;
-        };
+        using tTriangle = install::tBreakFace;
         struct tGeometry
         {
             u8 object[8];
@@ -43,7 +65,9 @@ namespace stories::host
             void* uv[8];
             void* mesh;
             void* resource;
+            u8* morph;
         };
+        static_assert(offsetof(tGeometry, morph) == 0x5C);
         struct tExtraColours
         {
             tColour *night, *day;
@@ -53,7 +77,7 @@ namespace stories::host
         static_assert(sizeof(tExtraColours) == 12 && sizeof(tTriangle) == 8);
 
         constexpr uintptr_t RegisterCall = 0x72FBE3, RegisterPlugin = 0x74BDA0;
-        constexpr uintptr_t ExtraOffset = 0x8D12BC, SetupDayNight = 0x5D71C0, SetupPlain = 0x5D7E50;
+        constexpr uintptr_t ExtraOffset = 0x8D12BC, Balance = 0x8D12C0, SetupDayNight = 0x5D71C0, SetupPlain = 0x5D7E50;
         constexpr uintptr_t UpdateDayNight = 0x5D7200, Allocate = 0x72F420, Release = 0x72F430;
         constexpr uintptr_t FreeEntry = 0x807DE0, UnlockDayNight = 0x5D6CFB;
         using UnlockFn = tGeometry*(__cdecl*)(tGeometry*);
@@ -75,7 +99,11 @@ namespace stories::host
         };
         std::unordered_map<uintptr_t, tGeometry*> buildings;
         std::unordered_map<tGeometry*, tSector> sectors;
-        std::unordered_map<const tMaterial*, tBuildingSampler> samplers;
+        struct tSectorSampler : tBuildingSampler
+        {
+            bool additive;
+        };
+        std::unordered_map<const tMaterial*, tSectorSampler> samplers;
 
         void Track(uintptr_t atomic, tGeometry* geo)
         {
@@ -164,9 +192,12 @@ namespace stories::host
             {
                 if (!day[i][3])
                     continue;
-                // Roll off towards white so bright surfaces retain headroom.
+                // Add indirect daylight only below half prelight. Use one
+                // weight for the whole vertex to preserve coloured highlights.
+                const int peak = std::max({day[i][0], day[i][1], day[i][2]});
+                const int fill = std::max(0, 128 - peak) / 4;
                 for (int c = 0; c < 3; ++c)
-                    day[i][c] += (60 * (255 - day[i][c]) + 127) / 255;
+                    day[i][c] += (60 * (255 - day[i][c]) + 127) / 255 + fill;
             }
             for (int i = 0; geo->faces && i < geo->triangles; ++i)
             {
@@ -263,7 +294,7 @@ namespace stories::host
                 {
                     sector.materials.assign(geo->materials, geo->materials + geo->materialCount);
                     for (unsigned i = 0; i < sector.materials.size(); ++i)
-                        samplers.emplace(sector.materials[i], it->second[i]);
+                        samplers.emplace(sector.materials[i], tSectorSampler{it->second[i], sector.additive});
                 }
                 // SA's AtomicSetup follows this predicate and selects DN when
                 // ExtraVertColour is populated. PreRenderUpdate handles first use.
@@ -278,20 +309,41 @@ namespace stories::host
             return true;
         }
 
+        bool VisibleInSector(const tBuildingSampler& sampler)
+        {
+            if (!sampler.sectorMask)
+                return true;
+            // SLUS-21423 0x1FDF38 uses the observer, not the model's IPL origin.
+            const auto eye = CCoronas::CameraPosition();
+            const int y = int((eye.y + 2000.f) * .011547345f);
+            const int x = int((eye.x + 2000.f) * .01f + (y & 1) * .5f);
+            if (x < 0 || x >= 40 || y < 0 || y >= 46)
+                return true;
+            return CGameResources::Active().m_Bindings.m_SectorVisibility[sampler.sectorMask][40 * y + x];
+        }
+
         void __cdecl Draw(tHeader* header, tInstance* instance, u32 flags, void* texture)
         {
             // Keep the host's environment, custom shader and non-sector paths.
             const auto& mat = *instance->material;
+            const auto it = lcsSelected ? samplers.find(&mat) : samplers.end();
+            if (it != samplers.end() && !VisibleInSector(it->second))
+                return;
             if ((flags & (Prelit | Normals | Textured)) == (Prelit | 4) && !instance->vertexShader &&
                 mat.specular == 0.f && mat.ambient == 1.f && mat.diffuse == 1.f && Active())
             {
                 const auto& weather = Current()->m_pWorld->m_Weather;
                 const auto& row = weather.m_Current;
                 const auto pipe = weather.m_Graphics.m_Buildings;
-                const auto it = pipe == eVisualStyle::LcsPS2 ? samplers.find(&mat) : samplers.end();
-                const auto* sampler = it == samplers.end() ? nullptr : &it->second;
+                const auto* sampler = pipe == eVisualStyle::LcsPS2 && it != samplers.end() ? &it->second : nullptr;
+                const bool liberty = lcsSelected && pipe == eVisualStyle::LcsPS2 &&
+                                     weather.m_Graphics.m_Timecycle == eTimecycleSource::LCS;
+                const bool trails = !liberty || weather.m_Graphics.m_bTrails;
+                const float daylight = liberty && trails && sampler && !sampler->additive
+                                           ? 1.f - *reinterpret_cast<const float*>(Balance)
+                                           : 0.f;
                 if (pipe != eVisualStyle::SaPC &&
-                    renderer.Render(Device(), Bind(header, instance, texture), row, pipe, sampler))
+                    renderer.Render(Device(), Bind(header, instance, texture), row, pipe, sampler, trails, daylight))
                 {
                     if (!reported)
                     {
@@ -344,10 +396,12 @@ namespace stories::host
 
         void __cdecl DrawDayNight(tHeader* header, tInstance* instance, u32 flags, void* texture)
         {
-            if (!lcsSelected || !dayNight || !texture || !(flags & Textured))
+            if (!lcsSelected || !dayNight)
                 return drawDayNight(header, instance, flags, texture);
             const auto it = samplers.find(instance->material);
-            if (it == samplers.end() || !Active())
+            if (it != samplers.end() && !VisibleInSector(it->second))
+                return;
+            if (it == samplers.end() || !texture || !(flags & Textured) || !Active())
                 return drawDayNight(header, instance, flags, texture);
 
             // Preserve SA's native DN mesh, lighting and alpha callbacks.
@@ -422,7 +476,7 @@ namespace stories::host
     bool CheckBuildingDayNight()
     {
         // Called only by the opt-in graphics probe, after streaming and pre-render.
-        constexpr uintptr_t Balance = 0x8D12C0, DnPipeline = 0xC02C1C, PlainPipeline = 0xC02C68;
+        constexpr uintptr_t DnPipeline = 0xC02C1C, PlainPipeline = 0xC02C68;
         const float expected = dayNight ? *reinterpret_cast<float*>(Balance) : 0.f;
         const auto pipeline = *reinterpret_cast<uintptr_t*>(dayNight ? DnPipeline : PlainPipeline);
         unsigned current = 0, errors = 0, bound = 0;
@@ -488,8 +542,109 @@ namespace stories::host
         return current > 0 && !errors;
     }
 
+    bool CraneTip(u8* entity, float& reach, float& height)
+    {
+        auto* atomic = *reinterpret_cast<u8**>(entity + sa::addr::EntityRwObject);
+        if (!atomic || *atomic != 1)
+            return false;
+        const auto* geo = *reinterpret_cast<tGeometry**>(atomic + sa::addr::AtomicGeometry);
+        if (!geo || !geo->morph || !geo->vertices)
+            return false;
+        const auto* points = *reinterpret_cast<const CVector**>(geo->morph + 20);
+        if (!points)
+            return false;
+        // The LCS boom extends along local +X. Start the cable at the lower
+        // edge of the pulley, which extends beyond the collision mesh.
+        auto tip = points[0];
+        for (int i = 1; i < geo->vertices; ++i)
+            if (points[i].x > tip.x || (points[i].x == tip.x && points[i].z < tip.z))
+                tip = points[i];
+        reach = tip.x;
+        height = tip.z;
+        return reach > 0 && height > 0;
+    }
+
+    bool BindBreakable(u8* object)
+    {
+        using namespace sa::addr;
+        constexpr uintptr_t pluginOffset = 0xBB4238, readFragment = 0x59CEC0;
+        const auto offset = *reinterpret_cast<const int*>(pluginOffset);
+        auto atomic = *reinterpret_cast<u8**>(object + EntityRwObject);
+        // An object may take damage before the renderer creates its instance.
+        // RpAtomic clones share the geometry with the streamed template.
+        if (!atomic)
+        {
+            const auto info = ModelInfo(*reinterpret_cast<uint16_t*>(object + EntityModelOffset));
+            if (info)
+                atomic = *reinterpret_cast<u8**>(info + ModelRwObject);
+        }
+        if (!atomic || *atomic != 1 || offset < int(sizeof(tGeometry)))
+            return false;
+        const auto geo = *reinterpret_cast<tGeometry**>(atomic + AtomicGeometry);
+        if (!geo || geo->morphs != 1 || !geo->morph || geo->vertices <= 0 || geo->vertices > UINT16_MAX ||
+            !geo->faces || geo->triangles <= 0 || geo->triangles > UINT16_MAX || !geo->materials ||
+            geo->materialCount <= 0 || geo->materialCount > UINT16_MAX)
+            return false;
+        // Geometry owns this plugin. Preserve existing authored fragments.
+        const auto plugin = reinterpret_cast<void**>(reinterpret_cast<u8*>(geo) + offset);
+        if (*plugin)
+            return true;
+        const auto vertices = *reinterpret_cast<const u8**>(geo->morph + 0x14);
+        if (!vertices)
+            return false;
+        void* dictionary = nullptr;
+        std::vector<install::tBreakMaterial> names(geo->materialCount);
+        for (int i = 0; i < geo->materialCount; ++i)
+        {
+            const auto material = geo->materials[i];
+            if (!material)
+                return false;
+            for (int c = 0; c < 3; ++c)
+                names[i].diffuse[c] = material->colour[c] / 255.f;
+            const auto texture = static_cast<const u8*>(material->texture);
+            if (!texture)
+                continue;
+            const auto owner = *reinterpret_cast<void* const*>(texture + 4);
+            if (!owner || (dictionary && dictionary != owner))
+                return false;
+            dictionary = owner;
+            memcpy(names[i].name, texture + 0x10, 31);
+            memcpy(names[i].mask, texture + 0x30, 31);
+        }
+        const auto count = unsigned(geo->vertices);
+        const auto uv = geo->uvSets && geo->uv[0] ? install::View(static_cast<u8*>(geo->uv[0]), count * 8) : install::View{};
+        const auto colours = geo->prelight ? install::View(reinterpret_cast<u8*>(geo->prelight), count * 4) : install::View{};
+        auto data = install::ConvertBreakable({vertices, count * 12}, uv, colours,
+                                               {geo->faces, unsigned(geo->triangles)}, names);
+        if (data.empty())
+            return false;
+        struct { u8* bytes; unsigned length; } buffer{data.data(), unsigned(data.size())};
+        auto stream = reinterpret_cast<void*(__cdecl*)(int, int, void*)>(StreamOpen)(3, 1, &buffer);
+        if (!stream)
+            return false;
+        auto previous = reinterpret_cast<void*(__cdecl*)()>(CurrentTxd)();
+        auto select = reinterpret_cast<void*(__cdecl*)(void*)>(SetCurrentTxd);
+        select(dictionary);
+        reinterpret_cast<void*(__cdecl*)(void*, int, void*, int, int)>(readFragment)(
+            stream, int(data.size()), geo, offset, 4);
+        select(previous);
+        reinterpret_cast<int(__cdecl*)(void*, void*)>(StreamClose)(stream, nullptr);
+        LogLine("BREAKABLE model=%u faces=%d materials=%d bound=%d",
+                unsigned(*reinterpret_cast<uint16_t*>(object + EntityModelOffset)), geo->triangles,
+                geo->materialCount, *plugin != nullptr);
+        return *plugin != nullptr;
+    }
+
     void InstallBuildingRender()
     {
+        if (Matches(RoadVision, "\x8B\x06\x8B\xCE\xFF\x50\x48") &&
+            Matches(RoadNormal, "\x8B\x16\x8B\xCE\xFF\x52\x48"))
+        {
+            ReplaceWithCall(RoadVision, uintptr_t(&RoadRenderCall), 7);
+            ReplaceWithCall(RoadNormal, uintptr_t(&RoadRenderCall), 7);
+        }
+        else
+            LogLine("BUILDING road renderer changed, leaving host culling intact");
         unlock = reinterpret_cast<UnlockFn>(OriginalCall(UnlockDayNight, sa::addr::GeometryUnlock));
         Branch(UnlockDayNight, uintptr_t(&FinishDayNight), 0xE8);
         registerPlugin = reinterpret_cast<RegisterFn>(OriginalCall(RegisterCall, RegisterPlugin));

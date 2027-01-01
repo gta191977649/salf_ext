@@ -102,8 +102,8 @@ namespace stories::install
 
     CSpeechBank::CSpeechBank(CISOReader& iso)
         : m_Disc(iso), m_Names(m_Disc.Read(m_Disc.Find("AUDIO/M_LOOKUP.BIN"))),
-          m_Index(m_Disc.Read(m_Disc.Find("AUDIO/SET6/SFX67_PS.SDT"))),
-          m_Bank(m_Disc.Find("AUDIO/SET6/SFX67_PS.RAW"))
+          m_Index(m_Disc.Read(m_Disc.Find(m_Disc.SoundBank(67) + "SDT"))),
+          m_Bank(m_Disc.Find(m_Disc.SoundBank(67) + "RAW"))
     {
         Require(m_Index.size() == m_Names.size() * 3 && m_Bank.size == 27947264 &&
                     Hash256(m_Names) == "834b9704a30927c80e7555025f83c345145b527756cba76d400b57042fea0a31" &&
@@ -133,15 +133,15 @@ namespace stories::install
 
     std::map<std::string, Bytes> FrontendSounds(CISOReader& disc)
     {
-        auto baseIndex = disc.Read(disc.Find("AUDIO/SET0/SFX0_PS.SDT"));
-        auto baseBank = disc.Read(disc.Find("AUDIO/SET0/SFX0_PS.RAW"));
+        auto baseIndex = disc.Read(disc.Find(disc.SoundBank(0) + "SDT"));
+        auto baseBank = disc.Read(disc.Find(disc.SoundBank(0) + "RAW"));
         Require(Hash256(baseIndex) == "587488483f2ad2792184f8a1ea0287f4e6e545e54e55502225476b70bee68041" &&
                     Hash256(baseBank) == "bb5f1e41e7238ca66870190e9535d79bd940a84f7fcbcb8d9703a4a070b0c135",
                 "incorrect US frontend sound bank");
         // Event 0xC5 at SLUS 0x1C57B8 selects global sample 0x16BE.
         // Banks 0-2 have 292, 1 and 5526 entries, so it is bank 3 entry 3.
-        auto menuIndex = disc.Read(disc.Find("AUDIO/SET0/SFX3_PS.SDT"));
-        auto menuBank = disc.Read(disc.Find("AUDIO/SET0/SFX3_PS.RAW"));
+        auto menuIndex = disc.Read(disc.Find(disc.SoundBank(3) + "SDT"));
+        auto menuBank = disc.Read(disc.Find(disc.SoundBank(3) + "RAW"));
         Require(Hash256(menuIndex) == "7fd67040da28d51057fdac31e228d9fbc55d0856864144f1a4d834ec98841a6d" &&
                     Hash256(menuBank) == "624a2d1f4d0eb80913c44fe14bd796351a1f2a1a729c170c6c7191f3ff6632e1",
                 "incorrect US menu sound bank");

@@ -1,4 +1,4 @@
-# SALF.STORIES script verification
+# San Andreas Stories Runtime script verification
 
 Select the title from SALF's New Game menu. VCS uses MPACK4. [LCS installation](lcs-conversion.md) uses the shared installation check before opening MPACK5. The launcher's diagnostic flags select the isolated frontend checks.
 
@@ -13,7 +13,7 @@ Select the title from SALF's New Game menu. VCS uses MPACK4. [LCS installation](
 | [Platform/SA](../src/Platform/SA) | Translate to SA's command enum, call the engine and collect outputs. Native addresses stay here. |
 | [Frontend](../src/Frontend/Frontend.cpp) | Find free SALF rows, serialize preparation and join the worker. Activate the selected mission pack on the game thread after verification. |
 
-Both games use `SALF.STORIES.asi`. The early display helper `VCSDisplay.asi` and the Mod Loader plugin keep their existing interfaces. [Resource discovery](resource-loading.md) identifies each game by its own `data/gta.dat`. VCS retains its save tag and pack ID. The menu diagnostic creates no world, player or save. The [story test](lcs-conversion.md#verification) mounts the converted world and lets the original script request a player.
+Both games use `SASR.asi`. Each game has its own [graphics profile](post-effects.md) in `scripts\SASR.ini`. [Resource discovery](resource-loading.md) identifies each game by its own `data/gta.dat`. VCS retains its save tag and pack ID. The menu diagnostic creates no world, player or save. The [story test](lcs-conversion.md#verification) mounts the converted world and lets the original script request a player.
 
 ## Preparing scripts
 
@@ -54,7 +54,7 @@ $lcsProcessId = Read-Host 'LCS test PID'
 python -B -m tools.Validation.check_stories --lcs-pid $lcsProcessId --vcs-log build/runtime.log
 ```
 
-The VCS run requires an installed VCS pack. Omit the second launch and `--vcs-log` for an LCS-only check. The LCS launcher rejects `-Prepare` and VCS gameplay modes. To verify the installer and the mounted story test on the same build, also run `-LcsInstallTest` and `-LcsStoryTest -Probe` separately. Pass their PIDs as `--install-pid` and `--story-pid` to the validation command above. The story check covers the two splash draws and native player initialization. Keep LCS results in `build/reports/lcs/<pid>-<tick>.log` separate from the [VCS progress workbook](progress.md).
+The VCS run requires an installed VCS pack. Omit the second launch and `--vcs-log` for an LCS-only check. The LCS launcher rejects `-Prepare` and VCS gameplay modes. To verify the installer and the mounted story test on the same build, also run `-LcsInstallTest` and `-LcsStoryTest -Probe` separately. Pass their PIDs as `--install-pid` and `--story-pid` to the validation command above. The story check covers the two splash draws and native player initialization. Frontend diagnostics stay in `build/reports/lcs/<pid>-<tick>.log`. The [LCS progress workbook](progress.md#lcs-progress) uses `build/lcs-runtime.log` and archived gameplay sessions. Run `ninja progress` to refresh both titles.
 
 * **LCS frontend diagnostic** follows the original jumps and `SCRIPT_NAME`. The stats commands `0431` and `0312` must write 111 and 171 to SA. The original script sets the wanted limit to four and starts a fade. Its retail and multiplayer queries use the release profile and session mode. It initializes variables, registers six taxi pickup points and launches `INITOB`. The first missing operation is `02A0 CREATE_OBJECT_NO_OFFSET` at `0x42950`. The instruction pointer remains there and no object handle is written. The frontend restores the temporary engine state.
 * **LCS isolated checks** run only under `-LcsTest`. A separate VM reads original commands for fading, normal and inverted predicates, both branch outcomes and the two clock outputs. The frontend clock may be zero. These checks leave the stopped startup thread untouched. The driver also cancels once, reopens twice, toggles the opcode view and checks the menu state after exit.

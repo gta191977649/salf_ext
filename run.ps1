@@ -1,10 +1,18 @@
-param([switch]$LcsTest,[switch]$LcsInstallTest,[switch]$BackupAndRepair,[switch]$LcsStoryTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$GraphicsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$FailureTest,[switch]$WorldTest,[switch]$JetSkiTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC','LCS')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
+param([ValidateSet('VCS','LCS')][string]$Play,
+      [switch]$LcsTest,[switch]$LcsInstallTest,[switch]$BackupAndRepair,[switch]$LcsStoryTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$GraphicsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$FailureTest,[switch]$ArmedFailureTest,[switch]$WorldTest,[switch]$JetSkiTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC','LCS')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
 $ErrorActionPreference='Stop'
+# A CMD launched by PowerShell 7 can pass its module path to Windows PowerShell.
+Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility"
+if ($Play) {
+    if ($PSBoundParameters.Count -ne 1) {throw 'Play starts a manual debug session. Pass only -Play VCS or -Play LCS.'}
+    $DebugConsole=$true
+    if ($Play -eq 'VCS') { $AutoVCS=$true } else { $LcsStoryTest=$true }
+}
 if ($LcsStoryTest) { $LcsInstallTest = $true }
 if ($BackupAndRepair -and !$LcsInstallTest) {throw 'BackupAndRepair requires LcsInstallTest or LcsStoryTest.'}
 if ($LcsTest -and $LcsInstallTest) {throw "Select a single LCS test."}
 if ($LcsTest -or $LcsInstallTest) {
-    $allowed = @('LcsTest', 'LcsInstallTest', 'LcsStoryTest', 'BackupAndRepair', 'GraphicsTest', 'Probe', 'Build', 'Test', 'NoLaunch', 'BackgroundTest', 'DebugConsole', 'Strict', 'MenuTest')
+    $allowed = @('Play', 'LcsTest', 'LcsInstallTest', 'LcsStoryTest', 'BackupAndRepair', 'GraphicsTest', 'Probe', 'Build', 'Test', 'NoLaunch', 'BackgroundTest', 'DebugConsole', 'Strict', 'MenuTest')
     if ($LcsStoryTest) { $allowed += 'TrafficTest' }
     if ($LcsStoryTest -and $SaveTest -in 'store','resume','resume-cycle') { $allowed += 'SaveTest' }
     if ($PSBoundParameters.Keys | Where-Object { $_ -notin $allowed }) {throw 'Use one LCS test without other conversion or gameplay options.'}
@@ -32,6 +40,7 @@ if($CampaignResume){
     if(!(Test-Path -LiteralPath "$PSScriptRoot\build\campaign-lab\GTAVCSsf1.b" -PathType Leaf)){throw 'No campaign lab checkpoint.'}
     $CampaignTest=$true
 }
+if($ArmedFailureTest){$FailureTest=$true}
 if($FailureTest){
     if($CampaignTest -or $StoryTest -or $SaveTest -or $MapTest -or $Exploration -or $SwitchTest -or $AutoVCS){
         throw 'FailureTest requires a separate strict new game.'
@@ -74,13 +83,19 @@ if($SaveTest){
 Set-Location -LiteralPath $PSScriptRoot
 if ($PSScriptRoot -ne 'D:\dev\salf_ext') {throw "This build is bound to D:\dev\salf_ext"}
 $game=Join-Path $PSScriptRoot 'build\sandbox'
-$exe=Join-Path $game 'SALF-STORIES.exe'
-if (Get-Process -Name SALF-VCS -ErrorAction SilentlyContinue | Where-Object Path -eq (Join-Path $game 'SALF-VCS.exe')) { throw 'Close the previous sandbox first.' }
-if (($Build -or $Prepare -or !$NoLaunch) -and (Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)) {throw 'Close the running lab first.'}
+$exe=Join-Path $game 'SASR.exe'
+foreach ($legacy in 'SASF','SALF-VCS','SALF-STORIES') {
+    if (Get-Process -Name $legacy -ErrorAction SilentlyContinue | Where-Object Path -eq (Join-Path $game "$legacy.exe")) { throw 'Close the previous sandbox first.' }
+}
+if (!$Play -and ($Build -or $Prepare -or !$NoLaunch) -and (Get-Process -Name SASR -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)) {throw 'Close the running lab first.'}
 function Invoke-LabTool {
     param([string]$Program,[string[]]$Arguments)
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) {throw "$Program failed ($LASTEXITCODE)"}
+}
+function Test-SandboxPlugin([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf) -or !(Test-Path -LiteralPath build/SASR.asi -PathType Leaf)) {return $false}
+    return (Get-FileHash -LiteralPath $Path).Hash -eq (Get-FileHash -LiteralPath build/SASR.asi).Hash
 }
 if ($Prepare) {
     foreach($script in @('disc','player_assets','cast','cutscenes','city','world_index','roster','script_assets','sandbox')){
@@ -97,21 +112,46 @@ if ($VerifyOriginal){
 if ($NoLaunch) {return}
 # A second launcher can finish building while the first is starting up.
 # Serialize probe rotation and WindowedMode configuration until the PID exists.
-$launchLock = [IO.File]::Open((Join-Path $PSScriptRoot 'build\sandbox-launch.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+$launchLock = $null
+if (!$Play) {
+    $launchLock = [IO.File]::Open((Join-Path $PSScriptRoot 'build\sandbox-launch.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+}
 try {
-    if (Get-Process -Name SALF-STORIES -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw 'Sandbox already running.'}
-    # The frontend must be reachable before a player has converted the DLC.
-    $checkMode = if ($Smoke -or $MissionTest -or $WeatherTest -or $WorldTest -or $Scene -or $ConsoleTest -or ($SaveTest -and !$LcsStoryTest) -or $AutoVCS -or $MissionTail -or $OfficeAt -ge 0) { '--check' } else { '--check-host' }
-    Invoke-LabTool python @('-B','-m','tools.Build.sandbox',$checkMode)
-    $plugin=Join-Path $game 'scripts\SALF.STORIES.asi'
-    if (Test-Path -LiteralPath (Join-Path $game 'scripts\SALF.VCS.asi')) {throw 'Use .\run.ps1 -Build to migrate the sandbox.'}
-    if (!(Test-Path -LiteralPath $plugin) -or ((Get-FileHash -LiteralPath $plugin).Hash -ne (Get-FileHash -LiteralPath build/SALF.STORIES.asi).Hash)) {throw 'Use .\run.ps1 -Build first.'}
-    if (Test-Path build/runtime.log){
-        try { Invoke-LabTool python @('-B','-m','tools.Validation.progress_evidence') }
-        catch { Write-Warning "Progress evidence capture failed. $($_.Exception.Message)" }
-        Copy-Item -LiteralPath build/runtime.log -Destination build/previous.log -Force
+    if ($Play) {
+        # Reuse the installed image. Each process reserves its own profile during host attachment.
+        $plugin=Join-Path $game 'scripts\SASR.asi'
+        if (!(Test-Path -LiteralPath $plugin -PathType Leaf) -or
+            ![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($plugin)).Contains(' -stories-multi')) {
+            throw 'Install the multi-instance build with ninja install before playing.'
+        }
+    } else {
+        if (Get-Process -Name SASR -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {throw 'Sandbox already running.'}
+        # The frontend must be reachable before a player has converted the DLC.
+        $checkMode = if ($Smoke -or $MissionTest -or $WeatherTest -or $WorldTest -or $Scene -or $ConsoleTest -or ($SaveTest -and !$LcsStoryTest) -or $AutoVCS -or $MissionTail -or $OfficeAt -ge 0) { '--check' } else { '--check-host' }
+        Invoke-LabTool python @('-B','-m','tools.Build.sandbox',$checkMode)
+        $plugin=Join-Path $game 'scripts\SASR.asi'
+        foreach ($legacy in 'scripts\SASF.asi','scripts\SALF.VCS.asi','scripts\SALF.STORIES.asi','VCSDisplay.asi') {
+            if (Test-Path -LiteralPath (Join-Path $game $legacy)) {throw 'Use .\run.ps1 -Build to migrate the sandbox.'}
+        }
+        if (!(Test-SandboxPlugin $plugin)) {
+            # The menu shortcuts can deploy a newer build. Keep test runs tied to their requested build.
+            if ($PSBoundParameters.Keys | Where-Object { $_ -ne 'DebugConsole' }) {throw 'Use .\run.ps1 -Build first.'}
+            Write-Host 'Updating the Stories sandbox plugin...'
+            Invoke-LabTool ninja @('install')
+            if (!(Test-SandboxPlugin $plugin)) {throw 'Sandbox plugin still differs from build\SASR.asi after ninja install.'}
+        }
+        if (Test-Path -LiteralPath build/lcs-runtime.log -PathType Leaf) {
+            try { Invoke-LabTool python @('-B','-m','tools.Validation.progress_lcs_evidence') }
+            catch { Write-Warning "LCS progress evidence capture failed. $($_.Exception.Message)" }
+        }
+        if (Test-Path build/runtime.log){
+            try { Invoke-LabTool python @('-B','-m','tools.Validation.progress_evidence') }
+            catch { Write-Warning "Progress evidence capture failed. $($_.Exception.Message)" }
+            Copy-Item -LiteralPath build/runtime.log -Destination build/previous.log -Force
+        }
     }
     $launch=@{FilePath=$exe;WorkingDirectory=$game;PassThru=$true}
+    if($Play){$launch.ArgumentList='-stories-multi'}
     if($MissionTail -and $OfficeAt -ge 0){throw 'Select one preview mode.'}
     if($Smoke -and ($MissionTail -or $OfficeAt -ge 0)){throw 'Smoke requires the normal mission path.'}
     if($ConsoleTest -and ($Smoke -or $OfficeAt -ge 0 -or $MissionTail)){throw 'ConsoleTest drives F10 and requires its own test session.'}
@@ -141,6 +181,7 @@ try {
     if($IdeTest){$launch.ArgumentList+=' -stories-ide-test'}
     if($MissionTest){$launch.ArgumentList+=' -stories-mission-test'}
     if($FailureTest){$launch.ArgumentList+=' -stories-failure-test'}
+    if($ArmedFailureTest){$launch.ArgumentList+=' -stories-armed-failure-test'}
     if($ConsoleTest){$launch.ArgumentList+=' -stories-console-test'}
     if($PagerTest){$launch.ArgumentList+=' -stories-pager-test'}
     if($TrafficTest){$launch.ArgumentList+=' -stories-traffic-test'}
@@ -187,5 +228,5 @@ try {
         $env:VK_LOADER_LAYERS_DISABLE=$previousLayers
     }
 } finally {
-    $launchLock.Dispose()
+    if ($launchLock) { $launchLock.Dispose() }
 }

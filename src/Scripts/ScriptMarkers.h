@@ -9,6 +9,17 @@ namespace stories
     class CScriptMarkers
     {
     public:
+        // VCS keeps completed activity locations on the pause map. These
+        // points are independent of transient radar handles and their owners.
+        struct tMapBlips
+        {
+            using tPoint = std::array<float, 2>;
+            static constexpr unsigned Capacity = 100;
+            std::array<std::vector<tPoint>, 3> groups;
+            bool Add(int group, float x, float y);
+            bool operator==(const tMapBlips&) const = default;
+        };
+
         struct tCorona
         {
             uint64_t owner;
@@ -17,6 +28,9 @@ namespace stories
             u8 texture, flare, red, green, blue;
         };
         int CreateCorona(tCorona corona);
+        // SLUS-21423 0x151828 / 0x151890 maintain one global target,
+        // independent of the per-frame checkpoint arrows.
+        std::optional<CVector> m_NavigationTarget;
         void DeleteCorona(int id);
         const auto& Coronas() const { return m_Coronas; }
 
@@ -39,6 +53,7 @@ namespace stories
                       std::array<u8, 3> colour);
         tCylinder& Checkpoint(uint64_t owner, int area, CVector position);
         bool HasBlip(int id) const;
+        size_t CountOwned(uint64_t owner) const;
         void AddBlip(int id, uint64_t owner, const CVector* objective, int area, const CVector* position = nullptr);
         enum class eLcsPoint
         {

@@ -10,13 +10,36 @@ namespace stories
         auto F = [&](int i) { return a.at(i).AsFloat(); };
         auto xyz = [&](int i) { return CVector{F(i), F(i + 1), F(i + 2)}; };
         auto test = [&](bool value) { t.UpdateCompareFlag(value, d.neg); };
-        auto savePed = [&](int i)
+        // SLUS-21590 0x2BEFE8 returns a pool index (including zero).
+        // Keep SA's generation bits for native queries and owner cleanup only.
+        auto nativeFire = [&](int slot)
+        {
+            if (!IsVcs())
+                return slot;
+            for (const auto& [ref, owner] : m_Fires.Entries())
+                if ((ref & 0xffff) == slot)
+                    return ref;
+            return -1;
+        };
+        auto saveFire = [&](int i)
+        {
+            const int ref = m_ScriptEngine.GetResult();
+            if (ref != -1)
+            {
+                // A new fire on a vehicle or ped can reuse its old slot.
+                if (IsVcs())
+                    m_Fires.Remove(nativeFire(ref & 0xffff));
+                m_Fires.Register(ref, t.m_nOwnerId);
+            }
+            a[i].Set(IsVcs() && ref != -1 ? ref & 0xffff : ref);
+        };
+        auto savePed = [&](int i, int model)
         {
             int id = m_ScriptEngine.GetResult();
             Require(id > 0, "ped allocation");
             m_Peds.m_Peds.Register(id, t.m_nOwnerId);
             m_Peds.m_State[id].scriptType = I(1);
-            m_ModelInfo.m_Elements.Bind({eElement::Ped, id}, I(2), m_ModelInfo.GetModelId(I(2)));
+            m_ModelInfo.m_Elements.Bind({eElement::Ped, id}, I(2), model);
             a[i].Set(id);
         };
         switch (d.operation)
@@ -57,8 +80,8 @@ namespace stories
             break;
         }
         case scm::eOperation::RemoveUpsidedownCarCheck:
-            if (!IsVehicleValid(h))
-                return false;
+            // Like LCS RemoveCarFromCheck, SA 0191 searches six entries by
+            // handle (0x463910). Early cleanup can precede vehicle creation.
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_UPSIDEDOWN_CAR_CHECK, h);
             break;
         case scm::eOperation::UnknownCarDoorCommand2714:
@@ -116,6 +139,12 @@ namespace stories
                                           cz * cx * cy - sz * sx * sy);
             break;
         }
+        case scm::eOperation::RemoveCarBoot:
+            if (!IsVehicleValid(h))
+                return false;
+            // SA boot index 1. Remove it without spawning a loose door.
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_POP_CAR_DOOR, h, 1, 1);
+            break;
         case scm::eOperation::DamageCarBoot:
             if (!IsVehicleValid(h))
                 return false;
@@ -201,16 +230,16 @@ namespace stories
             if (!a[1].ptr)
                 return false;
             int other = -1;
-            if (auto hit = m_Vehicles.m_LastCollision.extract(h))
+            if (IsLcs())
+                other = m_Vehicles.ConsumeDamageVehicle(m_ScriptEngine, h);
+            else if (auto hit = m_Vehicles.m_LastCollision.extract(h))
             {
                 if (IsVehicleValid(h) &&
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, hit.mapped()))
-                {
                     other = hit.mapped();
-                    if (!m_Vehicles.m_Cars.Contains(other))
-                        m_Vehicles.m_Cars.Register(other, 0);
-                }
             }
+            if (other > 0 && !m_Vehicles.m_Cars.Contains(other))
+                m_Vehicles.m_Cars.Register(other, 0);
             a[1].Set(other);
             break;
         }
@@ -225,6 +254,30 @@ namespace stories
             *reinterpret_cast<CVector*>(car + field) = xyz(1) * .02f;
             break;
         }
+        case scm::eOperation::SetTankDetonateCars:
+        {
+            using namespace sa::addr;
+            auto* car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(h) : nullptr;
+            if (!car || *reinterpret_cast<const int*>(car + VehicleType) != 0)
+                return false;
+            // US 0x6AF145 requires this bit before checking the contact list.
+            if (I(1))
+            {
+                car[AutomobileFlags] |= TankExplodesCars;
+                m_Vehicles.m_TankDetonators.insert(h);
+            }
+            else
+            {
+                car[AutomobileFlags] &= ~TankExplodesCars;
+                m_Vehicles.m_TankDetonators.erase(h);
+            }
+            break;
+        }
+        case scm::eOperation::SetCarRandomRouteSeed:
+            if (!IsVehicleValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_RANDOM_ROUTE_SEED, h, I(1));
+            break;
         case scm::eOperation::SetCarDrivingStyle:
             if (!(IsVehicleValid(h)))
                 return false;
@@ -248,6 +301,17 @@ namespace stories
                 auto point = xyz(1);
                 if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
                     return false;
+                // SA CHeli::BlowUpCar first selects MISSION_HELI_CRASH_AND_BURN.
+                // Reissuing FlyToCoors before impact would reset both the mission
+                // and status every frame, preventing SA from completing the crash.
+                constexpr u8 crashAndBurn = 58;
+                if (car[sa::addr::VehicleCarMission] == crashAndBurn ||
+                    (car[sa::addr::EntityTypeOffset] >> 3) == sa::addr::StatusWrecked)
+                {
+                    if (auto it = m_Vehicles.m_Routes.find(h); it != m_Vehicles.m_Routes.end())
+                        it->second.flight.reset();
+                    break;
+                }
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_HELI_GOTO_COORDS, h, point.x, point.y, point.z, point.z,
                                               point.z);
                 car[sa::addr::VehicleCruiseSpeed] = static_cast<u8>(I(4));
@@ -533,23 +597,27 @@ namespace stories
         case scm::eOperation::StartScriptFire:
             if (!a.at(3).ptr)
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_START_SCRIPT_FIRE, F(0), F(1), F(2), 0, 1,
-                                          sa::tScriptOutput{0});
-            a[3].Set(m_ScriptEngine.GetResult());
-            if (m_ScriptEngine.GetResult() != -1)
-                m_Fires.Register(m_ScriptEngine.GetResult(), t.m_nOwnerId);
+            {
+                const auto pos = IsVcs() ? ResolveScriptGround(xyz(0)) : xyz(0);
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_START_SCRIPT_FIRE, pos.x, pos.y, pos.z, 0, 1,
+                                              sa::tScriptOutput{0});
+                saveFire(3);
+            }
             break;
         case scm::eOperation::IsScriptFireExtinguished:
-            test(!m_Fires.Contains(h) ||
-                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_SCRIPT_FIRE_EXTINGUISHED, h));
+        {
+            const int ref = nativeFire(h);
+            test(!m_Fires.Contains(ref) ||
+                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_SCRIPT_FIRE_EXTINGUISHED, ref));
             break;
+        }
         case scm::eOperation::RemoveAllScriptFires:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_ALL_SCRIPT_FIRES);
             m_Fires = {};
             break;
         case scm::eOperation::CreateCharAsPassenger:
         {
-            const int model = m_ModelInfo.GetModelId(I(2));
+            const int model = ResolveScriptModel(I(2));
             if (!IsVehicleValid(h) || !a.at(4).ptr || model <= 0)
                 return false;
             CStreaming::CModelRequest request(m_ScriptEngine, model, !IsVcs());
@@ -557,12 +625,12 @@ namespace stories
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR_AS_PASSENGER, h, m_Zones.PedType(I(1), I(2)),
                                           model, I(3), sa::tScriptOutput{0});
-            savePed(4);
+            savePed(4, model);
             break;
         }
         case scm::eOperation::HasCarBeenDamagedByWeapon:
         {
-            int weapon = I(1) < 0 ? I(1) : CWeapon::DamageType(I(1));
+            int weapon = I(1) < 0 ? I(1) : CWeapon::DamageType(I(1), IsLcs());
             if (weapon < 0 && I(1) >= 0)
                 return false;
             test(IsVehicleValid(h) &&
@@ -577,6 +645,14 @@ namespace stories
         case scm::eOperation::IsCarDead:
             test(!IsVehicleValid(h) || m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, h));
             break;
+        case scm::eOperation::IsCarDriverBeingJacked:
+        {
+            // SLUS-21423 0x24FEC0 reads CVehicle::bIsBeingCarJacked.
+            const auto* car = IsVehicleValid(h) ? reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h) : nullptr;
+            test(car && (*reinterpret_cast<const u32*>(car + sa::addr::VehicleControlFlags) &
+                         sa::addr::VehicleBeingCarJacked));
+            break;
+        }
         case scm::eOperation::IsCarUpright:
         {
             // SLUS-21590 003D25C8 and SA 1.0 0047E500 both test the up vector's Z >= 0.
@@ -638,6 +714,65 @@ namespace stories
             flags = u8((flags & ~sa::addr::BikeOnSideStand) | ((I(1) & 1) ? sa::addr::BikeOnSideStand : 0u));
             break;
         }
+        case scm::eOperation::SetCarIsReward:
+        {
+            // SA garages exclude mission vehicles. Use the parked category for
+            // prizes and let CVehicle update both population counters.
+            auto* car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h);
+            if (!car || !IsVehicleValid(h))
+                return false;
+            constexpr u8 mission = 2, parked = 3;
+            if (car[sa::addr::VehicleCreatedBy] == (I(1) ? mission : parked))
+                reinterpret_cast<void(__thiscall*)(void*, u8)>(sa::addr::SetVehicleCreatedBy)(
+                    car, I(1) ? parked : mission);
+            break;
+        }
+        case scm::eOperation::GiveRemoteControlledCarToPlayer:
+        {
+            if (!IsScriptPlayer(h) || !a[5].ptr)
+                return false;
+            // SLUS-21423 0x110E18 supplies MI_RCBANDIT to the factory.
+            constexpr int bandit = 169;
+            if (m_nRemoteCar >= 0)
+                RestoreRemoteDetonation();
+            auto spawn = d;
+            spawn.operation = scm::eOperation::CreateCar;
+            scm::SCRIPT_VAR handle;
+            spawn.args = {{scm::SCRIPT_VAR(bandit)}, a[1], a[2], a[3], {{}, &handle}};
+            if (!ProcessVehicleCommands(t, spawn))
+                return false;
+            const int remote = handle.AsInt();
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, remote, F(4));
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_TAKE_REMOTE_CONTROL_OF_CAR, m_Player.m_nPlayer, remote);
+            if (GetRemoteVehicle() != remote)
+                return false;
+            a[5].Set(handle);
+            m_nRemoteCar = remote;
+            m_nRemoteOwner = t.m_nOwnerId;
+            m_bPreviousDisableDetonation = *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonation);
+            m_bPreviousDisableContact = *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonationOnContact);
+            break;
+        }
+        case scm::eOperation::IsPlayerInRemoteMode:
+            test(IsScriptPlayer(h) && GetRemoteVehicle() >= 0);
+            break;
+        case scm::eOperation::SetEnableRcDetonate:
+        case scm::eOperation::SetEnableRcDetonateOnContact:
+            if (m_nRemoteCar < 0)
+                return false;
+            *reinterpret_cast<bool*>(d.operation == scm::eOperation::SetEnableRcDetonate
+                                         ? sa::addr::DisableRemoteDetonation
+                                         : sa::addr::DisableRemoteDetonationOnContact) = !h;
+            break;
+        case scm::eOperation::BlowUpRcBuggy:
+            if (m_nRemoteCar >= 0 && GetRemoteVehicle() == m_nRemoteCar)
+                reinterpret_cast<void(__cdecl*)(bool)>(sa::addr::TakeRemoteControlledCarFromPlayer)(true);
+            break;
+        case scm::eOperation::RemoveRcBuggy:
+        case scm::eOperation::CancelRemoteMode:
+            RestoreRemoteDetonation();
+            break;
+        case scm::eOperation::OverrideCarRemoteControl:
         case scm::eOperation::UnknownCommand5271:
         {
             // SLUS 0x2D5188 takes control of an existing vehicle. SA 0715
@@ -650,6 +785,8 @@ namespace stories
             constexpr int heli = 3, plane = 4, firstPerson = 16, chase = 18;
             const int view = type == heli || type == plane ? chase : firstPerson;
             m_Camera.CancelPan();
+            if (!IsVcs() && m_nRemoteCar >= 0 && m_nRemoteCar != h)
+                RestoreRemoteDetonation();
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_TAKE_REMOTE_CONTROL_OF_CAR, m_Player.m_nPlayer, h);
             if (*reinterpret_cast<void**>(sa::addr::RemoteVehicle) != car)
                 return false;
@@ -657,10 +794,30 @@ namespace stories
             // VCS 03A7 only transfers control. Leave the pad available to SCM.
             auto& disabled = *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonation);
             if (m_nRemoteCar < 0)
+            {
                 m_bPreviousDisableDetonation = disabled;
+                m_bPreviousDisableContact = *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonationOnContact);
+            }
             m_nRemoteCar = h;
             m_nRemoteOwner = t.m_nOwnerId;
             disabled = true;
+            if (!IsVcs())
+            {
+                // The original LCS remote is released explicitly. Protect
+                // the vehicle containing the player, not the remote target.
+                m_Vehicles.m_Cars.Register(h, 0);
+                if (m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, m_Player.m_nActor))
+                {
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, m_Player.m_nActor,
+                                                  sa::tScriptOutput{0});
+                    const int driverCar = m_ScriptEngine.GetResult();
+                    if (driverCar != h && driverCar >= 0)
+                    {
+                        m_nProtectedDriverCar = driverCar;
+                        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_CAN_BE_DAMAGED, driverCar, 0);
+                    }
+                }
+            }
             reinterpret_cast<void(__thiscall*)(void*, void*, int, int, int)>(sa::addr::TakeCameraControl)(
                 reinterpret_cast<void*>(sa::addr::TheCamera), car, view, I(1) ? 1 : 2, 1);
             break;
@@ -827,13 +984,11 @@ namespace stories
                                               ? sa::COMMAND_START_CHAR_FIRE
                                               : sa::COMMAND_START_CAR_FIRE,
                                           h, sa::tScriptOutput{0});
-            a[1].Set(m_ScriptEngine.GetResult());
-            if (m_ScriptEngine.GetResult() != -1)
-                m_Fires.Register(m_ScriptEngine.GetResult(), t.m_nOwnerId);
+            saveFire(1);
             break;
         case scm::eOperation::RemoveScriptFire:
-            if (m_Fires.Remove(h))
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_SCRIPT_FIRE, h);
+            if (const auto ref = nativeFire(h); m_Fires.Remove(ref))
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_SCRIPT_FIRE, ref);
             break;
 
         case scm::eOperation::IsCarOnFire:
@@ -873,6 +1028,7 @@ namespace stories
             }
             m_Vehicles.m_Routes.erase(h);
             m_Vehicles.m_Boats.erase(h);
+            m_Vehicles.m_TankDetonators.erase(h);
             m_Vehicles.m_HealthLimits.erase(h);
             break;
         case scm::eOperation::CreateCar:
@@ -931,6 +1087,7 @@ namespace stories
                 RestoreRemoteDetonation();
             m_Vehicles.m_HealthLimits.erase(h);
             m_Vehicles.m_Boats.erase(h);
+            m_Vehicles.m_TankDetonators.erase(h);
             m_Vehicles.m_Released.erase(h);
             m_Vehicles.m_Routes.erase(h);
             m_Winch.Remove(*this, h);
@@ -1003,7 +1160,7 @@ namespace stories
             break;
         case scm::eOperation::CreateCharInsideCar:
         {
-            const int model = m_ModelInfo.GetModelId(I(2));
+            const int model = ResolveScriptModel(I(2));
             if (!IsVehicleValid(h) || !a.at(3).ptr || model <= 0)
                 return false;
             CStreaming::CModelRequest request(m_ScriptEngine, model, !IsVcs());
@@ -1011,7 +1168,18 @@ namespace stories
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CREATE_CHAR_INSIDE_CAR, h, m_Zones.PedType(I(1), I(2)),
                                           model, sa::tScriptOutput{0});
-            savePed(3);
+            savePed(3, model);
+            // LCS CREATE_CHAR_INSIDE_CAR starts the road autopilot. Subsequent
+            // commands can change its speed and style without setting a mission.
+            if (IsLcs())
+            {
+                auto* car = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(h);
+                if (car && *reinterpret_cast<void**>(car + sa::addr::VehicleDriver))
+                {
+                    car[sa::addr::VehicleControlFlags] |= 0x10;
+                    m_Vehicles.StartCruise(*this, h);
+                }
+            }
             break;
         }
         case scm::eOperation::GetOffsetFromCarInWorldCoords:

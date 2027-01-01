@@ -1,4 +1,4 @@
-# Stories element bindings
+# San Andreas Stories Runtime element bindings
 
 This work connects source identities to the existing single-player adapter. The two titles share one ASI. Only the selected title places its world. Both mount the stock SA model catalog. Stock placements stay out of the selected world. Individual PS2 behavior still needs verification.
 
@@ -49,6 +49,52 @@ The [vehicle installer](../tools/Installer/vehicle_slots.py) retains SA's 212 ve
 
 The assisted test creates JETSKI 22233, VCS DINGHY 22247, SA DINGHY 473 and SA BAGBOXA 606 in one pool. The trailer is frozen in this offshore test. This exercises four live models. The remaining VCS vehicles have offline registration checks. The separate switch probe covers both titles and checks stock pedestrian and weapon isolation.
 
+The ASI binds vehicle functions when a title becomes active and clears them on unmount. SA control, moving collision, attachments, camera and weapon dispatch use the active vehicle role. Model streaming, rendering and the script element keep the independent slot. The native converter prepares moving frames and collision surfaces for the forklift and bulldozer. Older vehicle archives pass through the same conversion in memory during streaming.
+
+For a forklift check, lower the forks fully, drive under a crate and raise them. The default SA keys are Num 2 or End to lower and Num 8 or Delete to raise. Check the object position, attachment, unloading and next pickup in the original script. A successful model load alone cannot verify those interactions.
+
+## Police vehicles and drive-by shooting
+
+The fifth SA police streaming entry is independent of the four regional patrol cars. The runtime resolves its vehicle role against the mounted bindings and reuses the regional officer. VCS supplies a police bike. LCS keeps its own patrol car in that rotation. In both games the SA police occupant dispatch uses the vehicle role and preserves the extended streaming slot.
+
+SA 1.0 US `CCarCtrl::CreatePoliceChase` calls `CCarAI::AddPoliceCarOccupants` before assigning the pursuit task. An unrecognized extended model used to bypass the driver branch. The pursuit setup checks both drivers and the police driver's intelligence before creating the task. If setup fails, it removes only the new pursuer and returns through the native failed-creation path.
+
+For the driver, SA evaluates input, camera, animation, ammunition and gunfire via `CVehicle::DoDriveByShootings` and `CWeapon::FireFromCar`. Stories weapon elements supply their firing parameters. Passenger scripts use SA `TASK_DRIVE_BY` with Stories targeting and burst timing. The radio switch probe checks eight patrol crews per leg. The optional `-stories-driveby-test` argument on a VCS smoke run applies in-process left, right and fire input after the normal streaming scan and checks ammunition consumption. The probe locks its temporary car to prevent nearby pedestrians from dragging the driver out between bursts. Both are assisted component tests.
+
+## Weapon tables and HUD
+
+| US PS2 build | Disc resource | Pair load | Active lookup | Rows |
+| --- | --- | --- | --- | --- |
+| SLUS_214.23 | `CHK/PS2/GAME.DTZ` + 0xBC | 0x104834 | 0x34F2F0 | 37 |
+| SLUS_215.90 | `PS2/GAME.DTZ` + 0xC0 | 0x3324F4 | 0x407120 | 40 |
+
+Both lookups use the second pointer and a 0x70-byte stride. The LCS
+decoder names this export `data/weapon_multi.dat`. The manifest selects
+that file for the unchanged legacy export. An explicit replacement keeps
+its own path. Nine LCS rows differ between the two tables. VCS exports
+the active table directly as `data/weapon.dat`.
+
+The two titles use the SA weapon and ammunition callbacks. The visible
+border fits the clock and health bar edges using the mounted raster's
+alpha bounds. SA still draws the text, bars and ammunition count. The LCS
+weapon dictionary uses the source name in `data/full/bindings.tsv`.
+VCS uses the converted icon alias in the title's own TXD. The ASI
+publishes LCS `fist` and `gren_rem` from the original HUD dictionary
+in `.install/source/weapon-hud-v1.txd` when the disc is available.
+
+SA supplies native actions and animation. The weapon element records
+the title, actor, inventory slot and source ID. Gang loadouts translate
+both script operands into the SA gang table and restore it on unload.
+Scripted pickups and NPC drops use the title's weapon model and retain
+the SA pickup action. The stock SA model records remain independent.
+
+For an assisted check, set `STORIES_WEAPON_TEST=1` and
+`STORIES_EXIT_TEST=1` and run `.\run.ps1 -Build -SwitchTest LCS -BackgroundTest`.
+Check `WEAPON CHECK`, `DROP ped=` and `HUD weapon` in the sandbox host log.
+The probe skips opening scenes by input, streams the supported inventory,
+equips a test NPC and player, kills the test NPC and moves the player
+onto its drop. The probe does not establish mission completion.
+
 ## Pickup models
 
 Both games resolve pickup visuals and native effects through `CModelInfo`. LCS maps five source slots from its object bindings. The VCS converter resolves `INFO`, `HEALTH`, `BODYARMOUR`, `BRIBE`, `KILLFRENZY` and `PICKUPSAVE` through the disc model table. Numeric and named script references share one visual ID per source. The installer keeps them in the Baxter IMG and publishes the object table through `#STORIES OBJECTS`. The optional upgrade above extends a generated package using its local US ISO. It stages a replacement archive and lists under separate paths, then publishes `gta.dat` last. It does not add an IMG bank.
@@ -69,6 +115,12 @@ The special blocks can overlap. Handling records and sound rows count source dat
 The active title selects `data/vehaudio.dat` and either `audio/sfx/lcs_vehicles` or `audio/sfx/VCS`. The audio adapter resolves the vehicle source and the specific playing voice. Shared vehicle slots require a live source binding. Each bank keeps its PCM storage across world changes while an SA channel may still hold a pointer. SA supplies the audio event timing, position, pitch modulation and unmapped layers. Headerless LCS engine recordings use estimated base rates. For a loop beyond the signed 16-bit channel limit, the adapter averages adjacent PCM pairs and scales the playback rate and loop offset in the channel copy. The original bank stays intact. The bank counts include shared effects and do not measure playback coverage.
 
 Run `ninja verify-vehicle-profiles` with both sandbox packages and local discs available. It compares converted dynamics, settings and PCM files byte for byte, loads the stock handling templates, checks every transmission and counts the special blocks. For a live switch test, set `STORIES_ELEMENT_TEST=1`, run `.\run.ps1 -Build -SwitchTest LCS` and check the resulting PID with `python -B -m tools.Validation.check_element_pairs <pid>`. Review `DYNAMICS` and `SFX PS2` entries in the matching host log for binding and channel submission. Matching samples still need listening tests against the same disc and driving state.
+
+### Explosion audio
+
+The SA explosion bank occupies hardware slot 4. Its fire loop uses sound 0. Sounds 1 to 4 comprise the stereo and three positional explosion layers. The adapter preserves SA attenuation and mix timing while substituting the active title's decoded mono PCM. The VCS bank uses samples 137 to 139. LCS SDT entries 166 to 168 occupy converted slots 165 to 167 because bank zero omits headerless entry 22.
+
+Set `STORIES_BLAST_TEST=1` for a sandbox title-switch probe. Check each leg for `BLAST TEST` types 6 and 4 and for successful `SFX PS2 slot=4` submissions in the title's bank. Check a mission explosion separately. Channel submission verifies the PCM route. It cannot establish speaker volume or an exact match to the console mix.
 
 ### PS2 collision, wheels and doors
 

@@ -16,9 +16,11 @@ namespace stories::debug
     public:
         void Register(CDebugMenu& menu);
         void Process(CDebugMenu& menu);
-        void Update(CDebugMenu& menu, unsigned dt);
+        void Update(CDebugMenu& menu);
         void Shutdown();
+        void ProtectTestPlayer(CWorld& world, int remote);
         void ScriptSetWantedLimit();
+        void AdvanceFlight(CWorld& world, float dtMs);
         void FilterPad(bool focused, bool typing);
         void SetFlightInput(CVector axes, bool fast, bool slow);
         bool Flying() const
@@ -65,15 +67,16 @@ namespace stories::debug
         {
             int handle = -1;
             u32 physical = 0, control = 0, entity = 0;
+            bool protectedPlayer = false;
         } m_Player, m_Vehicle;
         void RestoreFrame();
-        void Protect(CWorld& world, int actor);
+        void ProtectVehicle(int handle);
+        void Protect(CWorld& world, int actor, bool playerOnly = false);
         bool m_bGod = false;
 
         int m_nFlyingPed = -1;
-        CVector m_FlightPosition{}, m_FlightInput{};
+        CVector m_FlightPosition{}, m_FlightInput{}, m_FlightVelocity{};
         CVector m_Forward{0.f, 1.f, 0.f};
-        void Fly(CWorld& world, unsigned dt);
         void StopFlight();
     };
 } // namespace stories::debug

@@ -64,7 +64,7 @@ extern "C" __declspec(dllexport) void GetPluginData(modloader_plugin_t* p)
     p->extable = extensions;
     p->extable_len = 2;
     p->priority = 1; // Handler search in Mod Loader 0.3.7 visits lower numbers first.
-    p->GetAuthor = [](modloader_plugin_t*) { return "SALF Stories extension"; };
+    p->GetAuthor = [](modloader_plugin_t*) { return "San Andreas Stories Runtime"; };
     p->GetVersion = [](modloader_plugin_t*) { return "1.0"; };
     p->GetBehaviour = classify;
     p->OnStartup = [](modloader_plugin_t*) { return 0; };

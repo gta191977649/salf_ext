@@ -1,5 +1,6 @@
 #include "World/World.h"
 #include "Animation/AnimMgr.h"
+#include "Animation/AnimBlendAssociation.h"
 #include "Core/GameResources.h"
 #include "Platform/SA/PedRender.h"
 #include "Platform/SA/PedDamage.h"
@@ -11,7 +12,8 @@ namespace stories
     {
         // LCS AssocGroupId to the corresponding SA pedestrian movement styles.
         constexpr std::pair<int, int> LibertyMoveGroups[] = {
-            {0, 0}, {38, 119}, {39, 120}, {40, 121}, {41, 122}, {42, 124}, {43, 123}, {44, 125},
+            {0, 0}, {31, 54}, {32, 57}, {34, 60}, {35, 63}, {36, 66}, {52, 137},
+            {38, 119}, {39, 120}, {40, 121}, {41, 122}, {42, 124}, {43, 123}, {44, 125},
             {45, 129}, {46, 130}, {47, 131}, {48, 132}, {49, 135}, {50, 134}, {51, 136}, {53, 138}};
 
         int LibertyMoveGroup(int group, bool toHost)
@@ -40,6 +42,69 @@ namespace stories
         };
         switch (d.operation)
         {
+        case scm::eOperation::AddRoutePoint:
+        {
+            size_t count = 0;
+            for (const auto& [id, route] : m_Peds.m_Routes)
+                count += route.points.size();
+            if (count >= 200)
+                return false;
+            auto& route = m_Peds.m_Routes[h];
+            route.owner = t.m_nOwnerId;
+            route.points.push_back(xyz(1));
+            break;
+        }
+        case scm::eOperation::ClearRoute:
+            m_Peds.m_Routes.erase(h);
+            break;
+        case scm::eOperation::SetCharObjFollowRoute:
+        {
+            const auto route = m_Peds.m_Routes.find(I(1));
+            if (!IsPedValid(h) || route == m_Peds.m_Routes.end() || route->second.points.size() < 2 ||
+                I(2) < 1 || I(2) > 3)
+                return false;
+            auto& state = m_Peds.m_State[h];
+            if (state.routeId == I(1) && state.routeMode == I(2))
+                break;
+            state.ClearMovement();
+            state.routeId = I(1);
+            state.routeMode = I(2);
+            state.routePoint = state.routeStep = 1;
+            state.attackTarget = state.goToTarget = -1;
+            break;
+        }
+        case scm::eOperation::AddPedsInAreaToColl:
+        {
+            const auto z = reinterpret_cast<float(__cdecl*)(float, float)>(sa::addr::FindGroundZForCoord)(F(0), F(1));
+            a[3].Set(m_Peds.CollectAreaPeds({F(0), F(1), z}, F(2), t.m_nOwnerId));
+            break;
+        }
+        case scm::eOperation::SetCollObjFleeOnFootTillSafe:
+        case scm::eOperation::SetCollObjFleeCharOnFootAlways:
+        case scm::eOperation::SetCollObjFleeCharOnFootTillSafe:
+            if (d.operation != scm::eOperation::SetCollObjFleeOnFootTillSafe && !IsPedValid(I(1)))
+                return false;
+            for (auto& member : m_Peds.m_AreaMembers)
+            {
+                if (member.group != h || member.ped < 0)
+                    continue;
+                if (!m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, member.ped))
+                {
+                    member = {};
+                    continue;
+                }
+                member.fleePoint = d.operation == scm::eOperation::SetCollObjFleeOnFootTillSafe;
+                member.fleeAlways = d.operation == scm::eOperation::SetCollObjFleeCharOnFootAlways;
+                member.fleeTarget = member.fleePoint ? -1 : I(1);
+                if (m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, member.ped))
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_LEAVE_ANY_CAR, member.ped);
+            }
+            break;
+        case scm::eOperation::ClearColl:
+            for (auto& member : m_Peds.m_AreaMembers)
+                if (member.group == h)
+                    member = {};
+            break;
         case scm::eOperation::IsCharPedType:
         {
             if (!IsPedValid(h))
@@ -65,7 +130,8 @@ namespace stories
                 else if (IsPedValid(state.driveByTarget))
                     target = state.driveByTarget;
             }
-            a[1].Set(target);
+            // LCS returns a null pool reference when the threat is not a character.
+            a[1].Set(IsLcs() && target < 0 ? 0 : target);
             break;
         }
         case scm::eOperation::IsCharStuck:
@@ -130,8 +196,12 @@ namespace stories
         case scm::eOperation::HasCharBeenPhotographed:
             if (!IsPedValid(h))
                 return false;
-            // SA 0x48BB50 and SLUS 0x4197D8 consume this ped's flag on a positive read.
-            test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_CHAR_BEEN_PHOTOGRAPHED, h));
+            // Both engines consume the per-ped result. LCS records its own
+            // projection and sight test at the instant of the native shutter.
+            if (IsLcs())
+                test(m_PhotographedPeds.erase(h) != 0);
+            else
+                test(m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_CHAR_BEEN_PHOTOGRAPHED, h));
             break;
         case scm::eOperation::UnknownCharCheckCommand3553:
         {
@@ -216,7 +286,7 @@ namespace stories
             break;
         case scm::eOperation::IsCharModel:
         {
-            const int model = m_ModelInfo.GetModelId(I(1));
+            const int model = ResolveScriptModel(I(1));
             if (model < 0)
                 return false;
             test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_MODEL, h, model));
@@ -275,7 +345,7 @@ namespace stories
         }
         case scm::eOperation::SetCharAsPlayerFriend:
         {
-            if (!IsPedValid(h) || I(1) != m_Player.m_nActor || !IsPedValid(I(1)))
+            if (!IsPedValid(h) || !IsScriptPlayer(I(1)) || !IsPedValid(m_Player.m_nActor))
                 return false;
             auto& flags = m_Peds.m_State[h].pedFlags[1];
             constexpr uint64_t friendly = 1ull << 28;
@@ -338,7 +408,37 @@ namespace stories
                 return false;
             m_Peds.m_State[h].speechProfile = I(1);
             break;
+        case scm::eOperation::IsCharMale:
+            test(IsPedValid(h) && m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_MALE, h));
+            break;
+        case scm::eOperation::SetCharIsChrisCriminal:
+            if (!IsPedValid(h))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_IS_CHRIS_CRIMINAL, h, I(1));
+            break;
+        case scm::eOperation::GetNumberOfFollowers:
+        {
+            if (!a[1].ptr || !IsPedValid(h))
+                return false;
+            int total = 0;
+            for (const auto& [ped, state] : m_Peds.m_State)
+                if (state.leader == h && IsPedValid(ped))
+                    ++total;
+            a[1].Set(total);
+            break;
+        }
+        case scm::eOperation::IsCharLeavingVehicleToDie:
+        {
+            using namespace sa::addr;
+            auto* ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(h);
+            auto* intel = ped ? *reinterpret_cast<u8**>(ped + PedIntelligence) : nullptr;
+            constexpr int leaveCarAndDie = 705;
+            test(intel && reinterpret_cast<void*(__thiscall*)(void*, int)>(FindActiveTaskByType)(
+                              intel + IntelligenceTaskManager, leaveCarAndDie));
+            break;
+        }
         case scm::eOperation::GetRandomCharOfSpecifiedModelInArea3d:
+        case scm::eOperation::GetRandomCharInZone:
         case scm::eOperation::VcsGetRandomCharInArea:
         case scm::eOperation::VcsGetRandomCharInArea7472:
         case scm::eOperation::GetRandomCharInAreaNoChecks:
@@ -347,11 +447,12 @@ namespace stories
             const bool specified = d.operation == scm::eOperation::GetRandomCharOfSpecifiedModelInArea3d;
             if (!pool || !a.back().ptr)
                 return false;
-            const bool byType = d.operation == scm::eOperation::VcsGetRandomCharInArea;
+            const bool zone = d.operation == scm::eOperation::GetRandomCharInZone;
+            const bool byType = zone || d.operation == scm::eOperation::VcsGetRandomCharInArea;
             // 41BD68 keeps the height filter and ownership change of 415AE8,
             // but omits the three category masks and previous-result filter.
             const bool nearby = byType || d.operation == scm::eOperation::VcsGetRandomCharInArea7472;
-            if (nearby && (!IsPedValid(m_Player.m_nActor) || a.size() != (byType ? 8u : 5u)))
+            if (nearby && (!IsPedValid(m_Player.m_nActor) || a.size() != (byType && !zone ? 8u : 5u)))
                 return false;
             const float level = nearby ? GetPosition(m_Player.m_nActor).z : 0.f;
             const int first = specified ? m_ModelInfo.GetModelId(I(6)) : -1;
@@ -384,11 +485,18 @@ namespace stories
                     const int type = m_ScriptEngine.GetResult();
                     // 0x25B668 groups civilians, gangs and criminal/prostitute.
                     // SA has two extra ped types before the last group.
-                    if (!(((type == 4 || type == 5) && I(4)) || ((type >= 7 && type <= 15) && I(5)) ||
-                          ((type == 20 || type == 22) && I(6))))
+                    const int mask = zone ? 1 : 4;
+                    if (!(((type == 4 || type == 5) && I(mask)) || ((type >= 7 && type <= 15) && I(mask + 1)) ||
+                          ((type == 20 || type == 22) && I(mask + 2))))
                         continue;
                 }
-                if (specified)
+                if (zone)
+                {
+                    if (!reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::IsPedInControl)(ptr) ||
+                        !m_Zones.InZone(a[0].val.str, GetPosition(ped)))
+                        continue;
+                }
+                else if (specified)
                 {
                     // SLUS-21590 0x41C97C accepts either model before testing the box.
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_MODEL, ped, sa::tScriptOutput{0});
@@ -464,6 +572,12 @@ namespace stories
             state.leader = state.followTask = -1;
             break;
         }
+        case scm::eOperation::IsCharInCharsGroup:
+            // UpdateFromLeader separates followers beyond 30 world units.
+            test(IsPedValid(h) && IsPedValid(I(1)) && m_Peds.m_State[h].leader == I(1) &&
+                 !(m_Peds.m_State[h].pedFlags[1] & (1ull << 25)) &&
+                 (GetPosition(h) - GetPosition(I(1))).GetLength() <= 30.f);
+            break;
         case scm::eOperation::CharInRangeOfPlayer:
             // SLUS 0041648C compares the ped's leader pointer and a detached bit.
             test(IsPedValid(h) && IsScriptPlayer(I(1)) && m_Peds.m_State[h].leader == m_Player.m_nActor &&
@@ -561,12 +675,31 @@ namespace stories
         {
             if (!IsPedValid(h))
                 return false;
-            // SLUS 0x41C6EC samples four ground points with the script's maximum
-            // height change. SA CPedGeometryAnalyser returns a reason, not a bool.
+            // SLUS-21423 0x17BDE8 and SLUS-21590 0x199600 probe at the lower
+            // endpoint, with up to four samples. SA returns a reason code.
             using CheckPath = unsigned(__cdecl*)(const CVector&, const CVector&, float, int);
-            constexpr unsigned clear = 4;
+            constexpr unsigned blockedSight = 1, clear = 4;
             const auto check = reinterpret_cast<CheckPath>(sa::addr::IsWanderPathClear);
-            test(check(GetPosition(h), xyz(1), F(4), 4) == clear);
+            const auto start = GetPosition(h);
+            auto target = xyz(1);
+            auto result = check(start, target, F(4), 4);
+            // SA can hit the supporting triangle along an exactly coplanar
+            // ray. Retry one compressed COL vertex unit above a confirmed
+            // floor, preserving the wall, water, drop and height checks.
+            if (result == blockedSight && target.z < start.z)
+            {
+                constexpr float unit = 1.f / 128.f;
+                bool hit = false;
+                using Ground = float(__cdecl*)(float, float, float, bool*, u8**);
+                const float floor = reinterpret_cast<Ground>(sa::addr::FindGroundZFor3DCoord)(
+                    target.x, target.y, target.z + unit, &hit, nullptr);
+                if (hit && std::abs(floor - target.z) < unit)
+                {
+                    target.z = std::min(start.z, floor + unit);
+                    result = check(start, target, F(4), 4);
+                }
+            }
+            test(result == clear);
             break;
         }
         case scm::eOperation::SetCharObjDestroyObject:
@@ -649,6 +782,20 @@ namespace stories
             else
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_SMART_FLEE_POINT, h, point.x, point.y, point.z,
                                               60.f, -1);
+            break;
+        }
+        case scm::eOperation::SetCharObjFollowCharInFormation:
+        {
+            if (!IsPedValid(h) || !IsPedValid(I(1)) || I(2) < 0 || I(2) > 8)
+                return false;
+            auto& state = m_Peds.m_State[h];
+            if (state.formationTarget == I(1) && state.formation == I(2))
+                break;
+            state.ClearMovement();
+            state.attackTarget = state.goToTarget = -1;
+            state.formationTarget = I(1);
+            state.formation = I(2);
+            state.nextFormation = 0;
             break;
         }
         case scm::eOperation::SetCharObjGotoCharOnFoot:
@@ -751,8 +898,26 @@ namespace stories
             m_Peds.m_nThreatRange = std::max(1, int(F(0)));
             break;
         case scm::eOperation::IsPlayerWearing:
-            test(IsScriptPlayer(h) && !_stricmp(m_Player.m_Outfit.c_str(), a[1].val.str.c_str()));
+        {
+            if (!IsLcs())
+            {
+                test(IsScriptPlayer(h) && !_stricmp(m_Player.m_Outfit.c_str(), a[1].val.str.c_str()));
+                break;
+            }
+            // LCS 0505 compares the current ped model. 0663 saves a separate
+            // outfit for restoration and can still name the previous clothes.
+            const auto& name = a.at(1).val.str;
+            const auto outfit = std::find_if(m_OutfitModels.begin(), m_OutfitModels.end(), [&](const auto& item)
+                                             { return !_stricmp(item.first.c_str(), name.c_str()); });
+            if (!IsScriptPlayer(h) || !IsPedValid(m_Player.m_nActor) || outfit == m_OutfitModels.end())
+            {
+                test(false);
+                break;
+            }
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_MODEL, m_Player.m_nActor, sa::tScriptOutput{0});
+            test(m_ScriptEngine.GetResult() == outfit->second);
             break;
+        }
         case scm::eOperation::WantedStarsAreFlashing:
         {
             auto player = *reinterpret_cast<u8**>(sa::addr::PlayerPed);
@@ -781,6 +946,7 @@ namespace stories
         case scm::eOperation::UnknownCharAreaCommand15f2:
         case scm::eOperation::SetCharSearchThreat:
         case scm::eOperation::ClearCharThreatSearch:
+        case scm::eOperation::OverrideCharMoveAnim:
         case scm::eOperation::SetAnimGroupForChar:
         case scm::eOperation::GetAnimGroupFromChar:
         case scm::eOperation::SetCharAnim03fb:
@@ -894,22 +1060,34 @@ namespace stories
                 a[1].Set(scriptGroup);
                 break;
             }
+            case scm::eOperation::OverrideCharMoveAnim:
+                state.overrideMoveGroup = group;
+                flag(state.pedFlags[1], 52, true);
+                break;
             case scm::eOperation::SetAnimGroupForChar:
             {
-                const auto& manager = m_CutsceneMgr.m_Animations;
-                const int target = IsVcs() ? manager.ToHostMoveGroup(I(1)) : LibertyMoveGroup(I(1), true);
-                const bool streamed = target < 0 || !CAnimManager::IsMoveGroupLoaded(target);
-                const int hostGroup = streamed ? manager.ToHostMoveGroup(0) : target;
-                if (hostGroup < 0 || !CAnimManager::IsMoveGroupLoaded(hostGroup) ||
-                    (streamed && !manager.HasMoveClips(I(1))))
+                auto& manager = m_CutsceneMgr.m_Animations;
+                const bool liberty = IsLcs();
+                const int target = liberty ? LibertyMoveGroup(I(1), true) : manager.ToHostMoveGroup(I(1));
+                const bool streamed = liberty ? CAnimManager::LibertyMoveClip(I(1), 0) != nullptr
+                                              : target < 0 || !CAnimManager::IsMoveGroupLoaded(target);
+                const int hostGroup = !liberty && streamed ? manager.ToHostMoveGroup(0) : target;
+                if (hostGroup < 0 || !CAnimManager::IsMoveGroupLoaded(hostGroup))
+                    return false;
+                if (streamed && liberty && !manager.RequestLibertyBlock(ResourcePath("ANIM"), 54, 0))
+                    return false;
+                if (streamed && !manager.HasMoveClips(I(1), liberty))
                     return false;
                 auto clump = *reinterpret_cast<void**>(ped + sa::addr::EntityClump);
-                if (state.streamedMoveGroup >= 0 && !streamed)
-                    manager.UpdateMoveClips(clump, state.streamedMoveGroup, group, hostGroup);
+                if (state.streamedMoveGroup >= 0 && (!streamed || (liberty && state.streamedMoveGroup != I(1))))
+                    manager.UpdateMoveClips(clump, state.streamedMoveGroup, group, liberty, hostGroup);
                 state.streamedMoveGroup = streamed ? I(1) : -1;
                 group = hostGroup;
-                if (streamed)
-                    manager.UpdateMoveClips(clump, I(1), group);
+                state.moveClipMask = streamed ? manager.UpdateMoveClips(clump, I(1), group, liberty) : 0;
+                if (liberty && streamed)
+                    m_Scripts.m_Log << "PED_MOVE actor=" << h << " group=" << I(1) << " host=" << hostGroup
+                                    << " slots=" << state.moveClipMask << "\n";
+                state.overrideMoveGroup = -1;
                 flag(state.pedFlags[1], 52, false);
                 break;
             }
@@ -949,6 +1127,8 @@ namespace stories
                     duration = 5000; // 0x20F0D8 ignores the optional duration for this state.
                 else if (duration < 0 && code != 28)
                     duration = code == 24 ? 25000 + std::rand() % 5000 : 3000;
+                if (!state.waitPose.empty() && state.waitState != code)
+                    state.EndWaitPose(h);
                 if (code)
                 {
                     const int id = waitClip(code);
@@ -963,9 +1143,39 @@ namespace stories
                             return false;
                     }
                     const auto& name = clip->clip;
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_PLAY_ANIM_NON_INTERRUPTABLE, h, name.c_str(),
-                                                  "vcposes", code == 24 ? 128.f : 4.f,
-                                                  int(code == 28 || (clip->flags & 2)), 0, 0, 0, duration);
+                    if (code == 15 || code == 18)
+                    {
+                        // A short cower can be renewed every SCM tick. A new
+                        // non-interruptible task per update starves movement
+                        // when the objective changes. Own the partial pose
+                        // only, leaving the primary and combat tasks intact.
+                        auto clump = *reinterpret_cast<void**>(ped + sa::addr::EntityClump);
+                        if (!clump)
+                            return false;
+                        auto assoc = reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(
+                            sa::addr::GetAssociation)(clump, name.c_str());
+                        if (!assoc)
+                        {
+                            auto block = reinterpret_cast<void*(__cdecl*)(const char*)>(
+                                sa::addr::GetAnimationBlock)("vcposes");
+                            auto animation = block ? reinterpret_cast<void*(__cdecl*)(const char*, void*)>(
+                                sa::addr::GetAnimation)(name.c_str(), block) : nullptr;
+                            if (!animation)
+                                return false;
+                            assoc = reinterpret_cast<tAssociationState*(__cdecl*)(void*, void*, int)>(
+                                sa::addr::AddHierarchyAnimation)(clump, animation, CAnimBlendAssociation::PARTIAL);
+                            if (!assoc)
+                                return false;
+                            assoc->amount = 0.f;
+                        }
+                        assoc->flags &= ~(CAnimBlendAssociation::REMOVE_ON_BLEND | CAnimBlendAssociation::REMOVE_ON_FINISH);
+                        assoc->delta = 4.f;
+                        state.waitPose = name;
+                    }
+                    else
+                        m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_PLAY_ANIM_NON_INTERRUPTABLE, h, name.c_str(),
+                                                      "vcposes", code == 24 ? 128.f : 4.f,
+                                                      int(code == 28 || (clip->flags & 2)), 0, 0, 0, duration);
                 }
                 else if (const int previous = waitClip(state.waitState); previous >= 0)
                 {
@@ -1095,6 +1305,7 @@ namespace stories
         case scm::eOperation::PointCameraAtChar:
         case scm::eOperation::SetCharCantBeDraggedOut:
         case scm::eOperation::SetCharUsePednodeSeek:
+        case scm::eOperation::CharWalkTo:
         case scm::eOperation::SetCharObjRunToCoord:
         case scm::eOperation::SetCharObjSprintToCoord:
         case scm::eOperation::SetCharObjFleeOnFootTillSafe:
@@ -1112,7 +1323,16 @@ namespace stories
             {
             case scm::eOperation::PointCameraAtChar:
                 m_Camera.CancelPan();
-                engine.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_CHAR, h, I(1), I(2));
+                if (IsLcs())
+                {
+                    // SA 0x47C490 substitutes the player's vehicle for the
+                    // player. LCS distinguishes AT_CHAR from AT_PLAYER.
+                    auto* ped = reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetPed)(h);
+                    reinterpret_cast<void(__thiscall*)(void*, void*, int, int, int)>(sa::addr::TakeControl)(
+                        reinterpret_cast<void*>(sa::addr::TheCamera), ped, I(1), I(2), 1);
+                }
+                else
+                    engine.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_CHAR, h, I(1), I(2));
                 break;
             case scm::eOperation::SetCharCantBeDraggedOut:
                 engine.ExecuteCommand(sa::COMMAND_SET_CHAR_CANT_BE_DRAGGED_OUT, h, I(1));
@@ -1120,13 +1340,29 @@ namespace stories
             case scm::eOperation::SetCharUsePednodeSeek:
                 flags = I(1) ? flags | (1u << 30) : flags & ~uint64_t(1u << 30);
                 break;
+            case scm::eOperation::CharWalkTo:
             case scm::eOperation::SetCharObjRunToCoord:
             case scm::eOperation::SetCharObjSprintToCoord:
             {
                 auto& state = m_Peds.m_State[h];
-                state.StartMovement(F(1), F(2));
-                const int speed = d.operation == scm::eOperation::SetCharObjRunToCoord ? 6 : 7;
+                int speed = d.operation == scm::eOperation::SetCharObjSprintToCoord ? 7 : 6;
+                if (d.operation == scm::eOperation::CharWalkTo && !m_Peds.m_Running.contains(h))
+                    speed = 4;
                 const auto position = GetPosition(h);
+                // LCS CPed::SetObjective preserves an active movement task to
+                // the same point. Resubmitting a task each frame restarts SA's
+                // turn and acceleration, especially at a stopped car's door.
+                if (!IsVcs() && state.seekingCoordinate && state.coordinateSpeed == speed &&
+                    state.destination.x == F(1) && state.destination.y == F(2))
+                {
+                    const auto current = state.ShouldUsePathNodes(position) ? sa::COMMAND_TASK_FOLLOW_PATH_NODES_TO_COORD
+                                                                           : sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD;
+                    engine.ExecuteCommand(sa::COMMAND_GET_SCRIPT_TASK_STATUS, h, int(current), sa::tScriptOutput{0});
+                    if (engine.GetResult() != 7)
+                        break;
+                }
+                state.StartMovement(F(1), F(2));
+                state.coordinateSpeed = speed;
                 const auto task = state.ShouldUsePathNodes(position) ? sa::COMMAND_TASK_FOLLOW_PATH_NODES_TO_COORD
                                                                      : sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD;
                 engine.ExecuteCommand(task, h, F(1), F(2), position.z, speed, -1);
@@ -1167,7 +1403,7 @@ namespace stories
         {
             // 0x416328 compares the last damage type. 49 and 50 use the
             // melee and weapon classes in 0x258E60, not inventory slots.
-            const int kind = I(1) < 0 ? I(1) : CWeapon::DamageType(I(1));
+            const int kind = I(1) < 0 ? I(1) : CWeapon::DamageType(I(1), IsLcs());
             if (kind < 0 && I(1) >= 0)
                 return false;
             test(IsPedValid(h) &&
@@ -1263,6 +1499,25 @@ namespace stories
                 if (*reinterpret_cast<const float*>(actor + sa::addr::PedHealth) <= 0.f)
                     break;
                 state.ClearMovement();
+                // A turret cannot pursue a target on foot. Keep the upper
+                // body aiming while the attachment owns its transform.
+                const int slot = actor[sa::addr::PedActiveWeaponSlot];
+                if (IsVcs() && m_Peds.m_Attached.contains(h) && h != m_Player.m_nActor && slot < 13)
+                {
+                    const auto weapon = *reinterpret_cast<int*>(actor + sa::addr::PedWeapons + slot * sa::addr::WeaponSize);
+                    const int source = m_ModelInfo.WeaponSource(h, weapon, slot);
+                    const auto data = m_ModelInfo.m_SourceWeapons.find(source);
+                    if (data != m_ModelInfo.m_SourceWeapons.end() && data->second.fire == 1)
+                    {
+                        if (state.attackTarget != I(1))
+                        {
+                            state.attackTarget = I(1);
+                            state.nextAttack = state.burstEnd = 0;
+                            m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_AIM_GUN_AT_CHAR, h, I(1), -1);
+                        }
+                        break;
+                    }
+                }
                 if (state.attackTarget == I(1))
                 {
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_SCRIPT_TASK_STATUS, h,
@@ -1279,6 +1534,9 @@ namespace stories
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_MAX_HEALTH, h, I(1));
+            // LCS 0630 initializes both fields. SA only changes the ceiling.
+            if (IsLcs())
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_HEALTH, h, I(1));
             break;
         case scm::eOperation::SetCharSuffersCriticalHits:
             if (!IsPedValid(h))
@@ -1326,6 +1584,7 @@ namespace stories
             break;
         }
 
+        case scm::eOperation::SetCharObjGuardSpot:
         case scm::eOperation::SetCharObjGuardArea:
         {
             if (!IsPedValid(h))
@@ -1333,9 +1592,12 @@ namespace stories
             // SLUS 0x10BA10 converts the opposite corners to a circular
             // objective centred on the rectangle, using the larger half-extent.
             auto& state = m_Peds.m_State[h];
-            const CVector centre{(F(1) + F(3)) * .5f, (F(2) + F(4)) * .5f, GetPosition(h).z};
-            const float radius = .5f * std::max(std::abs(F(3) - F(1)), std::abs(F(4) - F(2)));
-            if (state.guardRadius == radius && state.destination.x == centre.x && state.destination.y == centre.y)
+            const bool spot = d.operation == scm::eOperation::SetCharObjGuardSpot;
+            const auto centre = spot ? ResolveScriptGround(xyz(1))
+                                     : CVector{(F(1) + F(3)) * .5f, (F(2) + F(4)) * .5f, GetPosition(h).z};
+            const float radius = spot ? 5.f : .5f * std::max(std::abs(F(3) - F(1)), std::abs(F(4) - F(2)));
+            if (state.guardRadius == radius && state.destination.x == centre.x && state.destination.y == centre.y &&
+                (!spot || state.destination.z == centre.z))
                 break;
             state.ClearMovement();
             state.attackTarget = state.goToTarget = -1;
@@ -1349,6 +1611,17 @@ namespace stories
         {
             if (!IsPedValid(h))
                 return false;
+            if (IsLcs())
+            {
+                const auto* hail = CAnimManager::LibertyWait(16);
+                if (!hail || !m_CutsceneMgr.m_Animations.RequestLibertyBlock(ResourcePath("ANIM"), hail->block, 0))
+                    return false;
+                const auto block = CAnimManager::LibertyBlockName(hail->block);
+                m_Peds.m_State[h].ClearMovement();
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_PLAY_ANIM, h, hail->clip, block.c_str(),
+                                              4.f, 1, 0, 0, 0, -1);
+                break;
+            }
             const auto* clip = m_CutsceneMgr.m_Animations.Find(0, 15);
             if (!clip)
                 return false;
@@ -1420,6 +1693,23 @@ namespace stories
         case scm::eOperation::SetCharWaitState:
             if (const int code = I(1))
             {
+                if (IsLcs() && code >= 4 && code <= 7)
+                {
+                    // LOOK_PED through FACEOFF_GANG set the wait state without
+                    // starting an animation or replacing the character's objective.
+                    if (!IsPedValid(h))
+                        return false;
+                    auto& state = m_Peds.m_State[h];
+                    if (state.waitState == 29)
+                        break;
+                    if (state.waitState && CAnimManager::LibertyWait(state.waitState))
+                        m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_CHAR_TASKS, h);
+                    state.waitState = code;
+                    state.waitDuration = -1;
+                    state.waitUntil = 0;
+                    m_Scripts.m_Log << "PED wait actor=" << h << " state=" << code << std::endl;
+                    break;
+                }
                 if (code == 1 && IsPedValid(h))
                 {
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_STAND_STILL, h, 500);
@@ -1454,9 +1744,13 @@ namespace stories
         case scm::eOperation::ClearCharWaitState:
             if (!IsPedValid(h))
                 return false;
-            m_Peds.m_State[h].waitState = 0;
-            m_Peds.m_State[h].waitDuration = -1;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_CHAR_TASKS, h);
+            {
+                auto& state = m_Peds.m_State[h];
+                if (state.waitPose.empty() &&
+                    (!IsLcs() || (state.waitState && (state.waitState < 4 || state.waitState > 7))))
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_CHAR_TASKS, h);
+                state.EndWaitPose(h);
+            }
             break;
         case scm::eOperation::StopCharLooking:
             if (!IsPedValid(h))
@@ -1521,13 +1815,7 @@ namespace stories
         }
         case scm::eOperation::CreateChar:
         {
-            int m = m_ModelInfo.GetModelId(I(1));
-            // LCS model zero is the player's current wardrobe model, also used for scripted doubles.
-            if (!IsVcs() && I(1) == 0 && m_Player.m_bSpawned)
-            {
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_MODEL, m_Player.m_nActor, sa::tScriptOutput{0});
-                m = m_ScriptEngine.GetResult();
-            }
+            const int m = ResolveScriptModel(I(1));
             CStreaming::CModelRequest request(m_ScriptEngine, m, !IsVcs() && m_ModelInfo.IsTwoSidedPed(m));
             Require(m >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, m),
                     "missing pedestrian model " + std::to_string(I(1)));
@@ -1577,18 +1865,37 @@ namespace stories
             const bool object = d.operation == scm::eOperation::AttachCharToObject;
             if (!IsPedValid(h) || !(object ? IsObjectValid(I(1)) : IsVehicleValid(I(1))))
                 return false;
-            int w = CWeapon::Resolve(m_ScriptEngine, I(7));
+            int w = CWeapon::Resolve(m_ScriptEngine, m_ModelInfo, I(7));
             if (w < 0)
                 return false;
             if (m_Peds.m_Attached.contains(h))
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_DETACH_CHAR_FROM_CAR, h);
-            m_ScriptEngine.ExecuteCommand(object ? sa::COMMAND_ATTACH_CHAR_TO_OBJECT
-                                                 : sa::COMMAND_ATTACH_CHAR_TO_CAR,
-                                          h, I(1), F(2), F(3), F(4), I(5), F(6), w);
+            // SA 1.0 US CCam (0x5111B7) reads a separate pitch range on bikes.
+            // Only 06A7 initializes it. Keep the asymmetric mode 45 limits from
+            // SLUS-21423 0x27D510 and SLUS-21590 0x297C54 in the existing clamp.
+            constexpr float pitchUp = 60.f, pitchDown = 30.5f;
+            constexpr int bike = 9;
+            const auto* car = !object && h == m_Player.m_nActor
+                                  ? reinterpret_cast<const u8*(__cdecl*)(int)>(sa::addr::GetVehicle)(I(1))
+                                  : nullptr;
+            const bool mountedBike = car && *reinterpret_cast<const int*>(car + sa::addr::VehicleType) == bike;
+            if (mountedBike)
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_ATTACH_CHAR_TO_BIKE, h, I(1), F(2), F(3), F(4), I(5),
+                                              F(6), pitchUp, w);
+            else
+                m_ScriptEngine.ExecuteCommand(object ? sa::COMMAND_ATTACH_CHAR_TO_OBJECT
+                                                     : sa::COMMAND_ATTACH_CHAR_TO_CAR,
+                                              h, I(1), F(2), F(3), F(4), I(5), F(6), w);
+            // SA can leave the turret weapon in its slot with zero ammo
+            // after detaching. LCS M4 and M60 share the same native action.
+            if (w > 0)
+                m_ModelInfo.RecordWeapon(h, w, I(7));
             m_Peds.m_Attached.insert(h);
             if (h == m_Player.m_nActor)
             {
-                m_Player.m_fAttachedPitchUp = m_Player.m_fAttachedPitchDown = 0.f;
+                constexpr float radians = std::numbers::pi_v<float> / 180.f;
+                m_Player.m_fAttachedPitchUp = mountedBike ? pitchUp * radians : 0.f;
+                m_Player.m_fAttachedPitchDown = mountedBike ? pitchDown * radians : 0.f;
                 m_Player.m_nAttachedWeaponMode = *reinterpret_cast<const uint16_t*>(sa::addr::PlayerWeaponMode);
             }
             m_Scripts.m_Log << "ATTACH " << h << (object ? " object=" : " vehicle=") << I(1) << " offset=" << F(2)
@@ -1704,20 +2011,6 @@ namespace stories
             }
             break;
         }
-        case scm::eOperation::CharWalkTo:
-        {
-            if (!IsPedValid(h))
-                return false;
-            auto& state = m_Peds.m_State[h];
-            state.StartMovement(F(1), F(2));
-            const auto position = GetPosition(h);
-            const auto task = state.ShouldUsePathNodes(position) ? sa::COMMAND_TASK_FOLLOW_PATH_NODES_TO_COORD
-                                                                 : sa::COMMAND_TASK_GO_STRAIGHT_TO_COORD;
-            m_ScriptEngine.ExecuteCommand(task, h, F(1), F(2), position.z, m_Peds.m_Running.contains(h) ? 6 : 4,
-                                          -1);
-            break;
-        }
-
         default:
             return false;
         }

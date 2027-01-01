@@ -11,6 +11,12 @@ namespace stories::install
         unsigned size;
         const char* hash;
     };
+    // CDSTREAM.IRX, immediately after the last tunable station on each disc.
+    inline constexpr tStreamInfo ambience[] = {
+        {"CITY", 21954560, "eae0705d9e10fa59c8f6c552c7e4731f7a0c7718ab2b9b469848fb0e4025e93b"},
+        {"WATER", 23117824, "a1536e1d37a985ec175c2f102b90d2510dde151f747dfb9d19f19800cfd6eff1"},
+        {"SAWMILL", 4145152, "574c2112283f64ff088db4ddb0d5dd2c238655300705d8de77bf8c1bef6ef18d"}
+    };
     inline constexpr tStreamInfo stations[] = {
         {"FLASH", 142262272, "37986ea6399861a47e6057dd06715503e2c74a0ac4dccb5557fcdd7787000342"},
         {"VROCK", 130940928, "f86600aed5c94491fbf205016b47fa666694f21f8fe0e185999bac05cb9d046e"},

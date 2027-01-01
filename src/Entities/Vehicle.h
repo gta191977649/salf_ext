@@ -11,7 +11,7 @@ namespace stories
     {
     public:
         CScriptHandles m_Cars;
-        std::set<int> m_Boats;
+        std::set<int> m_Boats, m_TankDetonators;
         struct tRider
         {
             int handle = 0;
@@ -42,6 +42,7 @@ namespace stories
         std::map<int, int> m_LastCollision;
         std::map<int, int> m_HealthLimits;
         bool IsValid(sa::CScriptEngine& sa, int h) const;
+        int ConsumeDamageVehicle(sa::CScriptEngine& engine, int handle) const;
         bool StartCruise(CWorld& world, int handle);
         void Process(CWorld& world, unsigned dt);
     };

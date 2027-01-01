@@ -30,6 +30,11 @@ namespace stories
         CScriptHandles m_Objects;
         void UpdateScenery(int area, int sharedArea, unsigned dt, std::ostream& log);
         void RestoreScenery();
+        static bool TouchesFlame(CVector delta)
+        {
+            return std::abs(delta.x) < 2.f && std::abs(delta.y) < 2.f && std::abs(delta.z) < 5.f;
+        }
+        static void ProcessFlameContacts();
         void ProcessAttachments();
         void ProcessForklift(sa::CScriptEngine& engine, u8* car);
         static bool GetAttachmentPoint(int actor, int bone, CVector offset, CVector& result, bool firstAttachment = false);

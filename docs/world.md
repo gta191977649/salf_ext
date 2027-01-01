@@ -14,6 +14,12 @@ The 58 entrance pairs use `portals.xml` and `portal-coverage.json` from the loca
 
 When a pedestrian enters a trigger that the mission is checking, the original script takes priority. Automatic entry waits 200 ms and cancels if the landing point lacks reliable ground. Successful transitions block automatic re-entry for 1.5 seconds.
 
+### Building swaps and room windows
+
+The US VCS level swap table identifies a placement by its source matrix and records the original model at byte 12 and the replacement at byte 16. The native ASI converter retains both model IDs in the first 180 rows of `data/maps/buildings.dat`. Older rows omit the final original ID. The loader can match those records by placement and exclude other variants and LOD parents at the same origin.
+
+Opcode `0482` can replace a building outdoors without changing the room. On a room change or exterior swap, visibility and collision are restored before suppressing inactive placements. A linked SA LOD parent is suppressed once all its children are hidden. On exit, verify both the view out of the windows and the return of the street facade. The VCS building light pass also limits nearby interior halo radius to 4% of the viewing distance to keep lamps from obscuring openings. This is a PC rendering adjustment. Fixed-size sprites and point light range are unchanged.
+
 ## Entrance markers
 
 After SA updates its entrance manager and before it activates 3D markers, the plugin filters doors by area, camera, and entry route. Doors in view within 40 meters get a native yellow cone two meters above the floor. The marker and trigger share a position record. The same rules apply indoors and outdoors. Shared interiors show a single return arrow. Cutscenes, disabled control, and hidden HUD suppress the markers.
@@ -26,7 +32,7 @@ The recorded MAINLA, BEACH, and MALL export contained 10,809 instances across fo
 
 Physics records, damage, explosion flags, and debris distinguish buildings, ordinary objects, and breakables. Static objects with mass 99999 have separate records and use the building pool. Some objects reuse matching SA physics. Individual break effects still need verification. LOD matching considers model association, zone, time, and distance. Each parent and child shares an IPL with local row indices. Each file holds at most 3,500 entries. See [map definitions](map-definitions.md).
 
-The source installation is `D:\Game\gtasa_clean`. The sandbox runs `D:\dev\salf_ext\build\sandbox\SALF-STORIES.exe`. Its SALF.asi handles limits internally and warns against stacking another adjuster. `WORLD` log entries list building, active object, and dummy pool usage at load time. Separate visible entity, LOD, and SuperLOD peaks describe only the observed views.
+The source installation is `D:\Game\gtasa_clean`. The sandbox runs `D:\dev\salf_ext\build\sandbox\SASR.exe`. Its SALF.asi handles limits internally and warns against stacking another adjuster. `WORLD` log entries list building, active object, and dummy pool usage at load time. Separate visible entity, LOD, and SuperLOD peaks describe only the observed views.
 
 ## Test coverage
 

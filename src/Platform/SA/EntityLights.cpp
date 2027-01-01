@@ -2,6 +2,8 @@
 #include "Platform/SA/Host.h"
 #include "Core/Game.h"
 #include "Renderer/EntityLights.h"
+#include "Renderer/Coronas.h"
+#include "World/World.h"
 
 namespace stories::host
 {
@@ -84,6 +86,7 @@ namespace stories::host
             void* corona;
             void* shadow;
             tEffect effect;
+            const u8* room = nullptr;
         };
         tLightPass* activePass = nullptr;
 
@@ -98,6 +101,9 @@ namespace stories::host
             const auto& time = game->m_pWorld->m_Weather.m_Current;
             tLightPass pass{time[28], time[29], game->m_pWorld->m_apCoronaTextures[0],
                             game->m_pWorld->m_pExplosionShadow, {}};
+            const auto item = static_cast<const u8*>(entity);
+            if (game->m_pWorld->IsVcs() && game->m_pWorld->m_nArea && item[sa::addr::EntityAreaOffset])
+                pass.room = item;
             auto* previous = std::exchange(activePass, &pass);
             // SA 0x6FCF60 multiplies RGB by brightness / 10 before narrowing to bytes.
             // Use unit gain here so blinking and day/night fades still work independently.
@@ -116,6 +122,27 @@ namespace stories::host
             auto& effect = activePass->effect;
             std::memcpy(&effect, source, sizeof(effect));
             effect.coronaSize = CEntityLights::CoronaRadius(source->coronaSize, activePass->spriteSize);
+            // A world-space lamp halo can fill the entire screen in a small
+            // room. Limit its angular radius near the camera. Leave the light
+            // range, actual illumination and fixed-size sprites untouched.
+            if (const auto* item = activePass->room; item && source->coronaSize > 0.f)
+            {
+                using namespace sa::addr;
+                auto p = source->position;
+                if (const auto* m = *reinterpret_cast<const u8* const*>(item + PlaceableMatrix))
+                {
+                    auto axis = [m](int offset) { return *reinterpret_cast<const CVector*>(m + offset); };
+                    p = axis(MatrixPosition) + axis(0) * p.x + axis(16) * p.y + axis(MatrixUp) * p.z;
+                }
+                else
+                {
+                    const auto heading = *reinterpret_cast<const float*>(item + SimpleHeading);
+                    const float c = std::cos(heading), s = std::sin(heading);
+                    p = *reinterpret_cast<const CVector*>(item + SimplePosition) +
+                        CVector{c * p.x - s * p.y, s * p.x + c * p.y, p.z};
+                }
+                effect.coronaSize = std::min(effect.coronaSize, .04f * (p - CCoronas::CameraPosition()).GetLength());
+            }
             if (lcsSelected)
             {
                 // The LCS disc uses coronastar and shad_exp. Leave other mod textures alone.

@@ -1,5 +1,6 @@
 #pragma once
 #include "Scripts/Script.h"
+#include "Scripts/ScriptMarkers.h"
 #include "Renderer/TimeCycle.h"
 #include <type_traits>
 #include "Entities/PlayerInfo.h"
@@ -40,9 +41,11 @@ namespace stories::save
         int passed = 0, days = 0;
         bool ferryEnabled = false;
         u32 ferryClock = 0;
+        u32 collectedImports = 0;
         tDrivingStats driving;
         tEmpireStats empire;
         tActivityStats activities;
+        CScriptMarkers::tMapBlips mapBlips;
         u8 maxHealth = 100, maxArmour = 100;
         int pendingKills = 0, legitimateKills = 0;
         u32 largestEmpireEarning = 0, empireEarnings = 0;
@@ -61,6 +64,7 @@ namespace stories::save
         void Synchronise(C_PcSave& s);
     };
     fs::path Path(const fs::path& dir, int slot, eStory game = eStory::VCS);
+    fs::path LoadPath(const fs::path& local, const fs::path& lab, int slot, eStory game);
     void Safe(const fs::path& p);
     Bytes Pack(CPedSaveStructure& player, scm::CScriptVM& vm);
     CPedSaveStructure Unpack(Bytes bytes, scm::CScriptVM* vm = nullptr,

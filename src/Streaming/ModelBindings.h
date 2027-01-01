@@ -1,11 +1,13 @@
 #pragma once
 #include "Core/ResourceManifest.h"
+#include <bitset>
 namespace stories
 {
     struct tBuildingSampler
     {
         int k;
         unsigned maximum, clamp;
+        unsigned sectorMask{};
     };
 
     class CModelBindings
@@ -21,11 +23,15 @@ namespace stories
         int PlacementSource(int model) const;
         int LegacySlot(int model) const;
         std::map<int, int> m_Models, m_WeaponModels;
+        std::map<int, std::string> m_WeaponIcons;
         std::map<std::string, std::vector<tBuildingSampler>, std::less<>> m_BuildingSamplers;
-        // LCS source -> (independent model slot, SA vehicle audio profile).
-        std::map<int, std::pair<int, int>> m_LibertyVehicles;
+        std::vector<std::bitset<40 * 46>> m_SectorVisibility;
+        // Stories source -> (independent stream slot, original SA donor).
+        std::map<int, std::pair<int, int>> m_VehicleSlots;
+        int VehicleRole(int model) const;
 
     private:
+        std::map<int, int> m_VehicleRoles;
         std::map<int, int> m_LegacySlots;
         std::vector<std::pair<int, int>> m_PlacementSources;
         std::map<std::string, std::string> m_Aliases;

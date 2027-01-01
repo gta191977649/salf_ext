@@ -26,12 +26,14 @@ namespace stories::host
     bool DirectsTo(uintptr_t, uintptr_t);
     uintptr_t OriginalCall(uintptr_t, uintptr_t);
     void Branch(uintptr_t, uintptr_t, BYTE);
+    void ReplaceWithCall(uintptr_t site, uintptr_t target, size_t length);
     void PrivateStreamQueue();
     void SyncStreamQueue();
     void VerifyStreamQueue();
     void MountPack();
     bool RequestStoryWorld();
     void LeaveVcsWorld();
+    void UnmountStoryResources();
     void InstallPostEffects();
     void InstallEntityLights();
     void Attach(HMODULE);

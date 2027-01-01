@@ -27,12 +27,15 @@ namespace stories::install
         eStory m_Story;
         tDiscExtent m_Root{};
         Bytes m_GameData;
+        std::vector<std::string> m_SoundBanks;
         static tDiscExtent ReadExtent(View dir, size_t pos);
 
     public:
         explicit CISOReader(const fs::path& path);
         CISOReader(const fs::path& path, eStory story);
         View GameData();
+        const std::vector<std::string>& SoundBanks();
+        const std::string& SoundBank(unsigned bank);
         void Fetch(Size offset, u8* data, u32 bytes);
         Bytes Read(tDiscExtent ext);
         tDiscExtent Find(const std::string& path);

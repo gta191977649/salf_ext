@@ -5,6 +5,7 @@
 #include "Animation/AnimMgr.h"
 #include "Cutscenes/CutsceneClock.h"
 #include <chrono>
+#include <deque>
 #include <optional>
 #include "Cutscenes/CutsceneData.h"
 #include "Platform/SA/CutsceneObject.h"
@@ -63,6 +64,9 @@ namespace stories
         uint64_t m_nSkipFadeEnd = 0;
         CAudioVoice m_Voice, m_PassedTune, m_EndGameTune;
         CAudioVoice m_aScriptTones[8];
+        CAudioVoice m_PoliceVoice;
+        std::deque<unsigned> m_PoliceQueue;
+        std::map<unsigned, std::pair<fs::path, unsigned>> m_PoliceSamples;
         unsigned m_nNextTone = 0;
         std::map<int, CScriptSound> m_Sounds;
         unsigned m_nNextSound = 0;
@@ -79,12 +83,12 @@ namespace stories
             std::string text;
             unsigned duration;
             std::optional<int> number;
-            int secondNumber;
+            int secondNumber, thirdNumber;
         };
         std::optional<tExtraMessage> m_ExtraMessage;
         std::optional<uint64_t> m_FailureTitleOwner;
         void ShowBigMessage(unsigned style, const std::string& text, unsigned duration, std::optional<int> number,
-                            int secondNumber);
+                            int secondNumber, int thirdNumber);
         void FlushExtraMessage();
         const char* m_pFrameBrief = nullptr;
         void ReleaseFrameBrief();

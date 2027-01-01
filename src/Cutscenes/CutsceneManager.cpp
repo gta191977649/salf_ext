@@ -64,17 +64,24 @@ namespace stories
         std::ifstream slots(root / "pcm.tsv"), speech(root / "speech.tsv");
         std::map<unsigned, std::pair<fs::path, unsigned>> entries;
         const auto index = install::SmallFile(root / "bank2.sdt");
+        const auto speechBase = (install::SmallFile(root / "bank0.sdt").size() +
+                                 install::SmallFile(root / "bank1.sdt").size()) / 12;
         std::string header, path;
         Require(std::getline(slots, header) && index.size() % 12 == 0, "Bad speech directory");
         unsigned group, sample, id;
         while (slots >> group >> sample >> path >> id)
         {
+            if (group == 0 && path == "audio/sfx/lcs0_0")
+                m_PoliceSamples.try_emplace(sample, root / "lcs0_0", id);
             if (group != 2)
                 continue;
             Require(sample < index.size() / 12 && path.starts_with("audio/sfx/lcs2_") &&
                         path.find_first_not_of("0123456789", 15) == std::string::npos,
                     "Bad speech entry");
             entries.try_emplace(sample, root / fs::path(path).filename(), id);
+            const unsigned global = unsigned(speechBase) + sample;
+            if (global == 0xF74 || global == 0xF75)
+                m_PoliceSamples.emplace(global, entries.at(sample));
         }
         Require(slots.eof() && !entries.empty(), "Invalid LCS speech bank");
         std::string key;
@@ -139,6 +146,25 @@ namespace stories
 
     void CCutsceneMgr::SampleAudio()
     {
+        if (m_PoliceVoice.Done())
+            m_PoliceVoice.Close();
+        if (!m_bPaused && !m_PoliceVoice.m_Device && !m_PoliceQueue.empty())
+        {
+            const auto sample = m_PoliceQueue.front();
+            m_PoliceQueue.pop_front();
+            try
+            {
+                const auto& [file, id] = m_PoliceSamples.at(sample);
+                m_PoliceVoice.LoadBankEntry(file, id);
+                m_PoliceVoice.Play();
+            }
+            catch (const std::exception& error)
+            {
+                m_PoliceVoice.Close();
+                m_PoliceQueue.clear();
+                m_World.m_Scripts.m_Log << "POLICE RADIO sample=" << sample << " failed " << error.what() << '\n';
+            }
+        }
         if (!m_Sounds.empty() && !m_bPaused && m_World.IsPedValid(m_World.m_Player.m_nActor))
         {
             const auto listener = m_World.GetPosition(m_World.m_Player.m_nActor);
@@ -343,6 +369,7 @@ namespace stories
         };
         apply(m_Voice);
         apply(m_PassedTune);
+        apply(m_PoliceVoice);
         apply(m_EndGameTune);
         for (auto& tone : m_aScriptTones)
             apply(tone);
@@ -423,7 +450,8 @@ namespace stories
         // Equal endpoints hold this sample without smoothing across a camera cut.
         // Renew on each update and cancel the hold in DeleteCutsceneData.
         constexpr int fovHoldMs = 1000;
-        m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CAMERA_SET_LERP_FOV, shot.fov, shot.fov, fovHoldMs, 0);
+        const float fov = shot.fov + (m_Track[next].fov - shot.fov) * blend;
+        m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_CAMERA_SET_LERP_FOV, fov, fov, fovHoldMs, 0);
         unsigned clips = 0;
         for (auto& object : m_Objects)
         {
@@ -444,7 +472,7 @@ namespace stories
                 m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_COORDINATES_NO_OFFSET, a.handle, p.x,
                                                       p.y, p.z);
                 if (auto it = m_Faces.find(a.clip); it != m_Faces.end())
-                    it->second.Update(a.handle, CGameResources::Active().m_Bindings.LegacySlot(a.mid), m_nIndex, fraction);
+                    it->second.Update(a.handle, CGameResources::Active().m_Bindings.LegacySlot(a.mid), m_nIndex, blend);
                 if (m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, a.handle,
                                                           a.animation.c_str()))
                 {

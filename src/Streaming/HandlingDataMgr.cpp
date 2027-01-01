@@ -64,13 +64,16 @@ namespace stories
             // The source already contains the result of the PS2 drag calculation.
             // Preserve its speed limits and rescale them when a user edits top speed.
             h.maxSpeed /= 180.f;
+            // SA checks the limiter before indexing the next gear. A km/h
+            // round trip can leave it one float above the last upshift.
+            if (std::abs(h.maxSpeed - source.speed) < 1e-6f)
+                h.maxSpeed = source.speed;
             h.acceleration *= .4f / (2500.f * (drive == '4' ? 4.f : 2.f));
             h.brake /= 2500.f;
             h.collision *= 2000.f / h.mass;
             h.flatSpeed = source.flat * (h.maxSpeed / source.speed);
             h.reverse = source.reverse * (h.maxSpeed / source.speed);
-            h.useCompiledGears =
-                source.count == 18 && source.gears == h.gears && std::abs(h.maxSpeed - source.speed) < 1e-6f;
+            h.useCompiledGears = source.count == 18 && source.gears == h.gears && h.maxSpeed == source.speed;
             if (h.useCompiledGears)
                 h.ratios = source.ratios;
             return h;
@@ -134,7 +137,7 @@ namespace stories
             if (lcs)
             {
                 read(h.ratios);
-                h.useCompiledGears = h.gears == stock.gears && std::abs(h.maxSpeed - stock.maxSpeed) < 1e-6f;
+                h.useCompiledGears = h.gears == stock.gears && h.maxSpeed == stock.maxSpeed;
             }
             bool hull = false, rider = false;
             for (std::string tag; row >> tag;)
@@ -256,6 +259,9 @@ namespace stories
             }
             Require(!std::getline(dynamics, line), "Extra vehicle dynamics");
         }
+        for (auto& [id, h] : result)
+            if (h.useCompiledGears && (h.ratios[3 * h.gears + 1] != h.maxSpeed || h.ratios[0] != h.reverse))
+                h.useCompiledGears = false;
         return result;
     }
 } // namespace stories

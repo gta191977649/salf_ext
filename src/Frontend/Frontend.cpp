@@ -1,5 +1,6 @@
 #include "Platform/SA/Addresses.h"
 #include "Frontend/Frontend.h"
+#include "Platform/SA/VehicleFeatures.h"
 #include "Frontend/DisplaySettings.h"
 #include "Platform/SA/Callbacks.h"
 #include "Frontend/SavePages.h"
@@ -136,6 +137,7 @@ namespace stories::host::setup
         scrOpened = false;
         worldOpened = reuseWorld;
         CGameResources::Activate(std::move(loading.m_Candidate));
+        sa::CVehicleFeatures::Bind(&CGameResources::Active().m_Bindings);
         activeMods = std::move(loading.m_NextMods);
         lcsSelected = lcs;
         selected = !lcs;

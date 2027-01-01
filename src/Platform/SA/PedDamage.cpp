@@ -21,6 +21,37 @@ namespace stories::host
                     "jmp *%eax");
         }
 
+        __attribute__((naked)) bool __fastcall OriginalGunThreat(const void*, void*, const void*)
+        {
+            __asm__("pushl %esi\n"
+                    "movl 8(%esp), %esi\n"
+                    "movl $0x4B4EE5, %eax\n"
+                    "jmp *%eax");
+        }
+
+        bool __fastcall GunThreat(const u8* event, void*, const u8* target)
+        {
+            // SA CEventGunAimedAt may replace an active kill objective
+            // with a civilian surrender. Keep explicit scripted waits,
+            // bystanders and actors threatened by a different ped intact.
+            const auto& game = Current();
+            if (selected && game && game->m_pWorld && !game->m_bStopped && target)
+            {
+                const auto& world = *game->m_pWorld;
+                const auto reference = reinterpret_cast<int(__cdecl*)(const void*)>(GetPedRef);
+                const auto source = *reinterpret_cast<const u8* const*>(event + SourceEntity);
+                const auto& states = world.m_Peds.m_State;
+                const auto actor = states.find(reference(target));
+                if (actor != states.end() && source && !actor->second.waitState)
+                {
+                    const auto aim = reference(source);
+                    if (aim > 0 && (actor->second.attackTarget == aim || actor->second.driveByTarget == aim))
+                        return false;
+                }
+            }
+            return OriginalGunThreat(event, nullptr, target);
+        }
+
         bool __fastcall AffectsVcsPed(const u8* event, void*, const u8* target)
         {
             const auto& game = Current();
@@ -29,7 +60,9 @@ namespace stories::host
                 // Campaign testing only. Never change the ped's damage flags
                 // or interfere with scripted health changes and vehicle damage.
                 const auto& player = game->m_pWorld->m_Player;
-                if (game->m_bTestMission && game->m_bTestGod && player.m_bSpawned &&
+                if (game->m_bTestGod && player.m_bSpawned &&
+                    (game->m_bTestMission || (game->m_PadTest.enabled && game->m_PadTest.approach &&
+                                              !game->m_PadTest.failure && game->m_PadTest.owner)) &&
                     reinterpret_cast<int(__cdecl*)(const void*)>(GetPedRef)(target) == player.m_nActor)
                 {
                     ++game->m_nTestHitsBlocked;
@@ -63,6 +96,9 @@ namespace stories::host
         {
             if (!Matches(AffectsPed, "\x83\xec\x0c\x56\x8b\xf1"))
                 return false;
+            if (!Matches(0x4B4EE0, "\x56\x8b\x74\x24\x08"))
+                return false;
+            Branch(0x4B4EE0, uintptr_t(&GunThreat), 0xE9);
             Branch(AffectsPed, uintptr_t(&AffectsVcsPed), 0xE9);
             installed = true;
         }

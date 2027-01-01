@@ -21,12 +21,14 @@ namespace stories
         static CResourceManifest Load(const fs::path& root, eStory game);
         const tResourcePath* Find(const std::string& role) const;
         const tResourcePath& Get(const std::string& role) const;
-        void Overlay(const std::map<size_t, fs::path>& replacements, const fs::path& output);
+        void Overlay(const std::map<size_t, fs::path>& replacements, const fs::path& output,
+                     const std::map<size_t, fs::path>& placements = {});
         eStory m_Story{};
         fs::path m_Root;
         std::vector<tArchive> m_Archives;
         std::string m_Signature;
         std::vector<fs::path> m_Definitions;
+        std::map<size_t, tResourcePath> m_Placements;
         unsigned m_nPlacements = 0;
 
     private:

@@ -167,7 +167,7 @@ namespace stories::sa
         {
             if (!radio)
                 return startRadio(self, raw, bass, gain, skip);
-            if (radio->m_bForced || !radio->m_bEnabled)
+            if (radio->m_bForced || !radio->m_bEnabled || radio->m_bRestricted)
                 return;
             const int slot = u8(raw);
             radio->Tune(slot > 0 && slot <= radio->RadioOff() ? slot - 1 : radio->RadioOff(), -1, false);

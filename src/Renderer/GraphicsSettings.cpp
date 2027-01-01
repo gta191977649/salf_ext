@@ -84,6 +84,11 @@ namespace stories
         }
     } // namespace
 
+    bool tGraphicsOptions::UsesFrameHistory(eStory story) const
+    {
+        return story == eStory::LCS ? m_bTrails : m_bBlur;
+    }
+
     tGraphicsOptions CGraphicsSettings::Preset(eVisualStyle style)
     {
         using enum eVisualStyle;
@@ -95,7 +100,7 @@ namespace stories
                 lcs ? eVehiclePipe::LCS : eVehiclePipe::VCS,
                 lcs ? eTimecycleSource::LCS : eTimecycleSource::VCS,
                 !psp,
-                !psp,
+                !psp && !lcs,
                 psp ? eColourFilter::LeedsPSP : eColourFilter::LeedsPS2,
                 false};
     }
@@ -110,6 +115,9 @@ namespace stories
     {
         m_Style = style;
         m_Current = style == eVisualStyle::Custom ? m_Custom : Preset(style);
+        // VCS keeps its combined Blur control even with the alternate PS2 style.
+        if (m_Game == eStory::VCS && style == eVisualStyle::LcsPS2)
+            m_Current.m_bBlur = true;
     }
 
     const char* CGraphicsSettings::Name(eVisualStyle style)

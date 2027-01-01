@@ -27,6 +27,7 @@ namespace stories::host::setup
         struct Item
         {
             std::string name, date, digest;
+            fs::path file;
             bool exists = false, ok = false;
         };
         std::array<Item, 8> m_aSlots;

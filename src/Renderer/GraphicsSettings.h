@@ -53,6 +53,7 @@ namespace stories
         bool m_bBlur = true;
         eColourFilter m_Filter = eColourFilter::LeedsPS2;
         bool m_bCorrection = false;
+        bool UsesFrameHistory(eStory story) const;
         bool operator==(const tGraphicsOptions&) const = default;
     };
 

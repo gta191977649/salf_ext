@@ -1,6 +1,6 @@
-# SALF.STORIES architecture and source guide
+# San Andreas Stories Runtime architecture and source guide
 
-The development build targets 32-bit GTA San Andreas 1.0 US and SALF 1.0.0. One runtime supports the US PS2 releases of Vice City Stories (SLUS-21590) and Liberty City Stories (SLUS-21423). The [LCS installer](lcs-conversion.md) and [strict startup](stories.md) run from the start menu. VCS uses MPACK4 and its own save adapter. LCS uses an MPACK5 bootstrap. Both titles enter through CLoadingScreen::Begin and initialise the same CWorld, with its resource root set before any manager reads title data. Run the game only in the [standalone sandbox](host.md).
+San Andreas Stories Runtime (SASR) runs on 32-bit GTA San Andreas 1.0 US with San Andreas Legacy Framework (SALF) 1.0.0. One runtime supports the US PS2 releases of Vice City Stories (SLUS-21590) and Liberty City Stories (SLUS-21423). The [LCS installer](lcs-conversion.md) and [strict startup](stories.md) run from the start menu. VCS uses MPACK4 and its own save adapter. LCS uses an MPACK5 bootstrap. Both titles enter through CLoadingScreen::Begin and initialise the same CWorld, with its resource root set before any manager reads title data. Run the game only in the [standalone sandbox](host.md).
 
 ## Development environment
 
@@ -25,8 +25,8 @@ The root Ninja file compiles each translation unit separately. Clang dependency 
 
 | Command | Output or check |
 |---|---|
-| `ninja` or `ninja all` | Both ASI plugins, the Mod Loader plugin, and the SCM tool |
-| `ninja stories` | `build/SALF.STORIES.asi` and `build/VCSDisplay.asi` |
+| `ninja` or `ninja all` | SASR, the Mod Loader plugin, and the SCM tool |
+| `ninja stories` | `build/SASR.asi` |
 | `ninja modloader` | `build/vcs.modloader.dll` |
 | `ninja scm` | `build/scm.exe` |
 | `ninja headers` | Compile each registered header independently for syntax checking |
@@ -68,7 +68,7 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | plugin/setup.hpp, slot_pages.inl | [Frontend.cpp](../src/Frontend/Frontend.cpp), [SavePages.cpp](../src/Frontend/SavePages.cpp), [LoadingScreen.cpp](../src/Frontend/LoadingScreen.cpp) | Menus, CMenuManager save pages, and installation progress. SALF draws the slots. |
 | save.hpp, plugin/save_game.inl | [PcSave.cpp](../src/SaveGame/PcSave.cpp), [GenericGameStorage.cpp](../src/SaveGame/GenericGameStorage.cpp), [GameStorage.cpp](../src/SaveGame/GameStorage.cpp) | Save encoding, file transactions, and player restoration. |
 | install/*.hpp | [Installer.cpp](../src/Installer/Installer.cpp), [IsoReader.cpp](../src/Installer/IsoReader.cpp), [Overrides.cpp](../src/Installer/Overrides.cpp) | CGameInstaller handles installation, verification, and recovery. CISOReader reads the disc. Overrides resolve separately. |
-| plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.cpp](../src/Debug/Console.cpp) | F10 and T share one imgui-console registry and completion logic. F10 also hosts the SCM Opcodes tab. [FrameCounter.cpp](../src/Debug/FrameCounter.cpp) draws coordinates, FPS, weather and interior ID. |
+| plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.cpp](../src/Debug/Console.cpp) | F10 and T share one imgui-console registry and completion logic. F10 also hosts SCM Opcodes and the [SCM Debugger](scm-debugger.md). [ScriptDebugger.cpp](../src/Debug/ScriptDebugger.cpp) observes decoded instructions, actual engine calls and handle ownership. [ScriptDebuggerView.cpp](../src/Debug/ScriptDebuggerView.cpp) presents the selected thread, history and watches. [FrameCounter.cpp](../src/Debug/FrameCounter.cpp) draws coordinates, FPS, weather and interior ID. |
 | Debug commands | [Trainer.cpp](../src/Debug/Trainer.cpp), [DebugVehicle.cpp](../src/Debug/DebugVehicle.cpp) | CDebugMenu registers the trainer once per session. The editors queue actions for the game thread. The trainer restores temporary flags before script execution and reapplies only the active overrides after the world update. Session teardown releases pending overrides. |
 | plugin/*test.hpp, cli.cpp | [In-game tests](../tests/InGame), [offline tool](../tools/Build/Scm.cpp) | In-game drivers require test flags. Offline tests live in tests/Unit and tests/Integration. |
 
@@ -115,10 +115,15 @@ migrate the exact previous base IDE with backup consent. Custom base IDEs are pr
 | `weapon.dat` | Weapon ID, fire type, range, firing interval and reload in milliseconds, clip size, damage, model ID, slot |
 
 The weapon lookup follows the second pointer used by SLUS-21590 at `0x407130`.
-The adapter keeps range, clip and damage in the source records, leaving SA's
-shared weapon profiles intact. Native gun tasks still use SA firing parameters.
+The VCS adapter resolves the shooter and inventory slot through the weapon
+element. Each native consumer reads a private copy of the SA action profile
+with the source range and clip capacity. The impact path uses the source
+damage except for shotguns, where SA applies damage per pellet. The M4 and
+M249 retain distinct source records even though they share an SA action.
+The player's weapon switch and drive-by refill also use the bound clip size.
 Scripted drive-by bursts use the active gun's interval and reload time.
-The SA task retains aiming, line-of-sight, firing, ammo and hit processing.
+SA retains aiming, line-of-sight, ammo and hit processing. Unbound weapons
+keep their host profiles.
 
 [SoundBank.cpp](../src/Installer/SoundBank.cpp) converts the PS2 SDT and RAW
 pairs into `audio/sfx/VCS`. The first 292 samples retain their bank-zero IDs.
@@ -149,6 +154,85 @@ virtual channel manager. [GameAudio.cpp](../src/Platform/SA/GameAudio.cpp)
 resolves the physical channel to its current voice before selecting PCM.
 SA handles spatial attenuation, Doppler, sound priorities, radio, pause,
 and secondary events such as doors, horns and sirens.
+
+The installer reads the ten-byte bank names and paired SDT/RAW filename
+templates from `MODULES/CDSTREAM.IRX`. The directory starts at file offset
+`0x7A10` in VCS and `0x6700` in LCS. Each 12-byte SDT row supplies the
+RAW offset, byte length and rate. A headerless row needs separate rate
+evidence. Preserve its original record number even when omitting it from PCM.
+
+| Source bank | Consumer |
+| --- | --- |
+| 0 | Common effects, weapons, impact materials, driving loops and weather |
+| 2 | Ped speech, including the LCS mission keys in SLUS-21423 at file offset `0x28F418` |
+| 3 and 61–66 | Menu and footsteps in `.install/source/surfaces-v3.dat` |
+| 4–35 | Vehicle banks, including unused entries and title-specific aircraft |
+| 40–60 | Building and club recordings. Directory presence alone does not establish world emitter playback. |
+| 67 | VCS mission recordings keyed by `AUDIO/M_LOOKUP.BIN` |
+
+[SoundEffects.cpp](../src/Audio/SoundEffects.cpp) translates US SA events.
+SLUS-21590 at `0x312070` reads impact table `0x4B57C0`. SLUS-21423 at
+`0x2B3EA8` reads `0x3BC780`. The surface package includes these 35 rows
+and the four loop IDs from `0x312560` and `0x2B4458`. SA supplies contact
+events, spatialization and speed. The adapter uses the voice slot as a
+stable variant seed. SA-only categories such as bike crashes reuse related
+PS2 materials. The virtual clock at `0x4F0117` and the physical channel
+at `0x4D8749` must resolve the same sample. A one-shot can reuse a looped
+sample without inheriting its loop point.
+
+For vehicle contacts, SA US `0x506EB0` supplies a mass-normalized impulse.
+The adapter reconstructs contact mass from the body and contact normal.
+SLUS-21590 `0x3127E0` and SLUS-21423 `0x2B46D0` scale car impacts over
+6–50 impulse units. Below a ratio of 0.6 the panel family replaces the
+body family. Start the PS2 transient at frame zero. Scrapes use the larger
+of the squared relative linear and angular speeds. The two dispatchers
+above use different hard-surface ranges (10–20 kHz in VCS and 10–13 kHz
+in LCS). SA still owns spatial mixing, pair tracking and voice release.
+`STORIES_CONTACT_TEST=1` exercises the collision entry point in the title
+switch probe. Use `STORIES_SFX_AUDIT=1` to compare the requested rates
+and the physical channel samples in `host.log`.
+
+The same file carries weapon profiles extracted from event `0x37`.
+SLUS-21590 dispatches through `0x4A8430` starting with weapon 18.
+SLUS-21423 uses `0x3AEEA0` starting with weapon 16. Both rifle actions
+use the Ruger stereo pair, one at 43150 Hz and the other at its recorded
+26000 Hz. The held element selects the profile before the SA mixer queues
+its voices. The adapter uses a single pitch offset per firing frame and
+actor, independent of the SA random stream.
+
+The US SA skid path at `0x4F8360` uses a twin-loop owner. Resolve tagged
+engine carriers and vehicle-specific settings before shared effects.
+SLUS-21590 at `0x1BA600` and SLUS-21423 at
+`0x1A2BD0` select hard and loose surface samples 260/175 and 280/196.
+The compact LCS bank skips headerless SDT entry 22.
+
+The LCS train timetable supplies the lead carriage and route speed.
+SLUS-21423 at `0x1A50D0` uses SDT 297 at its base frequency within 140
+units. The track and joint calls at SA `0x501F3B` and `0x6F91D0` are
+independent of the engine call and would otherwise add SA recordings.
+
+The ASI publishes `.install/source/player-voices-v3.dat` from
+`SFX2_PS` on first installation or upgrade with a mounted disc. SLUS-21590
+at `0x1C2978` and `0x1625E0` and SLUS-21423 at `0x1A9238` identify the
+default voice ranges. VCS event `0x6B` selects 19 fire reactions starting
+at global index `0xCCF`. VCS uses the shared male pain bank for SA falls
+because its switch at `0x1C2D08` has no dedicated landing phrase. LCS has
+a separate `HIT_GROUND` group. Unmapped player reactions finish silently.
+Generic male and female reaction ranges come from SLUS-21590 at
+`0x1C2D54`/`0x1C2E2C` and SLUS-21423 at `0x1AA2AC`/`0x1AA37C`.
+The US SA speech entity supplies the context at +0xB0 and gender at +0x96.
+Other NPC speech and script dialogue retain their own channels.
+
+Stories bypasses SA ambient selection at `0x4D76EF` and distant gunfire
+at `0x50781E`, leaving the stop state machine and actual weapon events active.
+SA weather also requests city and wind beds at `0x50539E`, `0x505482`
+and `0x505509`. Skip these three requests independently of rain and thunder.
+The mounted `AUDIO` directory supplies `CITY`, `WATER` and `SAWMILL` from
+`CDSTREAM.IRX` entries 9–11 for VCS and 10–12 for LCS. Area selection and
+volume come from SLUS-21590 `0x18A248`/`0x18A538` and SLUS-21423
+`0x168C70`/`0x168F48`. Water visibility is approximated with SA's camera
+distance and the 90-unit radius in reLCS `cMusicManager::SetUpCorrectAmbienceTrack`.
+The SFX queue yields to cutscenes, radio and script zones.
 
 Use `ninja verify-vehicle-profiles` to compare disc profiles and replay
 driving inputs at 30, 60 and 120 FPS. In the sandbox, compare `SFX drive`

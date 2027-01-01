@@ -1,4 +1,6 @@
 #include "Installer/Overrides.h"
+#include "Installer/BuildingConverter.h"
+#include "Core/FileMgr.h"
 #include "Installer/RuntimeFiles.h"
 #include "Installer/PackageLocator.h"
 #include "Installer/SpeechBank.h"
@@ -196,7 +198,11 @@ namespace stories::install
                 warn(path + ": " + e.what());
             }
         }
-        if (files.empty())
+        std::map<std::string, Bytes> converted;
+        if (resources.m_Manifest.m_Story == eStory::LCS &&
+            std::ranges::any_of(entries, [](const auto& e) { return e.GetKey().starts_with("lcb"); }))
+            converted = ConvertLibertyCranes(resources.m_Manifest, src, entries);
+        if (files.empty() && converted.empty())
             return false;
         Directories(base, dest.parent_path().lexically_relative(base));
         Safe(dest);
@@ -217,6 +223,14 @@ namespace stories::install
                 size = fs::file_size(path);
                 Require(size && size <= 32 * 1024 * 1024, "mod size changed during load");
                 file = &overrideFile;
+            }
+            else if (auto it = converted.find(name); it != converted.end())
+            {
+                Require(bool(out.write(reinterpret_cast<const char*>(it->second.data()), it->second.size())),
+                        "Cannot publish LCS crane sector");
+                entry.sector = sector;
+                sector += entry.blocks;
+                continue;
             }
             else
                 src.seekg(Size(entry.sector) * 2048);
@@ -246,8 +260,6 @@ namespace stories::install
                              const std::function<void(const std::string&)>& warn)
     {
         Overrides used;
-        if (choices.empty())
-            return used;
         auto& manifest = resources.m_Manifest;
         const auto& base = manifest.m_Root;
         if (auto cfg = choices.find("handling.cfg"); cfg != choices.end())
@@ -268,15 +280,18 @@ namespace stories::install
                 manifest.m_Signature +=
                     file + std::to_string(fs::last_write_time(game / file).time_since_epoch().count());
             }
-        auto folder = base / ".mods" / "a";
+        auto cache = base / ".mods";
+        if (CFileMgr::MultiInstance)
+            cache /= fs::path(CFileMgr::Build).filename();
+        auto folder = cache / "a";
         if (auto active = CGameResources::Current();
             active && fs::path(active->m_Manifest.Get("WORLD").absolute).parent_path() == folder)
-            folder = base / ".mods" / "b";
+            folder = cache / "b";
         std::map<size_t, fs::path> replacements;
         for (size_t i = 0; i < manifest.m_Archives.size(); ++i)
         {
             const auto& img = manifest.m_Archives[i];
-            if (!img.owned)
+            if (!img.owned || (choices.empty() && manifest.m_Story != eStory::LCS))
                 continue;
             auto target = folder / (std::to_string(i) + ".img");
             if (OverlayArchive(resources, img.path.absolute, target, choices, used, warn))
@@ -285,10 +300,22 @@ namespace stories::install
                 replacements.emplace(i, target);
             }
         }
-        if (!replacements.empty())
+        std::map<size_t, fs::path> pages;
+        for (const auto& [offset, data] : ConvertPlacements(manifest, used))
+        {
+            Directories(base, folder.lexically_relative(base));
+            const auto target = folder / ("w" + std::to_string(pages.size()) + ".ipl");
+            Safe(target);
+            std::ofstream out(target, std::ios::binary);
+            out << data;
+            out.close();
+            Require(bool(out), "Cannot publish Stories placements");
+            pages.emplace(offset, target);
+        }
+        if (!replacements.empty() || !pages.empty())
         {
             Safe(folder / "gta.dat");
-            manifest.Overlay(replacements, folder / "gta.dat");
+            manifest.Overlay(replacements, folder / "gta.dat", pages);
         }
         if (auto icons = choices.find(manifest.m_Story == eStory::VCS ? "vcsicons.txd" : "lcsicons.txd");
             icons != choices.end() && ChunkValid(base.parent_path().parent_path() / icons->second, icons->first))

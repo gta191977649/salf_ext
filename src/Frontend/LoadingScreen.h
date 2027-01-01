@@ -25,6 +25,7 @@ namespace stories::host::setup
         Bytes m_Pixels;
         IDirect3DTexture9* m_pTexture = nullptr;
         void Release();
+        void Shutdown();
         void Backdrop(IDirect3DDevice9* dev, float w, float h);
         std::string m_Label;
         int m_nPercent = 0;

@@ -1,5 +1,6 @@
 #pragma once
 #include "Scripts/Script.h"
+#include "Scripts/ScriptMarkers.h"
 
 namespace stories
 {
@@ -13,6 +14,9 @@ namespace stories
             int slot = 0;
         };
 
+        CScriptMarkers::tMapBlips m_MapBlips;
+        int m_nMapGroup = -1;
+        void DrawToggleableBlips();
         std::array<tIcon, 55> m_Icons{};
         void* m_pDictionary = nullptr;
         void** m_pSprites = nullptr;

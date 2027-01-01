@@ -1,4 +1,4 @@
-# Stories manual saves
+# San Andreas Stories Runtime manual saves
 
 Load Game and Delete Game display five indicators in SALF order (SA, III, VC, VCS, LCS). Select the fourth or fifth dot to open a Stories title. Each title has eight manual slots. The native SALF storage selector still receives IDs 0 through 2. The native Autosave row remains visible.
 
@@ -8,18 +8,26 @@ LCS uses the original SLUS-21423 resident save script. At a safehouse, walk into
 
 ## Files and compatibility
 
+Manual multi-instance windows resolve each Load Game slot in order from their own `userfiles` directory, the title's primary `vcs-play\userfiles` or `lcs-play\userfiles` directory, then `build\sandbox\userfiles`. A local file always takes precedence. The menu labels fallback slots `[Shared]`. Saving and deleting affect only the current window's local files. Automated multi-instance probes use separate `vcs-test` or `lcs-test` profiles without this fallback.
+
 - VCS uses `build\sandbox\userfiles\GTAVCSsf1.b` through `GTAVCSsf8.b`. LCS uses `GTALCSsf1.b` through `GTALCSsf8.b` in the same directory. SA, III and VC keep their original files.
-- The `SALF.STORIES/1` header identifies the game, US release, full script SHA-256 and payload length. The payload includes source weapon IDs, ammunition, clip counts and persistent variables. The final SHA-256 covers the header and payload. Loading rejects other titles, legacy `SALF.VCS` files, mismatched script digests and malformed data.
+- SASR retains the `SALF.STORIES/1` file signature for compatibility. The header identifies the game, US release, full script SHA-256 and payload length. The payload includes source weapon IDs, ammunition, clip counts and persistent variables. The final SHA-256 covers the header and payload. Loading rejects other titles, legacy `SALF.VCS` files, mismatched script digests and malformed data.
 - The writer creates a temporary file in the same directory, flushes it, reads it back, and verifies it before replacement. It refuses to overwrite or delete invalid saves, hard links, and reparse points. Back up a corrupt file before moving it out of the slot directory.
 - The sandbox requires SALF 1.0.0 with `SavePages = 1`. The native menu draws slots, dates, cursor, confirmations, and results. The extension supplies Stories slot state, mission names, and dates while drawing, then restores the original buffers.
 
 ### VCS activity records
 
-The VCS writer adds the optional `ACT1` block before the SCM variable count when the player has an activity record, a changed health or armour limit, or a nonzero kill counter. The tag exceeds every valid SCM variable count. Earlier `SALF.STORIES/1` saves still load with empty records and limits of 100. Older builds cannot load a slot containing `ACT1`. LCS keeps its separate transport block.
+The VCS writer adds the optional `ACT1` block before the SCM variable count when the player has an activity record, a changed health or armour limit, or a nonzero kill counter. The tag exceeds every valid SCM variable count. Earlier saves with the same signature still load with empty records and limits of 100. Older builds cannot load a slot containing `ACT1`. LCS keeps its separate transport block.
+
+`044D` records completed activity coordinates in three groups of up to 100 XY points. VCS stores nonempty groups in an optional `BLP1` block after any `ACT1` data and before the SCM variable count. Existing saves without the block start with empty groups. A save containing `BLP1` requires a reader that supports it. On the native pause map, press `1` for unique jumps, `2` for rampages or `3` for balloons. Press the selected key again to hide the group. The selection lasts for the current session. Restart penalties and pending weapon returns are also session state.
 
 The records include service levels and totals, six empire job counters, stunt distances, scores, finishing positions and course times. The game restores the limits before applying current health and armour. The resident script remains responsible for unlocking and applying other rewards.
 
 VCS `036A` invokes SA `0595` to count a completed odd job, transfer pending kills to the legitimate total and update the mission timestamp. It leaves the last story key intact. Both VCS `036A` and `01EB` cancel a pending restart override through SA `01F6`. After restoring the story key, loading restores both kill counters separately, following the two fields saved by SLUS-21590 at `0x28F1B8` and `0x28F1D4`. The `ODDJOB passed` trace records a script request. It does not certify a strict mission pass.
+
+### LCS activity records
+
+LCS writes the optional `LCA1` block after the ferry and import blocks, before the SCM variable count. It stores service totals, best levels, health and armour limits, delivery counts, sales, scores and race records. Taxi fares and earnings stay in the existing driving record. The loader accepts earlier slots without `LCA1` and restores the limits before applying health and armour. Older releases cannot read slots containing `LCA1`. The VCS `ACT1` layout is unchanged.
 
 ## Script and engine integration
 
@@ -38,7 +46,7 @@ Run `.\run.ps1 -Test -NoLaunch` for format and slot isolation checks. For live t
 | Mode | Expected behavior |
 |---|---|
 | `store` | Start a new game, complete *Soldier* with travel assistance, approach the disk, and confirm slot eight. |
-| `resume-cycle` | Load from the menu, change equipment and weather, and overwrite the slot at the disk. |
+| `resume-cycle` | Load from the menu, check the explicit and unbound grenade variants, change equipment and weather, and overwrite the slot at the disk. |
 | `resume-cancel` | Reload, check player state, cancel a save, verify the unchanged digest, and leave the barracks. |
 | `delete` | Confirm deletion on the native page and check that slot eight is gone. |
 

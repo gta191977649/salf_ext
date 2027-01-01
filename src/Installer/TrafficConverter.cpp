@@ -4,6 +4,57 @@
 
 namespace stories::install
 {
+    Bytes ConvertFlight(CISOReader& disc, bool liberty)
+    {
+        // GATG stores a relocated path, followed by five motion intervals
+        // and their time sentinel. The three live vehicle pointers are transient.
+        const auto game = disc.GameData();
+        const CResourceImage image(game);
+        const auto route = image.Root(liberty ? 0x2C : 0x2E, 0x48 + 6 * 20);
+        const auto number = [&](size_t p) { return std::bit_cast<float>(Word(game, p)); };
+        const auto count = Word(game, route + 0x40);
+        Require(count > 2 && count < 4096, "Invalid flight path size");
+        const auto nodes = image.Resolve(route + 0x44, count * 20);
+        const float length = number(route + 12), takeoff = number(route + 16), landing = number(route + 20);
+        const float duration = number(route + 24);
+        Require(0 < takeoff && takeoff < landing && landing < length && duration > 0, "Invalid flight distances");
+        // addiu a1,zero,model in the passenger plane and police heli constructors.
+        const auto exe = disc.Read(disc.Find(liberty ? "SLUS_214.23" : "SLUS_215.90"));
+        const auto model = [&](unsigned site)
+        {
+            const auto instruction = Word(exe, site - 0xFF000);
+            Require((instruction >> 16) == 0x2405, "Unexpected aircraft constructor");
+            return instruction & 0xFFFF;
+        };
+        std::ostringstream out;
+        out << model(liberty ? 0x261C74 : 0x22D14C) << ' ' << model(liberty ? 0x256B6C : 0x2EA0AC) << ' '
+            << std::setprecision(9) << takeoff << ' ' << landing << '\n'
+            << length << ' ' << duration << ' ' << count << " 5\n";
+        const auto emit = [&](size_t p)
+        {
+            for (unsigned i = 0; i < 4; ++i)
+                out << number(p + i * 4) << (i == 3 ? '\n' : ' ');
+        };
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const auto p = nodes + 20 * i;
+            const float distance = number(p + 12);
+            Require(Word(game, p + 16) == unsigned(distance < takeoff || distance >= landing),
+                    "Invalid runway marker");
+            emit(p);
+        }
+        for (unsigned i = 0; i <= 5; ++i)
+        {
+            const auto p = route + 0x48 + 20 * i;
+            Require(game[p] == (i == 5 ? 0 : 1 + i % 2), "Invalid aircraft motion type");
+            if (i < 5)
+                emit(p + 4);
+            else
+                Require(number(p + 4) == duration, "Invalid flight period");
+        }
+        return AsBytes(out.str());
+    }
+
     Bytes ConvertLibertyDrivers(CISOReader& disc)
     {
         const auto game = disc.GameData();

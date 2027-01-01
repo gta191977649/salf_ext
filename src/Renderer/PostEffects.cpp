@@ -175,10 +175,10 @@ namespace stories
     }
 
     bool CPostEffects::BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& v,
-                                   const tGraphicsOptions& graphics, bool history)
+                                   eStory story, const tGraphicsOptions& graphics, bool history)
     {
-        // Sprite modulation halves the byte channels. Displacement uses the PS2 display grid,
-        // independent of both the 512-square snapshot and the current D3D viewport.
+        // In HD, keep LCS displacement in output pixels and reserve the 512-square copy for tint.
+        const bool fullResolutionBlur = story == eStory::LCS && (m_nWidth > 640 || m_nHeight > 448);
         const bool liberty = graphics.m_Timecycle == eTimecycleSource::LCS;
         // SLUS-21423 0x1948C0 clamps the standard camera alpha to 28.
         constexpr float libertyBlend = 28 >> 1;
@@ -203,17 +203,24 @@ namespace stories
             }
             return 0.f;
         };
-        const float args[] = {tint(0),
-                              tint(1),
-                              tint(2),
-                              graphics.m_bBlur ? float(int(v[54] * (liberty ? 1.f : .4f)) >> 1) : 0.f,
-                              v[55] / 640.f,
-                              v[55] / 448.f,
-                              history ? (liberty ? libertyBlend : 16.f) : 0.f,
-                              float(graphics.m_Filter)};
+        const float args[12] = {tint(0),
+                                tint(1),
+                                tint(2),
+                                graphics.m_bBlur ? float(int(v[54] * (liberty ? 1.f : .4f)) >> 1) : 0.f,
+                                v[55] / (fullResolutionBlur ? float(m_nWidth) : 640.f),
+                                v[55] / (fullResolutionBlur ? float(m_nHeight) : 448.f),
+                                history ? (liberty ? libertyBlend : 16.f) : 0.f,
+                                float(graphics.m_Filter),
+                                fullResolutionBlur ? 1.f : 0.f};
+        // SLUS-21423 0x1D17D8 copies 640x448 to 512x512. On larger PC targets
+        // cover each snapshot texel before modulation so thin features cannot fall between taps.
+        const float nx = liberty && m_nWidth > 640 ? float((m_nWidth + ColourSize - 1) / ColourSize) : 1.f;
+        const float ny = liberty ? float((m_nHeight + ColourSize - 1) / ColourSize) : 1.f;
+        const float grid[] = {nx, ny, 1.f / (nx * ColourSize), 1.f / (ny * ColourSize)};
         auto& out = m_aFrames[m_nCurrent];
-        return Draw(m_ColourCopy.m_Surface.Get(), ePass::Snapshot, m_Scene) &&
-               SUCCEEDED(m_pDevice->SetPixelShaderConstantF(0, args, 2)) &&
+        return SUCCEEDED(m_pDevice->SetPixelShaderConstantF(0, grid, 1)) &&
+               Draw(m_ColourCopy.m_Surface.Get(), ePass::Snapshot, m_Scene) &&
+               SUCCEEDED(m_pDevice->SetPixelShaderConstantF(0, args, 3)) &&
                Draw(out.m_Surface.Get(), ePass::Colour, m_Scene, &m_ColourCopy,
                     history ? &m_aFrames[1 - m_nCurrent] : &m_Scene) &&
                SUCCEEDED(m_pDevice->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) && Draw(target, ePass::Copy, out);
@@ -285,7 +292,7 @@ namespace stories
 
     bool CPostEffects::GradeDisplay(IDirect3DDevice9* device)
     {
-        // Run after the HUD even when the world pipeline was skipped. Never grade Trails history.
+        // Run after the HUD even when the world pipeline was skipped. Never grade frame history.
         if (!device)
             return false;
         CRenderState saved(device);
@@ -359,9 +366,10 @@ namespace stories
     }
 
     bool CPostEffects::Render(IDirect3DDevice9* device, const CTimeCycle::Row& colours, unsigned timeMs, int area,
-                              bool cutscene, const tGraphicsOptions& graphics)
+                              bool cutscene, eStory story, const tGraphicsOptions& graphics)
     {
-        const bool continuous = graphics.m_bBlur && m_bHistory && area == m_nLastArea && cutscene == m_bCutscene &&
+        const bool history = graphics.UsesFrameHistory(story);
+        const bool continuous = history && m_bHistory && area == m_nLastArea && cutscene == m_bCutscene &&
                                 timeMs - m_nLastTime < 180;
         ClearHistory();
         if (!device)
@@ -377,11 +385,11 @@ namespace stories
             FAILED(device->StretchRect(saved.m_Target.Get(), nullptr, m_Scene.m_Surface.Get(), nullptr,
                                        D3DTEXF_NONE)) ||
             (graphics.m_bTrails && !Radiosity(int(colours[35]), int(colours[36]))) ||
-            !BlurOverlay(saved.m_Target.Get(), colours, graphics, continuous && m_nFrames))
+            !BlurOverlay(saved.m_Target.Get(), colours, story, graphics, continuous && m_nFrames))
             return false;
         m_nCurrent = 1 - m_nCurrent;
         ++m_nFrames;
-        m_bHistory = graphics.m_bBlur;
+        m_bHistory = history;
         m_nLastTime = timeMs;
         m_nLastArea = area;
         m_bCutscene = cutscene;

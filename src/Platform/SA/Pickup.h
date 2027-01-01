@@ -15,6 +15,7 @@ namespace stories::sa
         u8 type, flags, padding[2];
 
         static const tPickup* Resolve(int handle);
+        static void InstallWeaponDrops();
         bool ApplyVisual(int visual) const;
     };
     static_assert(sizeof(tPickup) == 0x20 && offsetof(tPickup, object) == 4 &&

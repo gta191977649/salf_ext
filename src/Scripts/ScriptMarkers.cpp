@@ -2,6 +2,27 @@
 
 namespace stories
 {
+    size_t CScriptMarkers::CountOwned(uint64_t owner) const
+    {
+        size_t count = 0;
+        for (const auto* handles : {&m_Blips, &m_Spheres, &m_AreaHandles})
+            for (const auto& entry : handles->Entries())
+                count += entry.second == owner;
+        for (const auto& entry : m_Coronas)
+            count += entry.second.owner == owner;
+        return count;
+    }
+
+    bool CScriptMarkers::tMapBlips::Add(int group, float x, float y)
+    {
+        // SLUS 0x1180A0 appends X and Y only, in collection order.
+        if (unsigned(group) >= groups.size() || groups[group].size() >= Capacity ||
+            !std::isfinite(x) || !std::isfinite(y))
+            return false;
+        groups[group].push_back({x, y});
+        return true;
+    }
+
     u32 CScriptMarkers::NextId()
     {
         // Separate these render IDs from SA pool references, script IPs and ENEX pointers.

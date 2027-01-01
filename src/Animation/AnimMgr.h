@@ -53,8 +53,9 @@ namespace stories
         int ToScriptMoveGroup(int group) const;
         static bool IsMoveGroupLoaded(int group);
         const tAssociation* MoveClip(int group, unsigned slot) const;
-        bool HasMoveClips(int group) const;
-        void UpdateMoveClips(void* clump, int group, int host, int restore = -1) const;
+        static const char* LibertyMoveClip(int group, unsigned slot);
+        bool HasMoveClips(int group, bool liberty) const;
+        unsigned UpdateMoveClips(void* clump, int group, int host, bool liberty, int restore = -1) const;
         const tAssociation* Find(int group, int id) const;
         const tVariants* Variants(int id) const;
         const auto& Associations() const { return m_Actions; }

@@ -25,8 +25,12 @@ namespace stories::sa::addr
                                     StreamedPedTableOperand = 0x40BDA7;
     inline constexpr std::uintptr_t LoadedBoats = 0xC0E998;
     inline constexpr std::uintptr_t DefaultCopCars = 0x8A5A8C;
+    inline constexpr std::uintptr_t GetDefaultCopCarModel = 0x407C50, CopBikeLoaded = 0x9654BE;
+    inline constexpr std::uintptr_t AddPoliceCarOccupants = 0x41C070;
+    inline constexpr std::uintptr_t DefaultAmbulances = 0x8A5AB4, DefaultFireEngines = 0x8A5AD4;
     inline constexpr std::uintptr_t DefaultCops = 0x8A5AA0, DefaultMedics = 0x8A5AC4, DefaultFiremen = 0x8A5AE4;
     inline constexpr unsigned VehicleCreatedBy = 0x4A4, VehicleAutoPilot = 0x390, PedTypeOffset = 0x598;
+    inline constexpr std::uintptr_t SetVehicleCreatedBy = 0x6D5D70;
     inline constexpr unsigned PedModelType = 0x28, PedModelStats = 0x2C, PedDrivingMask = 0x30;
     // Operands in the US x87 instructions for lane, steering, spawn and rail calculations.
     inline constexpr std::uintptr_t LaneWidthSites[] = {
@@ -41,6 +45,7 @@ namespace stories::sa::addr
     inline constexpr unsigned RopeIdOffset = 0x1D, RopeSize = 0x328, RopeHook = 0x314;
     inline constexpr unsigned RopeCargo = 0x318, RopePickupDelay = 0x326;
     inline constexpr unsigned RopeLength = 0x308, RopeStep = 0x30C, RopeRetracted = 0x31C;
+    inline constexpr unsigned EntityTeleportSlot = 14;
     inline constexpr unsigned MatrixUp = 0x20, MatrixPosition = 0x30;
     inline constexpr std::uintptr_t LoadPackTextCall = 0x6A0421, LoadPackText = 0x69F9A0;
     inline constexpr std::uintptr_t OpenPackTextCall = 0x69FA37, PackTextEpilogue = 0x69FB9B;
@@ -67,6 +72,9 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t RadarSpriteOperand = 0x5860F3;
     inline constexpr std::uintptr_t RadarLegendOperand = 0x582E54;
     inline constexpr std::uintptr_t DrawBlips = 0x588050;
+    inline constexpr std::uintptr_t WorldToRadar = 0x583530, RadarToScreen = 0x583480, DrawRadarSprite = 0x585FF0;
+    // CKeyboardState::standardKeys follows the twelve 16-bit function keys.
+    inline constexpr std::uintptr_t OldStandardKeys = 0xB72F20 + 24, NewStandardKeys = 0xB73190 + 24;
     inline constexpr std::uintptr_t DrawLegend = 0x5828A0;
     inline constexpr std::uintptr_t LegendCall = 0x5761EB;
     inline constexpr std::uintptr_t LegendPrintCall = 0x582DEE;
@@ -97,12 +105,14 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t GetAssociation = 0x4D6870, GetAssociationById = 0x4D68B0;
     inline constexpr std::uintptr_t AddGroupAnimation = 0x4D3AA0;
     inline constexpr unsigned EntityClump = 0x18, AnimBlockLoaded = 0x10;
-    inline constexpr std::uintptr_t PauseAllSounds = 0x507430;
+    inline constexpr std::uintptr_t PauseAllSounds = 0x507430, ResumeAllSounds = 0x507440;
+    inline constexpr std::uintptr_t SuspendTimer = 0x5619D0, ResumeTimer = 0x561A00;
     inline constexpr std::uintptr_t SetEffectsMasterVolume = 0x506E10;
     inline constexpr std::uintptr_t SetMusicMasterVolume = 0x506DE0;
     inline constexpr std::uintptr_t SetCamPositionForFixedMode = 0x50BEC0;
     inline constexpr std::uintptr_t TakeControl = 0x50C7C0;
     inline constexpr std::uintptr_t TakeControlNoEntity = 0x50C8B0;
+    inline constexpr std::uintptr_t SetParametersForScriptInterpolation = 0x50C030;
     inline constexpr std::uintptr_t GetDistanceFromCentreOfMassToBaseOfModel = 0x536BE0;
     inline constexpr std::uintptr_t InGameProcessCall = 0x53BF44;
     inline constexpr std::uintptr_t FrontEndProcessCall = 0x53E7A5;
@@ -113,11 +123,16 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t SetPedStats = 0x5DEBC0, TellCarToRamOtherCar = 0x41C8A0;
     inline constexpr std::uintptr_t SetClumpAlpha = 0x732B00;
     inline constexpr std::uintptr_t GetPed = 0x54FF90;
+    inline constexpr std::uintptr_t StartFrenzy = 0x43D3B0, FrenzyOnGoing = 0x43D1F0, FailKillFrenzy = 0x43DC60;
+    inline constexpr std::uintptr_t FrenzyStartMessage = 0x96A6D0;
+    inline constexpr unsigned WeaponSlot = 0x14;
     inline constexpr std::uintptr_t ClearWeapon = 0x5E62B0;
     inline constexpr std::uintptr_t GetWeaponInfo = 0x743C60;
     inline constexpr unsigned WeaponTargetRange = 4, WeaponRange = 8, WeaponClipDamage = 0x20;
     inline constexpr uintptr_t AutomobileSuspensionLines = 0x6A65D0, BikeSuspensionLines = 0x6B89B0;
     inline constexpr uintptr_t InitGearRatios = 0x6D0460;
+    inline constexpr uintptr_t CalculateDriveAcceleration = 0x6D05E0;
+    inline constexpr unsigned VehicleCurrentGear = 0x4B4;
     inline constexpr unsigned HandlingSize = 0xE0, HandlingInverseMass = 8, HandlingTraction = 0x28;
     inline constexpr unsigned HandlingTransmission = 0x2C, HandlingDriveType = 0x74, HandlingEngineType = 0x75;
     inline constexpr unsigned HandlingGears = 0x76, HandlingAcceleration = 0x7C, HandlingInertia = 0x80;
@@ -130,6 +145,8 @@ namespace stories::sa::addr
     inline constexpr unsigned BikeHandling = 0x63C, QuadHandling = 0x988, FlyingHandling = 0x388;
     inline constexpr unsigned WeaponFireOffset = 0x24, WeaponAccuracy = 0x38;
     inline constexpr std::uintptr_t WeaponFire = 0x742300;
+    inline constexpr std::uintptr_t FrameCounter = 0xB7CB4C, GetFlameThrowerShotPosn = 0x739DE0;
+    inline constexpr unsigned ShotCount = 100, ObjectLastWeaponDamage = 0x148;
     inline constexpr std::uintptr_t AddProjectile = 0x737C80, RemoveProjectile = 0x7388F0;
     inline constexpr unsigned ProjectileInfoSize = 0x24;
     // US 1.0 CWeaponModelInfo follows the 0x24-byte CClumpModelInfo.
@@ -141,6 +158,8 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t FireManager = 0xB71F80, UpdateWaterCannon = 0x728CB0;
     inline constexpr std::uintptr_t RwFrameGetLTM = 0x7F0990;
     inline constexpr unsigned AutomobileNodes = 0x648, CarMiscA = 20;
+    inline constexpr uintptr_t BlowUpCarsInPath = 0x6AF110;
+    inline constexpr unsigned AutomobileFlags = 0x868, TankExplodesCars = 0x20;
     inline constexpr std::uintptr_t ProjectileObjects = 0xC89110, ProjectileInfo = 0xC891A8;
     inline constexpr unsigned WeaponSize = 0x1C, WeaponState = 4, WeaponClip = 8, WeaponNextShot = 16;
     inline constexpr unsigned WeaponFiring = 1, WeaponReloading = 2, WeaponEmpty = 3, WeaponModel = 12;
@@ -166,6 +185,7 @@ namespace stories::sa::addr
     inline constexpr unsigned StatusWrecked = 5;
     inline constexpr unsigned VehicleTempAction = 0x3BB;
     inline constexpr unsigned VehicleControlFlags = 0x428;
+    inline constexpr unsigned VehicleBeingCarJacked = 1u << 19;
     inline constexpr unsigned VehicleCanBeDamaged = 1u << 21, VehicleTyresDontBurst = 1u << 31;
     inline constexpr unsigned VehicleSirenFlags = VehicleControlFlags + 5, SirenOrAlarm = 0x80;
     inline constexpr unsigned VehiclePedals = 0x49C;
@@ -188,6 +208,7 @@ namespace stories::sa::addr
     inline constexpr unsigned AutomobileWheelRotation = 0x828;
     inline constexpr unsigned AutomobileWheelStates = 0x968;
     inline constexpr std::uintptr_t GetVehicle = 0x54FFF0;
+    inline constexpr std::uintptr_t GetBoundCentre = 0x534290;
     inline constexpr std::uintptr_t EnsureCollisionInMemory = 0x410AD0, SetCollisionRequired = 0x4104E0;
     inline constexpr std::uintptr_t GetPositionToOpenCarDoor = 0x64E740;
     inline constexpr std::uintptr_t EntryDoorOffsetCall = 0x64E7EE, ComputeAnimDoorOffsets = 0x6E3D10;
@@ -195,13 +216,16 @@ namespace stories::sa::addr
                                     ExplosionArray = 0xC88950;
     inline constexpr unsigned ExplosionCount = 16;
     inline constexpr std::uintptr_t PickupArray = 0x9788C0;
+    inline constexpr std::uintptr_t RevenuePickupModel = 0x8CD5E0;
     inline constexpr std::uintptr_t GenerateNewPickup = 0x456F20, MoneyPickupModel = 0x8CD59C;
     inline constexpr unsigned PickupCount = 620;
     inline constexpr std::uintptr_t CollectedPickups = 0x978628;
     inline constexpr unsigned CollectedPickupCount = 20;
     inline constexpr std::uintptr_t GetObjectFromPool = 0x550050;
+    inline constexpr std::uintptr_t PlacePhysicalRelativeToOtherPhysical = 0x546DB0;
     inline constexpr std::uintptr_t HasCollidedWithEntity = 0x543540;
     inline constexpr std::uintptr_t FindGroundZForCoord = 0x569660;
+    inline constexpr std::uintptr_t FindObjectsInRange = 0x564A20;
     inline constexpr std::uintptr_t FindGroundZFor3DCoord = 0x5696C0;
     inline constexpr std::uintptr_t OurPedCanSeeThisEntity = 0x5E1660;
     inline constexpr std::uintptr_t FindObjectsIntersectingCube = 0x568DD0;
@@ -209,7 +233,9 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t GetIsLineOfSightClear = 0x56A490;
     inline constexpr std::uintptr_t IsWanderPathClear = 0x5F2F70;
     inline constexpr std::uintptr_t BulletSightCall = 0x736247, ProcessLineOfSight = 0x56BA00;
+    inline constexpr std::uintptr_t DoBulletImpact = 0x73B550;
     inline constexpr std::uintptr_t BulletInfos = 0xC88740, WorldIgnoreEntity = 0xB7CD68;
+    inline constexpr std::uintptr_t SniperStart = 0xC888A0, SniperEnd = 0xC888AC, TestLineBox = 0x413070;
     inline constexpr unsigned PhysicalDamageIntensity = 0xD8, PhysicalDamageEntity = 0xDC;
     inline constexpr std::uintptr_t DoSettingsBeforeStartingAGame = 0x573330;
     inline constexpr std::uintptr_t SwitchToNewScreen = 0x573680;
@@ -223,6 +249,14 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t DrawMenusCall = 0x57BA58;
     inline constexpr std::uintptr_t DrawFrontEnd = 0x57C290;
     inline constexpr std::uintptr_t SetHelpMessage = 0x588BE0;
+    // SA's unsolicited tutorials. Script, garage, pickup and clear calls share
+    // CHud::SetHelpMessage and must remain independent of these producers.
+    inline constexpr std::uintptr_t TutorialHelpCalls[] = {
+        0x63E8FB,                                         // CTaskComplexEnterCar, JCK_HLP
+        0x526811, 0x5269A1, 0x526B31, 0x526CD9, 0x526E71, // CCamera, CINCAM
+        0x56E740,                                         // CPlayerInfo, NOTEAT
+        0x55983E,                                         // CStats::CheckForStatsMessage
+    };
     inline constexpr std::uintptr_t TimeModelInfoVtable = 0x85BCB0;
     inline constexpr std::uintptr_t ModelTableInit = 0x4C6810, ModelTableInitOperand = 0x4C681B;
     inline constexpr std::uintptr_t ModelTableInstruction = 0x59F8AA;
@@ -243,6 +277,9 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t GetText = 0x6A0050;
     inline constexpr std::uintptr_t CurrentArea = 0xB72914, CutsceneRunning = 0xB5F851;
     inline constexpr std::uintptr_t SkipCutscene = 0x5B1700, CutsceneSkipped = 0xB5F854;
+    inline constexpr std::uintptr_t FontDetails = 0xC71A60;
+    inline constexpr unsigned FontDetailsSize = 0x40;
+    inline constexpr std::uintptr_t SetCentreSize = 0x7194E0, GetCharacterSize = 0x719750;
     inline constexpr std::uintptr_t SetFontScale = 0x719380;
     inline constexpr std::uintptr_t SetFontColor = 0x719430;
     inline constexpr std::uintptr_t SetFontStyle = 0x719490;
@@ -293,6 +330,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t DrawAspectRatio = 0xC3EFA4;
     inline constexpr std::uintptr_t Using1stPersonWeaponMode = 0x50BFF0;
     inline constexpr std::uintptr_t TheCamera = 0xB6F028;
+    inline constexpr std::uintptr_t CameraDistanceToWater = TheCamera + 0xE4;
     // US 1.0, CCamera::Fade and CCamera::GetFading. The diagnostic restores these before returning.
     inline constexpr std::uintptr_t Fading = TheCamera + 0x51;
     inline constexpr std::uintptr_t DrawFadeValue = 0xC3EFAB;
@@ -303,16 +341,19 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t MaximumWantedLevel = 0x8CDEE4, MaximumChaosLevel = 0x8CDEE8;
     inline constexpr std::uintptr_t ScriptParams = 0xA43C78, CommandsExecuted = 0xA447F4;
     inline constexpr std::uintptr_t TakeCameraControl = 0x50C7C0;
-    inline constexpr std::uintptr_t CameraProcess = 0x52B730;
+    inline constexpr std::uintptr_t CameraProcess = 0x52B730, GameCameraCall = 0x53C104;
     inline constexpr std::uintptr_t InitialCameraCall = 0x53BCD3;
     inline constexpr std::uintptr_t RestartCameraCall = 0x53BE97;
     inline constexpr std::uintptr_t ActiveCam = TheCamera + 0x59;
+    inline constexpr std::uintptr_t UseMouse3rdPerson = 0xB6EC2E;
     inline constexpr std::uintptr_t CarZoom = TheCamera + 0xB4;
     inline constexpr std::uintptr_t PedZoom = TheCamera + 0xC8;
     inline constexpr std::uintptr_t CameraMode = TheCamera + 0x180;
     inline constexpr std::uintptr_t PlayerWeaponMode = TheCamera + 0x830, SetNewPlayerWeaponMode = 0x50BFB0;
     inline constexpr std::uintptr_t CamFront = CameraMode + 0x184;
     inline constexpr std::uintptr_t CamSource = CamFront + 0xC;
+    inline constexpr std::uintptr_t FixedSource = TheCamera + 0x86C, FixedUpOffset = TheCamera + 0x878;
+    inline constexpr std::uintptr_t CamFixedSource = CamFront - 0x30, CamFixedUpOffset = CamFront - 0x24;
     inline constexpr unsigned CamSize = 0x238;
     inline constexpr std::uintptr_t CamVerticalAngle = CameraMode + 0xA0;
     inline constexpr std::uintptr_t CamHorizontalAngle = CameraMode + 0xB0;
@@ -322,6 +363,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t LastClockTick = 0xB70158;
     inline constexpr std::uintptr_t NewMouseControllerState = 0xB73418;
     inline constexpr std::uintptr_t ExitVehicleJustDown = 0x540120;
+    inline constexpr std::uintptr_t IsSelectPressed = 0x53EF00;
     inline constexpr unsigned PadLeftShoulder = 4, PadSquare = 14, PadTriangle = 15, PadCross = 16;
     inline constexpr std::uintptr_t GetBrake = 0x540080, GetAccelerate = 0x5403F0;
     inline constexpr std::uintptr_t PadState = 0xB73458;
@@ -329,8 +371,10 @@ namespace stories::sa::addr
     // CVehicleModelInfo::ChooseVehicleColour, SA 1.0 US. Four banks of eight indices.
     inline constexpr unsigned VehicleModelColours = 0x2B0, VehicleModelColourCount = 0x2D0;
     inline constexpr unsigned VehicleDriver = 0x460, VehiclePaint = 0x434;
+    // SA 1.0 US CLEAR_CAR_LAST_DAMAGE_ENTITY writes this field at 0x48D60B.
+    inline constexpr unsigned VehicleLastDamageEntity = 0x50C;
     inline constexpr std::uintptr_t VehicleAudioIndex = 0x4F77BB;
-    inline constexpr std::uintptr_t CarGunJustDown = 0x53FFE0;
+    inline constexpr std::uintptr_t GetCarGunFired = 0x53FF90, CarGunJustDown = 0x53FFE0;
     inline constexpr std::uintptr_t GetMeleeAttack = 0x540340;
     inline constexpr unsigned DrunkDrivingBufferUsed = 0x74, SteeringHistorySize = 10;
     inline constexpr std::uintptr_t ControlsDisabled = 0xB73566;
@@ -360,18 +404,24 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t CurrentColours = 0xB7C4A0;
     inline constexpr std::uintptr_t TimeInMilliseconds = 0xB7CB84;
     inline constexpr std::uintptr_t PlayerPed = 0xB7CD98;
+    // CPlayerInfo::m_nHavocCaused. CVehicle::InflictDamage adds at 0x6D7D4A.
+    inline constexpr std::uintptr_t PlayerHavoc = PlayerPed + 0x140;
     // US 1.0 CPlayerInfo. These are live stunt times, separate from the personal bests.
     inline constexpr std::uintptr_t BikeRearWheelCounter = PlayerPed + 0x104, BikeFrontWheelCounter = PlayerPed + 0x10C;
     inline constexpr std::uintptr_t InfiniteSprint = PlayerPed + 0x14C, FireProof = PlayerPed + 0x14E;
     inline constexpr std::uintptr_t MaxHealth = PlayerPed + 0x14F, MaxArmour = PlayerPed + 0x150;
     inline constexpr std::uintptr_t InfiniteOxygen = 0x969130 + 62, AllTaxisNitro = 0x969130 + 91;
     inline constexpr std::uintptr_t DisableRemoteDetonation = 0xC1CC00;
+    inline constexpr std::uintptr_t DisableRemoteDetonationOnContact = 0xC1CC01;
     inline constexpr std::uintptr_t GetOutOfJailFree = PlayerPed + 0x151;
     inline constexpr std::uintptr_t BombsAreFree = 0x96C00A;
     inline constexpr std::uintptr_t SetAllCarsCanBeDamaged = 0x5668F0;
     inline constexpr std::uintptr_t OverrideNextRestart = 0x4607D0;
     inline constexpr std::uintptr_t PlayerFailedCriticalMission = 0x56E830;
     inline constexpr std::uintptr_t RemoteVehicle = PlayerPed + 0xB0; // CPlayerInfo, after CPlayerPedData
+    inline constexpr std::uintptr_t TakeRemoteControlledCarFromPlayer = 0x45AE80;
+    inline constexpr std::uintptr_t AfterRemoteExplosion = PlayerPed + 0xDD;
+    inline constexpr std::uintptr_t FadeAfterRemoteExplosion = PlayerPed + 0xDF;
     // CMenuManager fields used by SA 1.0 US UserInput (0x57FD70).
     inline constexpr unsigned DisplayMouse = 0xB8, MouseX = 0xBC, MouseY = 0xC0;
     inline constexpr unsigned MouseWinX = 0xE0, MouseWinY = 0xE4;
@@ -380,6 +430,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t SfxVolume = FrontEndMenuManager + 0x4F;
     inline constexpr std::uintptr_t MusicVolume = 0xBA6798;
     inline constexpr std::uintptr_t MenuAccessWidescreen = FrontEndMenuManager + 0x34;
+    inline constexpr std::uintptr_t CodePause = 0xB7CB48, UserPause = 0xB7CB49;
     inline constexpr std::uintptr_t MenuActive = 0xBA67A4;
     inline constexpr std::uintptr_t BigMessages = 0xBAACC0;
     inline constexpr std::uintptr_t HelpMessageState = 0xBAA474, HelpMessage = 0xBAA7A0;
@@ -390,6 +441,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t ScreenHeight = 0xC17048;
     inline constexpr std::uintptr_t TheText = 0xC1B340;
     inline constexpr std::uintptr_t MarkerArray = 0xC7DD58;
+    inline constexpr std::uintptr_t LightningFlash = 0xC812CC;
     inline constexpr std::uintptr_t Wind = 0xC812F0;
     inline constexpr std::uintptr_t ExtraSunnyness = 0xC812F8;
     inline constexpr std::uintptr_t Foggyness = 0xC81300;
@@ -419,6 +471,7 @@ namespace stories::sa::addr
                                     BufferedTwoColours = 0x70EDE0;
     inline constexpr std::uintptr_t RenderCoronasCall = 0x53E18E, RenderCoronas = 0x6FAEC0;
     inline constexpr std::uintptr_t DrawPlayerAmmoCall = 0x58FA25, DrawAmmo = 0x5893B0;
+    inline constexpr std::uintptr_t RasterLock = 0x7FB2D0, RasterUnlock = 0x7FAEC0;
     inline constexpr std::uintptr_t DrawWeaponCall = 0x58F944, DrawWeaponIcon = 0x58D7D0;
     inline constexpr std::uintptr_t DrawClockCall = 0x58EC21, DrawMoneyCall = 0x58F607;
     inline constexpr std::uintptr_t DrawArmourCall = 0x58EF6B, RenderArmourBar = 0x5890A0;
@@ -446,6 +499,8 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t PedLightColour = 0xC886C4, DirectionalLightColour = 0xC886B4;
     inline constexpr std::uintptr_t DirectionalLight = 0xC886EC;
     inline constexpr std::uintptr_t GameState = 0xC8D4C0;
+    inline constexpr std::uintptr_t ExitGameCall = 0x748E6B, GameShutdown = 0x53C900;
+    inline constexpr std::uintptr_t ExitAudioCall = 0x748E75, AudioShutdown = 0x507CB0;
     inline constexpr std::uintptr_t D3DDevice = 0xC97C28;
     inline constexpr std::uintptr_t ColourFilterCall = 0x704D1E, ColourFilter = 0x703650;
     inline constexpr std::uintptr_t RadiosityCall = 0x704FB3, Radiosity = 0x702080;
@@ -458,7 +513,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t GangInfo = 0xC091F0;
     inline constexpr std::uintptr_t GangAttackWithCops = 0xC091E0;
     inline constexpr std::uintptr_t SetZoneName = 0x588BB0;
-    inline constexpr std::uintptr_t PlaneGeneration = 0x8D33BC;
+    inline constexpr std::uintptr_t AmbientPlaneStatus = 0xC1CADC, GeneratedHelis = 0xC1C964;
     inline constexpr std::uintptr_t PedTypes = 0xC0BBE8;
     inline constexpr unsigned PedAnimGroup = 0x4D4, PedHate = 0x4F0;
     inline constexpr std::uintptr_t GetAnimGroupName = 0x4D3A20;
@@ -480,12 +535,14 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t ReportMissionAudioAt = 0x507340;
     inline constexpr std::uintptr_t GetTransformedBonePosition = 0x5E01C0;
     inline constexpr unsigned MiscComponentAngleOffset = 0x86C, PrevMiscComponentAngleOffset = 0x86E;
-    inline constexpr unsigned EntityRwObject = 0x18, EntityModelOffset = 0x22;
+    inline constexpr unsigned EntityRwObject = 0x18, EntityRandomSeed = 0x20, EntityModelOffset = 0x22;
     inline constexpr unsigned ModelRwObject = 0x1C, AtomicGeometry = 0x18;
     inline constexpr std::uintptr_t RpAtomicSetGeometry = 0x749D40;
     inline constexpr unsigned BuildingStride = 0x38, DummyStride = 0x38, EntityAreaOffset = 0x2F;
+    inline constexpr unsigned EntityLod = 0x30, EntityLodChildren = 0x34;
     inline constexpr unsigned PlaceableMatrix = 0x14, SimplePosition = 4, SimpleHeading = 0x10;
     inline constexpr std::uintptr_t GetEntityColModel = 0x535300, GetPlaceableMatrix = 0x411990;
+    inline constexpr std::uintptr_t RenderLineWithClipping = 0x6FF4F0;
     inline constexpr std::uintptr_t AttachPhysicalAtCurrentPose = 0x54D690;
     inline constexpr unsigned ObjectTypeOffset = 0x13C, AttachedToOffset = 0xFC, AttachOffset = 0x100;
     inline constexpr unsigned IgnoredCollisionEntity = 0x128;
@@ -494,6 +551,7 @@ namespace stories::sa::addr
     inline constexpr unsigned EntityUsesCollision = 1u;
     inline constexpr std::uintptr_t ApplyGravity = 0x542FE0, ApplyMoveSpeed = 0x542DD0;
     inline constexpr unsigned ObjectStride = 0x19C, ObjectDummy = 0x170, ObjectSource = 0x13C;
+    inline constexpr std::uintptr_t PedSay = 0x5EFFE0;
     inline constexpr unsigned ObjectFlags = 0x140, ObjectDamageEffect = 0x144, ObjectHealth = 0x154;
     inline constexpr std::uintptr_t DamageObject = 0x5A0D90;
     inline constexpr unsigned DamagedAtomic = 0x20, EntityDamaged = 1u << 9, EntityCulled = 1u << 27;
@@ -502,6 +560,8 @@ namespace stories::sa::addr
     inline constexpr unsigned IntelligenceTaskManager = 0x04;
     inline constexpr unsigned TaskPrimaryNonTemp = 2, TaskPrimaryMain = 3;
     inline constexpr std::uintptr_t FindActiveTaskByType = 0x681740;
+    inline constexpr int TaskEnterCarAsDriver = 701;
+    inline constexpr unsigned EnterCarTarget = 0xC;
     inline constexpr int TaskSimpleCower = 412, TaskSimpleHandsUp = 413;
     inline constexpr std::uintptr_t GetTaskUseGun = 0x600F70, GetPedReference = 0x54FF60;
     inline constexpr unsigned UseGunTarget = 0x1C;
@@ -525,7 +585,11 @@ namespace stories::sa::addr
     inline constexpr unsigned PedHealth = 0x540;
     inline constexpr unsigned PedFire = 0x730;
     inline constexpr std::uintptr_t PhotographTaken = 0xC8A7C0;
+    inline constexpr std::uintptr_t TakePhotographCall = 0x74278B, TakePhotograph = 0x73C1F0;
+    inline constexpr std::uintptr_t CameraMatrixForward = 0xB6F9AC;
     inline constexpr unsigned PedCombatFlags = 0x473;
+    inline constexpr unsigned PedSecondaryFlags = 0x470, PedDrowning = 1u << 19;
+    inline constexpr unsigned RenderDamaged = 1u << 9;
     inline constexpr unsigned PedMovementFlags = 0x46C, HierarchyDuration = 0x10;
     inline constexpr std::uintptr_t BloodPoolTexture = 0xC40400, AddPermanentShadow = 0x706F60;
     inline constexpr unsigned PedDontFight = 1u, PedCrouchWhenScared = 1u << 6, PedKnockedOffBike = 1u << 7;

@@ -2,6 +2,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Core/Game.h"
 #include "Debug/Probe.h"
+#include "Platform/SA/PedDamage.h"
 namespace stories
 {
     CGame::CGame(eStory story, const fs::path& report)
@@ -17,7 +18,7 @@ namespace stories
         try
         {
             wchar_t path[MAX_PATH];
-            const auto module = GetModuleHandleW(L"SALF.STORIES.asi");
+            const auto module = GetModuleHandleW(L"SASR.asi");
             const auto length = module ? GetModuleFileNameW(module, path, MAX_PATH) : 0;
             if (!length || length >= MAX_PATH)
                 return;
@@ -66,6 +67,8 @@ namespace stories
             MissionTest();
         if (m_bTestConsole)
             ConsoleTest();
+        if (m_bTestDebugger)
+            DebuggerTest();
         if (m_bTestPager)
             PagerTest();
         auto& b = *m_pWorld;
@@ -97,25 +100,6 @@ namespace stories
     {
         using enum scm::eOperation;
         auto& log = m_Output;
-        if (d.operation == ClearTaxiShortcut)
-        {
-            m_TaxiDestination.reset();
-            return true;
-        }
-        if (d.operation == TaxiDestination)
-        {
-            m_TaxiDestination = CWorld::tTaxiStop{{d.args[0].AsFloat(), d.args[1].AsFloat(), d.args[2].AsFloat()},
-                                                  d.args[3].AsFloat()};
-            return true;
-        }
-        if (d.operation == TaxiPickup)
-        {
-            if (m_TaxiPickups.size() < 16)
-                m_TaxiPickups.push_back(
-                    {{d.args[0].AsFloat(), d.args[1].AsFloat(), d.args[2].AsFloat()}, d.args[3].AsFloat()});
-            log << "SESSION taxiPickups=" << m_TaxiPickups.size() << "\n";
-            return true;
-        }
         if (d.operation == ClockWarning)
         {
             auto& event = m_ClockWarning;
@@ -174,7 +158,10 @@ namespace stories
         };
         m_pScripts->m_Observe = [this](auto& t, auto& d, auto status)
         {
+            m_View.m_Debugger.After(t, d, status);
             m_View.Record(t, d, status, m_pScripts->m_Severity);
+            if (m_PadTest.enabled && (status == scm::eOpcodeStatus::Host || status == scm::eOpcodeStatus::VM))
+                ObservePadTest(t, d);
             if (m_bTestLiberty && !m_bTestLibertyCamera && status == scm::eOpcodeStatus::Host &&
                 t.m_nMissionId >= 0)
                 TestLiberty(t, d);
@@ -210,6 +197,17 @@ namespace stories
             return ProcessSessionCommand(t, d) || m_pWorld->ProcessScriptCommand(t, d);
         };
         m_View.m_pWorld = m_pWorld.get();
+        m_View.m_Debugger.Start(*m_pScripts, CFileMgr::Build);
+        m_bTestDebugger = CFileMgr::HasArgument(" -stories-scm-test") &&
+                          CFileMgr::HasArgument(" -stories-background-test");
+        m_View.m_Debugger.Attach(*m_pWorld);
+        m_View.m_Debugger.m_OnOpen = [this]()
+        {
+            m_View.CloseQuick();
+            m_View.m_bConsole = m_View.m_bShowDebugger = m_View.m_bSelectTab = true;
+            m_View.m_bShowOpcodes = false;
+        };
+        m_View.m_Debugger.m_OnHold = [this]() { m_View.InspectStop(); };
         m_pWorld->m_Radar.m_OnError = [this](const std::string& line)
         {
             debug::CDebugLog::Error(line);
@@ -248,7 +246,34 @@ namespace stories
         LogBuild(m_Image.m_Script);
         m_Output << "PACK LCS5 strict resident_sha256=" << m_Image.m_Checksum << "\n" << std::flush;
         m_bTrafficTest = host::probe::enabled && CFileMgr::HasArgument(" -stories-traffic-test");
-        m_bTestLiberty = host::probe::enabled && CFileMgr::HasArgument(" -stories-lcs-story") &&
+        m_PadTest.enabled = host::probe::enabled && CFileMgr::HasArgument(" -stories-lcs-pad") &&
+                            CFileMgr::HasArgument(" -stories-private-lcs") &&
+                            !std::strcmp(CFileMgr::Lab, VCS_LAB_ROOT "\\drive");
+        if (m_PadTest.enabled)
+        {
+            constexpr char limit[] = " -stories-pad-limit=";
+            if (const auto* arg = std::strstr(GetCommandLineA(), limit))
+                m_PadTest.limit = unsigned(std::clamp(std::atoi(arg + sizeof(limit) - 1), 1, 1000));
+            m_PadTest.failure = CFileMgr::HasArgument(" -stories-pad-failure");
+            m_PadTest.approach = CFileMgr::HasArgument(" -stories-pad-approach");
+            const char* mode = m_PadTest.approach ? (m_PadTest.failure ? "approach-failure" : "approach")
+                                                 : (m_PadTest.failure ? "failure" : "normal");
+            const bool protect = m_PadTest.approach && !m_PadTest.failure && CFileMgr::HasArgument(" -stories-pad-god");
+            if (protect)
+            {
+                Require(host::InstallPedDamageFilter(), "Drive player damage filter");
+                m_bTestGod = true;
+                mode = "approach-god";
+            }
+            m_Output << "PAD_RUN begin mode=" << mode << std::endl;
+            if (m_PadTest.approach)
+                m_Output << "ASSIST approach enabled" << std::endl;
+            if (protect)
+                m_Output << "ASSIST god player damage filter enabled" << std::endl;
+            if (protect)
+                m_Output << "PAD_PROTECTION player only during host physics" << std::endl;
+        }
+        m_bTestLiberty = !m_PadTest.enabled && host::probe::enabled && CFileMgr::HasArgument(" -stories-lcs-story") &&
                          GetEnvironmentVariableA("STORIES_LCS_TEST", nullptr, 0);
         char probeMode[16]{};
         m_bTestLibertyCamera = m_bTestLiberty &&
@@ -371,6 +396,7 @@ namespace stories
                     Input();
                     if (m_bTestLiberty)
                         CampaignInputLiberty();
+                    ++m_View.m_Debugger.m_nFrame;
                     m_pWorld->BeginPadFrame();
                     if (!vcs)
                         m_pWorld->SampleWeaponUse();
@@ -381,11 +407,26 @@ namespace stories
                     {
                         m_pWorld->m_CutsceneMgr.FlushExtraMessage();
                         m_pWorld->m_bDetonatorUsed = false;
+                        m_pWorld->m_bSniperTrace = false;
                     }
                     ProcessStorage();
                     RestorePlayer(ms);
                     m_pWorld->Process(dt, !m_Resumed || m_bRestored);
+                    if (m_PadTest.enabled)
+                        UpdatePadTest();
                     m_View.Update(dt);
+                    // Some host damage paths bypass CEventDamage::AffectsPed.
+                    // Apply the console's temporary player proofs only across
+                    // the physics step. Trainer::Process restores them before SCM.
+                    if (m_bTestGod && m_PadTest.enabled && m_PadTest.approach && !m_PadTest.failure && m_PadTest.owner)
+                    {
+                        auto& car = m_PadTest.protectedRemote;
+                        if (car >= 0 && (m_pWorld->m_nRemoteOwner != m_PadTest.owner ||
+                                         car != m_pWorld->m_nRemoteCar || car != m_pWorld->GetRemoteVehicle()))
+                            car = -1;
+                        m_View.m_Trainer.ProtectTestPlayer(*m_pWorld, car);
+                    }
+                    m_View.m_Debugger.EndFrame();
                     if (m_bTrafficTest && !m_bTestWorld && (vcs ? m_pWorld->m_bHandedOff : m_pWorld->m_bControlReady))
                         TrafficTest(ms);
                     if (!vcs && m_bTestLiberty && m_pWorld->m_bControlReady && (!m_Resumed || m_bRestored))
@@ -440,8 +481,8 @@ namespace stories
             }
             m_bCutsceneUpdated = false;
             if (vcs || m_Profile.story == eStory::LCS)
-                m_pWorld->m_Radio.Update(m_pWorld->m_ScriptEngine, m_pWorld->m_Player.m_nActor,
-                                         m_pWorld->m_bHandedOff, *reinterpret_cast<bool*>(sa::addr::MenuActive));
+                m_pWorld->m_Radio.Update(*m_pWorld, m_pWorld->m_bHandedOff,
+                                         *reinterpret_cast<bool*>(sa::addr::MenuActive));
             if (m_nSample == 10 || m_nSample % 125 == 124 || (m_pWorld->m_bHandedOff && !m_nControlFrames))
                 m_View.Dump();
             if (!m_bTestWorld && !m_bTestConsole && !m_bTestPager && !m_bTestMission && m_SceneQueue.empty())
@@ -529,7 +570,7 @@ namespace stories
         else if (m_pWorld)
             m_pWorld->m_Radio.Stop();
         swimTest = false;
-        testForkAxis = 0;
+        testForkAxis = testReverse = 0;
         m_bStopped = true;
         m_View.m_Error = m_View.m_Assertion.empty() ? e.what() : m_View.m_Assertion;
         m_View.m_bConsole = true;

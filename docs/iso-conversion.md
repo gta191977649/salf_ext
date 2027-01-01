@@ -9,7 +9,7 @@ file read-only. If it is missing, the menu shows the folder and filename on sepa
 lines. All package paths below are relative to `update\gtavcs`. The current SA
 adapter runs only in the development sandbox.
 
-SALF starts the packaged decoder at `scripts\StoriesInstaller.exe` when it
+SASR starts the packaged decoder at `scripts\StoriesInstaller.exe` when it
 needs to generate runtime files. Players need the image, a supported SA
 installation, the plugin and its decoder. The decoder includes its own Python
 runtime, the Win32 model converter, the script scanner and the symbol tables.

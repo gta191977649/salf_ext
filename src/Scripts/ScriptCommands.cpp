@@ -65,6 +65,10 @@ namespace stories
         case scm::eOperation::GetRadioChannelAllValues:
         case scm::eOperation::SetRadioChannel:
         case scm::eOperation::GetRadioChannel:
+            // A script can warp into a car and query or set its tuner before the next frame.
+            if (d.operation == scm::eOperation::SetRadioChannel || d.operation == scm::eOperation::GetRadioChannel ||
+                d.operation == scm::eOperation::GetRadioChannelAllValues)
+                m_Radio.SyncVehicle(*this);
             return m_Radio.ProcessAudioCommand(d, m_Peds.m_Attached.contains(m_Player.m_nActor));
         default:
             return ProcessOperation(t, d);
@@ -75,9 +79,12 @@ namespace stories
     {
         switch (d.operation)
         {
+        case scm::eOperation::AddToggleableBlipForCoord:
         case scm::eOperation::AddBlipForCoordOld:
         case scm::eOperation::DimBlip:
         case scm::eOperation::DrawCheckpointWithAlpha:
+        case scm::eOperation::SetNavigationArrow:
+        case scm::eOperation::ClearNavigationArrow:
         case scm::eOperation::DrawCheckpoint:
         case scm::eOperation::CreateCheckpointArrowDeprecated:
         case scm::eOperation::ChangeBlipScale:
@@ -99,6 +106,7 @@ namespace stories
         case scm::eOperation::AddSphere0172:
         case scm::eOperation::RemoveSphere0172:
         case scm::eOperation::GenerateRandomFloatInRange:
+        case scm::eOperation::GenerateRandomInt:
         case scm::eOperation::GenerateRandomIntInRange:
         case scm::eOperation::AddExplosion:
         case scm::eOperation::ClearSmallPrints:
@@ -141,6 +149,7 @@ namespace stories
         case scm::eOperation::UnknownCharAreaCommand15f2:
         case scm::eOperation::SetCharSearchThreat:
         case scm::eOperation::ClearCharThreatSearch:
+        case scm::eOperation::OverrideCharMoveAnim:
         case scm::eOperation::SetAnimGroupForChar:
         case scm::eOperation::GetAnimGroupFromChar:
         case scm::eOperation::IsCharOnFire:
@@ -179,6 +188,14 @@ namespace stories
         case scm::eOperation::SetCharUsePednodeSeek:
         case scm::eOperation::SetCharObjRunToCoord:
         case scm::eOperation::SetCharObjFleeCharOnFootAlways:
+        case scm::eOperation::SetCharObjFollowRoute:
+        case scm::eOperation::AddRoutePoint:
+        case scm::eOperation::ClearRoute:
+        case scm::eOperation::AddPedsInAreaToColl:
+        case scm::eOperation::SetCollObjFleeOnFootTillSafe:
+        case scm::eOperation::SetCollObjFleeCharOnFootAlways:
+        case scm::eOperation::SetCollObjFleeCharOnFootTillSafe:
+        case scm::eOperation::ClearColl:
         case scm::eOperation::SetCharObjWaitInCar:
         case scm::eOperation::SetCharCantBeDraggedOut:
         case scm::eOperation::SetCharFrightenedInJackedCar:
@@ -226,6 +243,11 @@ namespace stories
         case scm::eOperation::IsCharObjNoObj:
         case scm::eOperation::SetCharObjDestroyObject:
         case scm::eOperation::SetCharHailTaxi:
+        case scm::eOperation::GetRandomCharInZone:
+        case scm::eOperation::SetCharIsChrisCriminal:
+        case scm::eOperation::IsCharMale:
+        case scm::eOperation::GetNumberOfFollowers:
+        case scm::eOperation::IsCharLeavingVehicleToDie:
         case scm::eOperation::MoveChar:
         case scm::eOperation::SetCharBleeding:
         case scm::eOperation::RemoveCharWeaponInSlot:
@@ -243,6 +265,7 @@ namespace stories
         case scm::eOperation::UnknownCommand1693:
         case scm::eOperation::UnknownCharSetCommand8248:
         case scm::eOperation::AttachCharToObject:
+        case scm::eOperation::SetCharObjGuardSpot:
         case scm::eOperation::SetCharObjGuardArea:
         case scm::eOperation::SetCharAnim03fb:
         case scm::eOperation::UnknownPlayerCommand6421:
@@ -256,6 +279,7 @@ namespace stories
         case scm::eOperation::SetCharObjDestroyCar:
         case scm::eOperation::CreateRandomChar:
         case scm::eOperation::CreateRandomCharAsDriver:
+        case scm::eOperation::SetCharObjFollowCharInFormation:
         case scm::eOperation::SetCharObjGotoCharOnFoot:
         case scm::eOperation::SetCarObjFleeCar:
         case scm::eOperation::UnknownCharCommand8375:
@@ -269,6 +293,7 @@ namespace stories
         case scm::eOperation::MakeCharInvisible:
         case scm::eOperation::TieChar:
         case scm::eOperation::ClearLeader:
+        case scm::eOperation::IsCharInCharsGroup:
         case scm::eOperation::CharInRangeOfPlayer:
         case scm::eOperation::UndressChar:
         case scm::eOperation::UnknownCommand7272:
@@ -309,6 +334,7 @@ namespace stories
         case scm::eOperation::GetCarHeading:
         case scm::eOperation::GetCarSpeed:
         case scm::eOperation::IsCarDead:
+        case scm::eOperation::IsCarDriverBeingJacked:
         case scm::eOperation::IsCarUpright:
         case scm::eOperation::IsCarInWater:
         case scm::eOperation::UnknownVehicleCommand532c:
@@ -322,6 +348,15 @@ namespace stories
         case scm::eOperation::UnknownGetObjectFromCarCommand7393:
         case scm::eOperation::UnknownCarSetCommand9338:
         case scm::eOperation::GetCarColours:
+        case scm::eOperation::OverrideCarRemoteControl:
+        case scm::eOperation::GiveRemoteControlledCarToPlayer:
+        case scm::eOperation::IsPlayerInRemoteMode:
+        case scm::eOperation::SetEnableRcDetonate:
+        case scm::eOperation::SetEnableRcDetonateOnContact:
+        case scm::eOperation::RemoveRcBuggy:
+        case scm::eOperation::BlowUpRcBuggy:
+        case scm::eOperation::SetCarIsReward:
+        case scm::eOperation::CancelRemoteMode:
         case scm::eOperation::UnknownCommand5271:
         case scm::eOperation::FireHunterGun:
         case scm::eOperation::IsCarInAirProper:
@@ -358,6 +393,8 @@ namespace stories
         case scm::eOperation::CreateCharInsideCar:
         case scm::eOperation::GetOffsetFromCarInWorldCoords:
         case scm::eOperation::GetOffsetFromCharInWorldCoords:
+        case scm::eOperation::SetTankDetonateCars:
+        case scm::eOperation::SetCarRandomRouteSeed:
         case scm::eOperation::SetCarDrivingStyle:
         case scm::eOperation::HeliGotoCoords:
         case scm::eOperation::SetHeliOrientation:
@@ -430,6 +467,7 @@ namespace stories
         case scm::eOperation::ProcessCarOpenDoor:
         case scm::eOperation::PopCarBootUsingPhysics:
         case scm::eOperation::DamageCarBoot:
+        case scm::eOperation::RemoveCarBoot:
         case scm::eOperation::DamageCar:
         case scm::eOperation::MakeVehicleInvisible:
         case scm::eOperation::RemoveCarFromMissionCleanupList:
@@ -437,6 +475,7 @@ namespace stories
             return ProcessVehicleCommands(t, d);
         case scm::eOperation::SetTargetCarForMissionGarage:
         case scm::eOperation::CarInsideGarage:
+        case scm::eOperation::HasImportGarageSlotBeenFilled:
         case scm::eOperation::GarageContainCar:
         case scm::eOperation::IsGarageOpen:
         case scm::eOperation::IsGarageClosed:
@@ -448,8 +487,10 @@ namespace stories
         case scm::eOperation::GarageResprayDone:
         case scm::eOperation::SetGarageDoorTypeToSwingOpen:
         case scm::eOperation::SetGarageMaxCarsTo:
-            return m_Garages.ProcessCommand(t, d, m_Scripts.m_Log);
+            return m_Garages.ProcessCommand(t, d, m_Scripts.m_Log, IsLcs());
         case scm::eOperation::RotateObject:
+        case scm::eOperation::GetRandomObjectInAreaNoSave:
+        case scm::eOperation::SlideObjectRelative:
         case scm::eOperation::SlideObject:
         case scm::eOperation::UnknownObjectSetCommand7418:
         case scm::eOperation::SetObjectHealth:
@@ -474,6 +515,7 @@ namespace stories
         case scm::eOperation::FreezeObjectPosition:
         case scm::eOperation::SetObjectProofs:
         case scm::eOperation::AttachObjectToCar:
+        case scm::eOperation::PlaceObjectRelativeToCar:
         case scm::eOperation::DetachObjectFromChar:
         case scm::eOperation::DetachObjectFromCar:
         case scm::eOperation::MarkObjectAsNoLongerNeeded:
@@ -499,6 +541,7 @@ namespace stories
         case scm::eOperation::ShakeCam:
         case scm::eOperation::GetDebugCameraPosition:
         case scm::eOperation::GetDebugCameraPointAt:
+        case scm::eOperation::SetCameraZoom:
         case scm::eOperation::GetCameraVehicleZoomBase:
         case scm::eOperation::HasPhotographBeenTaken:
         case scm::eOperation::SetPhotographHasNotBeenTaken:
@@ -511,7 +554,7 @@ namespace stories
         case scm::eOperation::PointCameraAtPoint:
             return ProcessCameraCommands(t, d);
         default:
-            return (IsVcs() && m_Player.m_Activities.ProcessCommand(d)) || ProcessLocateCommands(t, d);
+            return m_Player.m_Activities.ProcessCommand(d) || ProcessLocateCommands(t, d);
         }
     }
 } // namespace stories
@@ -523,6 +566,7 @@ namespace stories
         if (!m_Player.m_bSpawned)
             return;
         m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_CONTROL, m_Player.m_nPlayer, enabled);
+        m_nPlayerControlOwner = enabled ? 0 : thread.m_nOwnerId;
         m_bHandedOff = m_bControlReady && enabled == 1;
         if (m_bHandedOff)
         {
@@ -626,14 +670,8 @@ namespace stories
             return true;
         }
         case Widescreen:
-        {
-            const int h = a.at(0).AsInt();
-            m_bHudHidden = h;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_WIDESCREEN, h);
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_DISPLAY_HUD, int(!h && !m_nHiddenHudOwner));
-            UpdateRadar();
+            SetWidescreen(a.at(0).AsInt() != 0, thread.m_nOwnerId);
             return true;
-        }
         case LoadCutscene:
             m_CutsceneMgr.LoadCutsceneData(a.at(0).val.str);
             return true;
@@ -651,6 +689,16 @@ namespace stories
             return true;
         case ClearCutscene:
             m_CutsceneMgr.DeleteCutsceneData();
+            if (IsLcs())
+            {
+                // DeleteCutsceneData restores the gameplay camera and releases
+                // MakePlayerSafe (SLUS-21423 0x357B24..0x357BAC). A subsequent
+                // SET_CAMERA_BEHIND_PLAYER only changes the camera direction.
+                m_Camera.CancelPan();
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA_JUMPCUT);
+                SetWidescreen(false, 0);
+                this->SetPlayerControl(1, thread, command);
+            }
             return true;
         case scm::eOperation::GetRandomCopInArea:
         case scm::eOperation::GetRandomCharInArea:
@@ -660,7 +708,25 @@ namespace stories
         {
             const int index = a.at(0).AsInt();
             Require(unsigned(index) < m_nAllocatedPhones, "Invalid LCS phone");
-            m_Phones[index].state = command.operation == TurnPhoneOn ? 9 : 0;
+            // A ringing booth can have a locate cylinder without an SCM radar trace.
+            // Keep the proximity icon separate from script handles and objectives.
+            auto& phone = m_Phones[index];
+            if (command.operation == TurnPhoneOff)
+            {
+                if (phone.blip != -1)
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_BLIP, std::exchange(phone.blip, -1));
+                return true;
+            }
+            if (phone.blip != -1)
+                return true;
+            const auto icon = std::ranges::find(m_Radar.m_Icons, "phone", &CRadar::tIcon::name);
+            if (icon != m_Radar.m_Icons.end() && icon->texture && icon->slot)
+            {
+                const auto& p = phone.position;
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD, p.x, p.y, p.z,
+                                              icon->slot, sa::tScriptOutput{0});
+                phone.blip = m_ScriptEngine.GetResult();
+            }
             return true;
         }
         case HospitalRestart:
@@ -717,8 +783,9 @@ namespace stories
         {
             ObservePickupRewards();
             const int handle = a.at(0).AsInt();
-            const bool collected = m_Pickups.Contains(handle) &&
-                                   m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_PICKUP_BEEN_COLLECTED, handle);
+            // LCS queries the collection history by value, even for a zero
+            // reference. The live ownership registry is only for cleanup.
+            const bool collected = m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_PICKUP_BEEN_COLLECTED, handle);
             if (collected && m_SavePickups.erase(handle))
                 m_Pickups.Remove(handle);
             thread.UpdateCompareFlag(collected, command.neg);
@@ -949,6 +1016,9 @@ namespace stories
             thread.UpdateCompareFlag(match, command.neg);
             return true;
         }
+        case SetCrusherRewardMultiplier:
+            m_nCrusherRewardMultiplier = u8(a[0].AsInt());
+            return true;
         case ActivateCrusherCrane:
             ActivateCrusher(command);
             return true;

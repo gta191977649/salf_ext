@@ -25,7 +25,11 @@ tBuildingVertex BuildingVS(float4 position : POSITION, float4 prelit : COLOR0, f
     if (primary.w > 0)
         lit = min(255.0, bytes * primary.rgb + additive.rgb);
     else if (all(floor(packed * (255.0 / 31.0)) == bytes) && all(material.rgb == 255.0))
-        lit = floor(min(255.0, packed * 8.0 * primary.rgb + additive.rgb));
+    {
+        float shadow = saturate(1.0 - max(bytes.r, max(bytes.g, bytes.b)) / 128.0);
+        float fill = prelit.a > 0.0 ? additive.w * shadow : 0.0;
+        lit = floor(min(255.0, packed * 8.0 * primary.rgb + additive.rgb + fill));
+    }
     v.colour = float4(lit, prelit.a * material.a) / 255.0;
     return v;
 }

@@ -36,6 +36,11 @@ namespace stories
                 in >> v.x >> v.y >> v.z;
             Require(in && s.group >= -1 && s.group < int(m_Groups.size()) && unsigned(s.entity) < 6858,
                     "invalid building swap");
+            std::string tail;
+            std::getline(in, tail);
+            std::istringstream extra(tail);
+            if (!(extra >> s.original))
+                s.original = -1;
             m_Swaps.push_back(s);
         }
         int group;
@@ -178,6 +183,52 @@ namespace stories
 
 namespace stories
 {
+    void CBuilding::BindExteriorSwaps(CWorld& world)
+    {
+        using namespace sa::addr;
+        const auto& bindings = CGameResources::Active().m_Bindings;
+        const sa::CPlacementPool pool(eElement::Building);
+        for (const auto& s : m_Swaps)
+        {
+            if (s.group >= 0 || s.model == s.original || world.m_Rooms.contains({s.hash, s.state}))
+                continue;
+            std::vector<std::pair<int, int>> candidates;
+            int variant = -1;
+            for (int i = 0; i < pool.Capacity(); ++i)
+            {
+                const int handle = pool.Handle(i);
+                const auto* item = pool.Resolve(handle);
+                if (!item || item[EntityAreaOffset])
+                    continue;
+                const auto* matrix = *reinterpret_cast<const u8* const*>(item + PlaceableMatrix);
+                const auto& pos = *reinterpret_cast<const CVector*>(matrix ? matrix + MatrixPosition : item + SimplePosition);
+                if ((pos - s.axis[3]).GetLength() > .01f)
+                    continue;
+                const int source = bindings.PlacementSource(*reinterpret_cast<const uint16_t*>(item + EntityModelOffset));
+                if (source == s.model)
+                    variant = handle;
+                else if (source >= 0 && (s.original < 0 || s.original == source))
+                    candidates.emplace_back(source, handle);
+            }
+            if (variant < 0)
+                continue;
+            // Legacy packages only recorded the replacement. Match the
+            // colocated original, excluding other variants and LOD parents.
+            auto& entries = world.m_ExteriorSwaps[s.hash];
+            entries.emplace(s.state, variant);
+            for (const auto& [source, handle] : candidates)
+            {
+                if (s.original < 0 &&
+                    (pool.Resolve(handle)[EntityLodChildren] ||
+                     std::any_of(m_Swaps.begin(), m_Swaps.end(),
+                                 [&](const auto& v) { return v.hash == s.hash && v.model == source; })))
+                    continue;
+                entries.emplace(0, handle);
+            }
+        }
+        world.m_Scripts.m_Log << "BUILDINGS exterior groups=" << world.m_ExteriorSwaps.size() << "\n";
+    }
+
     void CBuilding::BindBuildings(std::ostream& log)
     {
         using namespace sa::addr;

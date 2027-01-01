@@ -77,10 +77,30 @@ namespace stories
         Require(zones.eof() && m_Zones.size() == 185 && sites.eof() && m_Sites.size() == 30,
                 "invalid world tables");
         log << "ZONES loaded=" << m_Zones.size() << " sites=" << m_Sites.size() << "\n";
+        BindGangs();
+    }
+
+    void CTheZones::BindGangs()
+    {
         std::memcpy(m_SavedGangs.data(), reinterpret_cast<void*>(GangInfo), sizeof(m_SavedGangs));
         std::memcpy(m_SavedCops.data(), reinterpret_cast<void*>(GangAttackWithCops), sizeof(m_SavedCops));
-        m_bSavedPlane = *reinterpret_cast<bool*>(PlaneGeneration);
         m_bBound = true;
+    }
+
+    bool CTheZones::ApplyGangWeapons(int gang, int first, int second, bool liberty)
+    {
+        const auto action = liberty ? CWeapon::FromLiberty : CWeapon::ToNative;
+        const int a = action(first), b = action(second);
+        if (a < 0 || b < 0)
+            return false;
+        auto& group = m_Gangs.at(gang);
+        group.weapons[0] = first;
+        group.weapons[1] = second;
+        auto slots = reinterpret_cast<int*>(GangInfo) + gang * 4;
+        slots[1] = a;
+        slots[2] = b;
+        slots[3] = 0;
+        return true;
     }
 
     CTheZones::~CTheZones()
@@ -89,7 +109,6 @@ namespace stories
             return;
         std::memcpy(reinterpret_cast<void*>(GangInfo), m_SavedGangs.data(), sizeof(m_SavedGangs));
         std::memcpy(reinterpret_cast<void*>(GangAttackWithCops), m_SavedCops.data(), sizeof(m_SavedCops));
-        *reinterpret_cast<bool*>(PlaneGeneration) = m_bSavedPlane;
         if (!m_AreaLabels.empty())
             reinterpret_cast<void(__cdecl*)(const char*, bool)>(SetZoneName)(nullptr, true);
     }
@@ -226,16 +245,7 @@ namespace stories
                 reinterpret_cast<u8*>(GangAttackWithCops)[h] = I(1) != 0;
                 break;
             case scm::eOperation::SetGang:
-            {
-                const int first = CWeapon::ToNative(I(1)), second = CWeapon::ToNative(I(2));
-                if (first < 0 || second < 0)
-                    return false;
-                auto slots = reinterpret_cast<int*>(GangInfo) + h * 4;
-                slots[1] = first;
-                slots[2] = second;
-                slots[3] = 0;
-                break;
-            }
+                return ApplyGangWeapons(h, I(1), I(2), false);
             case scm::eOperation::UnknownGangSetCommand2891:
                 gang.percent = std::min<int>(u8(I(1)), 100);
                 break;
@@ -318,8 +328,13 @@ namespace stories
         case scm::eOperation::GetNameOfZone:
         case scm::eOperation::GetNameOfInfoZone:
         {
+            // SLUS-21590 0x367AC8 reads the district table (+0x0C) for
+            // localized names. 0x367BB0 reads the population table (+0x10)
+            // whose type-2 labels are used for script comparisons.
+            if (a.size() != 4 || !a[3].ptr || a[3].ptr == &world.m_Scripts.m_VM.m_Invalid)
+                return false;
             scm::SCRIPT_VAR result;
-            result.str = ZoneAt({F(0), F(1), F(2)}, d.operation == scm::eOperation::GetNameOfInfoZone).name;
+            result.str = ZoneAt({F(0), F(1), F(2)}, d.operation == scm::eOperation::GetNameOfZone).name;
             a[3].Set(result);
             break;
         }
@@ -347,7 +362,7 @@ namespace stories
                                      CVector{std::max(F(0), F(3)), std::max(F(1), F(4)), std::max(F(2), F(5))});
             break;
         case scm::eOperation::AllowPlanesToMove:
-            *reinterpret_cast<bool*>(PlaneGeneration) = m_bAllowPlanes = h != 0;
+            m_bAllowPlanes = h != 0;
             break;
         case scm::eOperation::UnknownGenerateCarsSetCommand7421:
             // 430998 tests the flag only on the water branch.
@@ -577,8 +592,39 @@ namespace stories
         read("NAV_ZONE", 0, m_Zones);
         read("INFO_ZONE", 2, m_Zones);
         read("MAP_ZONE", 3, m_LevelZones);
+        BindGangs();
         m_bExplicitLevels = true;
         m_nLevel = 0;
+    }
+
+    std::vector<unsigned> CTheZones::PoliceReport(CVector p) const
+    {
+        // SLUS-21423 0x2D46E0 searches default navigation zones child first.
+        // The speech table at 0x22C798 only intersects NAVIG.ZON at these two
+        // labels. An unmatched district suppresses the entire report.
+        const tZone* zone = nullptr;
+        for (const auto& z : m_Zones)
+            if (z.type == 0 && z.Contains(p) && (!zone || (zone->Contains(z.min) && zone->Contains(z.max))))
+                zone = &z;
+        if (!zone || (zone->name != "IND_ZON" && zone->name != "COM_ZON"))
+            return {};
+
+        // 0x22D378 uses the outer quarters of each axis and global SDT indices.
+        std::vector<unsigned> samples{0xF8, 0xFA, 0xF6, 0xCC};
+        const auto quarter = (zone->max - zone->min) * .25f;
+        if (p.y > zone->max.y - quarter.y)
+            samples.push_back(0xE5);
+        else if (p.y < zone->min.y + quarter.y)
+            samples.push_back(0x11B);
+        if (p.x > zone->max.x - quarter.x)
+            samples.push_back(0xA3);
+        else if (p.x < zone->min.x + quarter.x)
+            samples.push_back(0x136);
+        else if (samples.size() == 4)
+            samples.push_back(0x60);
+        samples.push_back(zone->name == "IND_ZON" ? 0xF74 : 0xF75);
+        samples.push_back(0xF8);
+        return samples;
     }
 
     bool CTheZones::InZone(const std::string& label, CVector p) const
@@ -601,11 +647,12 @@ namespace stories
             auto& gang = m_Gangs.at(value(0));
             if (op == SetGangCar)
                 gang.car = value(1);
+            else if (op == SetGangWeapons)
+                Require(ApplyGangWeapons(value(0), value(1), value(2), true), "Unsupported LCS gang weapon");
             else
             {
-                auto& pair = op == SetGangPeds ? gang.model : gang.weapons;
-                pair[0] = value(1);
-                pair[1] = value(2);
+                gang.model[0] = value(1);
+                gang.model[1] = value(2);
             }
             return;
         }

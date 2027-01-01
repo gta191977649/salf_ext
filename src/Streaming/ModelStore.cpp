@@ -88,8 +88,8 @@ namespace stories::lcs
             int slot;
             if (!(row >> slot >> name))
                 continue;
-            const auto independent = resources.m_Bindings.m_LibertyVehicles.find(slot);
-            const bool mapped = independent != resources.m_Bindings.m_LibertyVehicles.end();
+            const auto independent = resources.m_Bindings.m_VehicleSlots.find(slot);
+            const bool mapped = independent != resources.m_Bindings.m_VehicleSlots.end();
             if (mapped || chassis.contains(name))
             {
                 int type, wheel, handling, doors, category, frequency;
@@ -106,7 +106,7 @@ namespace stories::lcs
                     m_Taxis.insert(native);
             }
         }
-        for (const auto& [source, binding] : resources.m_Bindings.m_LibertyVehicles)
+        for (const auto& [source, binding] : resources.m_Bindings.m_VehicleSlots)
             Require(m_Vehicles.contains(source) && m_Members.contains("lsv" + std::to_string(source) + ".dff") &&
                         m_Members.contains("lsv" + std::to_string(source) + ".txd"),
                     "Missing LCS vehicle asset");

@@ -75,7 +75,7 @@ namespace stories
         unsigned Nearest(CVector p, bool pedestrian, bool water, bool allowClosed) const;
         void Initialise(const fs::path& paths, std::ostream& log);
         CVector FindWaterNode(CVector point) const;
-        CVector FindPedNode(CVector point, unsigned rank) const;
+        CVector FindPedNode(CVector point, unsigned rank, bool openLandOnly = false) const;
         tRoad FindRoad(CVector point, unsigned rank, float minLength, float maxDistance) const;
         std::vector<CVector> FindRoute(CVector start, CVector destination, bool useClosedRoads = false) const;
         static bool IsStraightRoute(CVector start, CVector destination, const std::vector<CVector>& nodes);

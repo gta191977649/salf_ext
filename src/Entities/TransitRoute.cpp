@@ -6,7 +6,7 @@ namespace stories
     {
         unsigned nodes, intervals;
         Require(input >> m_fLength >> m_fDuration >> nodes >> intervals && m_Nodes.empty() &&
-                    nodes > 1 && nodes < 4096 && intervals == 4 * stops + 1 &&
+                    nodes > 1 && nodes < 4096 && intervals == (stops ? 4 * stops + 1 : 5) &&
                     m_fLength > 0 && m_fLength < 20000 && m_fDuration > 0,
                 "Invalid transit route");
         for (unsigned i = 0; i < nodes; ++i)
@@ -32,7 +32,7 @@ namespace stories
             tInterval row;
             Require(input >> row.time >> row.distance >> row.speed >> row.acceleration &&
                         (i ? row.time > m_Intervals.back().time : row.time == 0) && row.time < m_fDuration &&
-                        row.distance >= 0 && row.distance < m_fLength && row.Stopped() == (i % 4 == 2),
+                        row.distance >= 0 && row.distance < m_fLength && row.Stopped() == (stops && i % 4 == 2),
                     "Invalid transit timetable");
             m_Intervals.push_back(row);
         }

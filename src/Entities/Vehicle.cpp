@@ -7,6 +7,37 @@ namespace stories
         return m_Cars.Contains(h) && sa.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, h);
     }
 
+    int CVehicle::ConsumeDamageVehicle(sa::CScriptEngine& engine, int handle) const
+    {
+        using namespace sa::addr;
+        const auto resolve = reinterpret_cast<const u8*(__cdecl*)(int)>(GetVehicle);
+        const auto* car = IsValid(engine, handle) ? resolve(handle) : nullptr;
+        if (!car)
+            return -1;
+        // SLUS-21423 0x250568 reads the last damage source once, even if
+        // several bodies are still touching the vehicle on the next frame.
+        const auto* source = *reinterpret_cast<const u8* const*>(car + VehicleLastDamageEntity);
+        if (!source)
+            return -1;
+        engine.ExecuteCommand(sa::COMMAND_CLEAR_CAR_LAST_DAMAGE_ENTITY, handle);
+        // The source may be a ped or a prop. Only return a live vehicle
+        // reference, without dereferencing a stale or non-vehicle pointer.
+        const auto* pool = *reinterpret_cast<const u8* const*>(VehiclePool);
+        if (!pool || source == car)
+            return -1;
+        const auto* flags = *reinterpret_cast<const u8* const*>(pool + PoolFlags);
+        const auto count = *reinterpret_cast<const unsigned*>(pool + PoolCapacity);
+        for (unsigned i = 0; flags && count <= 65535 && i < count; ++i)
+        {
+            if (flags[i] & 0x80)
+                continue;
+            const int ref = int(i << 8) | flags[i];
+            if (resolve(ref) == source)
+                return ref;
+        }
+        return -1;
+    }
+
     void CVehicle::tRoute::Rebuild(CWorld& world, int handle)
     {
         using namespace sa::addr;
@@ -82,7 +113,7 @@ namespace stories
 
     void CVehicle::Process(CWorld& world, unsigned dt)
     {
-        world.m_ModelInfo.UpdateVehicles();
+        world.m_ModelInfo.UpdateVehicles(&world.m_Radio);
         CBoat::TryBoard(world);
         // SA stores per-frame contacts. 03A4 consumes the latest vehicle hit
         // once, even if the VCS thread was asleep on the collision frame.
@@ -92,16 +123,21 @@ namespace stories
             if (!car)
             {
                 m_LastCollision.erase(handle);
+                m_TankDetonators.erase(handle);
                 continue;
             }
+            // Converted tanks have title-owned model IDs. Run the native
+            // speed and collision checks on vehicles armed by the script.
+            if (m_TankDetonators.contains(handle))
+                reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::BlowUpCarsInPath)(car);
             // Keep collision near live SCM cars just as SA does in CColStore::LoadCollision.
             // This is a per-frame request. Removing the handle releases it automatically.
             const auto matrix = *reinterpret_cast<const u8**>(car + 0x14);
             const auto& point = *reinterpret_cast<const CVector*>(matrix ? matrix + 0x30 : car + 4);
             reinterpret_cast<void(__cdecl*)(const CVector&, int)>(sa::addr::SetCollisionRequired)(
                 point, car[sa::addr::EntityAreaOffset]);
-            if (*reinterpret_cast<uint16_t*>(car + sa::addr::EntityModelOffset) == 530)
-                world.m_Objects.ProcessForklift(world.m_ScriptEngine, car);
+            if (world.IsLcs())
+                continue;
             auto hits = reinterpret_cast<u8**>(car + sa::addr::CollidedEntitiesOffset);
             for (int i = 0; i < std::min<int>(car[sa::addr::NumCollidedOffset], 6); ++i)
             {

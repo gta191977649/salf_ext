@@ -1,4 +1,5 @@
 #include "Platform/SA/Transit.h"
+#include "Core/Game.h"
 #include "Platform/SA/Addresses.h"
 #include "World/World.h"
 #include "Platform/SA/Host.h"
@@ -10,6 +11,89 @@ namespace stories::sa
     namespace
     {
         template<class T> T& Field(u8* p, unsigned offset) { return *reinterpret_cast<T*>(p + offset); }
+
+        using Update = void(__cdecl*)();
+        Update ambientPlanes, planeTrails;
+        using Required = int(__thiscall*)(void*);
+        Required required;
+        using HeliConstructor = u8*(__thiscall*)(u8*, int, int);
+        HeliConstructor constructHeli;
+
+        bool InStories()
+        {
+            return host::selected || host::lcsSelected;
+        }
+
+        void __cdecl GeneratePlanes()
+        {
+            if (!InStories())
+                ambientPlanes();
+        }
+
+        void __cdecl UpdateTrails()
+        {
+            if (!InStories())
+            {
+                planeTrails();
+                return;
+            }
+            // SLUS-21423 0x261F10 indexes trails by flight slot. The SA
+            // updater instead draws three unrelated paths over San Andreas.
+            const auto& game = Current();
+            if (!host::booted || !game || !game->m_pWorld || !game->m_pWorld->IsLcs() || game->m_bStopped)
+                return;
+            const auto& handles = game->m_pWorld->m_Planes.Handles();
+            for (unsigned i = 0; i < handles.size(); ++i)
+            {
+                if (!CTransit::Vehicle(handles[i]))
+                    continue;
+                const auto point = CTransit::Pose(handles[i]).position;
+                if (point.z > 100.f)
+                    reinterpret_cast<void(__cdecl*)(CVector, unsigned)>(0x7174C0)(point, i);
+            }
+        }
+
+        // Only the ambient wanted dispatch calls these sites. Keep the
+        // original wanted, interior, cooldown, searchlight and departure AI.
+        int __fastcall PoliceHelis(void* wanted, void*)
+        {
+            const auto count = required(wanted);
+            if (!InStories() || !count)
+                return count;
+            const auto& game = Current();
+            if (!host::booted || !game || !game->m_pWorld || game->m_bStopped)
+                return 0;
+            auto& world = *game->m_pWorld;
+            const int source = world.m_Planes.PoliceHeli();
+            if (!source)
+                return 0;
+            const int model = world.m_ModelInfo.GetModelId(source);
+            auto info = model > 0 ? host::ModelInfo(model) : nullptr;
+            if (!info || !world.m_ModelInfo.m_Vehicles.contains(model))
+                return 0;
+            if (!Field<void*>(info, ModelRwObject))
+            {
+                reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(model, 0);
+                return 0;
+            }
+            // Both US wanted functions return one at levels 3 through 6.
+            return 1;
+        }
+
+        u8* __fastcall CreatePoliceHeli(u8* memory, void*, int model, int creator)
+        {
+            if (!InStories())
+                return constructHeli(memory, model, creator);
+            auto& world = *Current()->m_pWorld;
+            const int source = world.m_Planes.PoliceHeli();
+            model = world.m_ModelInfo.GetModelId(source);
+            auto* heli = constructHeli(memory, model, creator);
+            const int handle = reinterpret_cast<int(__cdecl*)(void*)>(GetVehicleRef)(heli);
+            world.m_ModelInfo.m_Elements.Bind({eElement::Vehicle, handle}, source, model);
+            world.m_ModelInfo.ApplyHandling(handle, source);
+            host::LogLine("AIR police source=%d model=%d handle=%d", source, model, handle);
+            return heli;
+        }
 
         // SALF can redirect SA's four track tables. Follow CTrain::ProcessControl.
         template<class T> T& TrackSlot(uintptr_t instruction, unsigned track)
@@ -34,6 +118,43 @@ namespace stories::sa
             u32 surface;
         };
         static_assert(sizeof(tBox) == 28);
+    }
+
+    void CTransit::InstallAircraft()
+    {
+        ambientPlanes = reinterpret_cast<Update>(host::OriginalCall(0x434272, 0x6CD2F0));
+        planeTrails = reinterpret_cast<Update>(host::OriginalCall(0x7185B0, 0x7174F0));
+        required = reinterpret_cast<Required>(host::OriginalCall(0x6C79C0, 0x561FA0));
+        constructHeli = reinterpret_cast<HeliConstructor>(host::OriginalCall(0x6C6590, 0x6C4190));
+        host::Branch(0x434272, uintptr_t(&GeneratePlanes), 0xE8);
+        host::Branch(0x7185B0, uintptr_t(&UpdateTrails), 0xE8);
+        host::Branch(0x6C79C0, uintptr_t(&PoliceHelis), 0xE8);
+        host::Branch(0x6C6590, uintptr_t(&CreatePoliceHeli), 0xE8);
+    }
+
+    void CTransit::ResetAircraft()
+    {
+        // SA InitHelis clears pHelis but leaves the next dispatch deadline
+        // on the previous world's clock. SLUS-21423 0x25609C initializes it.
+        *reinterpret_cast<unsigned*>(0xC1C960) = 0;
+        reinterpret_cast<void(__cdecl*)()>(0x717370)(); // CPlaneTrails::Init
+    }
+
+    void CTransit::Fly(int handle, const tPose& pose, CVector right, float speed)
+    {
+        auto* car = Vehicle(handle);
+        auto* matrix = reinterpret_cast<u8*(__thiscall*)(void*)>(GetPlaceableMatrix)(car);
+        const auto f = pose.forward;
+        Field<CVector>(matrix, 0) = right;
+        Field<CVector>(matrix, 16) = f;
+        Field<CVector>(matrix, MatrixUp) = {right.y * f.z - right.z * f.y, right.z * f.x - right.x * f.z,
+                                           right.x * f.y - right.y * f.x};
+        Field<CVector>(matrix, MatrixPosition) = pose.position;
+        Field<CVector>(car, MoveSpeedOffset) = f * (speed / 60.f);
+        Field<CVector>(car, TurnSpeedOffset) = {};
+        reinterpret_cast<void(__thiscall*)(void*)>(UpdateRwMatrix)(car);
+        reinterpret_cast<void(__thiscall*)(void*)>(UpdateRwFrame)(car);
+        reinterpret_cast<void(__thiscall*)(void*)>(RemoveAndAdd)(car);
     }
 
     CVector tPose::ToWorld(CVector p) const
@@ -84,19 +205,25 @@ namespace stories::sa
 
     void CTrack::Mount(unsigned index, const CTransitRoute& route)
     {
-        Require(index < 2 && m_Nodes.empty(), "Invalid SA railway");
+        Require(index < 2 && m_Nodes.empty() && route.m_Nodes.size() >= 2, "Invalid SA railway");
+        // Restore uses a nonempty buffer as proof of a completed mount. A failed
+        // conversion must leave the previous track and random train flag alone.
+        std::vector<tNode> nodes;
+        nodes.reserve(route.m_Nodes.size());
         for (const auto& p : route.m_Nodes)
         {
             const auto distance = uint16_t(p.distance * 3);
-            Require(m_Nodes.empty() || distance > m_Nodes.back().distance, "Collapsed SA rail segment");
-            m_Nodes.push_back({int16_t(p.position.x * 8), int16_t(p.position.y * 8),
-                               int16_t(p.position.z * 8), distance, 0x48, 1});
+            Require(nodes.empty() || distance > nodes.back().distance, "Collapsed SA rail segment");
+            nodes.push_back({int16_t(p.position.x * 8), int16_t(p.position.y * 8),
+                             int16_t(p.position.z * 8), distance, 0x48, 1});
         }
+        m_Nodes = std::move(nodes);
         m_nIndex = index;
         m_bRandomDisabled = std::exchange(*reinterpret_cast<bool*>(DisableRandomTrains), true);
         m_nCount = std::exchange(TrackSlot<int>(TrackCountsOperand, index), int(m_Nodes.size()));
         m_fLength = std::exchange(TrackSlot<float>(TrackLengthsOperand, index), route.m_fLength);
         m_pPrevious = std::exchange(TrackSlot<tNode*>(TrackTableOperand, index), m_Nodes.data());
+        host::LogLine("RAIL mounted track=%u nodes=%u", index, unsigned(m_Nodes.size()));
     }
 
     void CTrack::Restore()
@@ -108,6 +235,7 @@ namespace stories::sa
             TrackSlot<tNode*>(TrackTableOperand, m_nIndex) = m_pPrevious;
             TrackSlot<int>(TrackCountsOperand, m_nIndex) = m_nCount;
             TrackSlot<float>(TrackLengthsOperand, m_nIndex) = m_fLength;
+            host::LogLine("RAIL restored track=%u", m_nIndex);
         }
         *reinterpret_cast<bool*>(DisableRandomTrains) = m_bRandomDisabled;
         m_Nodes.clear();
@@ -339,6 +467,12 @@ namespace stories::sa
     {
         return !*reinterpret_cast<bool*>(MenuActive) &&
                reinterpret_cast<bool(__thiscall*)(void*)>(ExitVehicleJustDown)(reinterpret_cast<void*>(PadState));
+    }
+
+    bool CTransit::CameraPressed()
+    {
+        return !*reinterpret_cast<bool*>(MenuActive) &&
+               reinterpret_cast<bool(__thiscall*)(void*)>(IsSelectPressed)(reinterpret_cast<void*>(PadState));
     }
 
     int CTransit::Attached(int handle)

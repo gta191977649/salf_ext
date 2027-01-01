@@ -3,6 +3,11 @@
 
 namespace stories
 {
+    void tScriptText::SetFlag(eFlag flag, bool enabled)
+    {
+        flags = enabled ? flags | flag : flags & ~flag;
+    }
+
     // SLUS 0x3DF600 sets a display-wide pause byte, independent of clock creation.
     void tOnscreenTimer::Freeze(uint64_t script, bool enabled)
     {

@@ -14,6 +14,7 @@ namespace stories::sa
         alignas(8) u8 m_aThread[0xe0]{};
         u8 m_aData[256]{};
         size_t m_nOffset = 0;
+        std::function<void(sa::eScriptCommands, const CScriptEngine&)> m_Observe;
         template <class T> void Push(T v)
         {
             Require(m_nOffset + sizeof(v) <= sizeof m_aData, "SA command capacity");
@@ -57,6 +58,8 @@ namespace stories::sa
             reinterpret_cast<int(__thiscall*)(void*)>(sa::addr::ProcessOneCommand)(m_aThread);
             memcpy(&ptr, m_aThread + 0x14, 4);
             Require(ptr == m_aData + m_nOffset, "SA parameter mismatch opcode " + std::to_string(op));
+            if (m_Observe)
+                m_Observe(op, *this);
             return m_aThread[0xc5] != 0;
         }
         int GetResult(int i = 0) const

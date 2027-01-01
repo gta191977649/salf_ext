@@ -1,4 +1,5 @@
 #include "Core/ResourceManifest.h"
+#include "Installer/TextureConverter.h"
 #include <windows.h>
 
 namespace stories
@@ -132,6 +133,8 @@ namespace stories
             else if (kind == "IPL")
             {
                 Require(!defaults && !m_Archives.empty() && !m_Definitions.empty(), where + " premature IPL");
+                if (!_stricmp(fs::path(path).extension().string().c_str(), ".ipl"))
+                    m_Placements.emplace(offset + line.find(path, line.find(kind) + kind.size()), resolved);
                 ++m_nPlacements;
             }
         }
@@ -175,6 +178,20 @@ namespace stories
             result.Get(key);
         if (game == eStory::LCS)
         {
+            if (!result.Find("HUD") && fs::is_regular_file(root / install::LibertyWeaponHud))
+                result.m_Paths.emplace("HUD", result.Resolve((relative / install::LibertyWeaponHud).string()));
+            // SLUS-21423 0x104834 installs the pair from GAME.DTZ + 0xBC.
+            // 0x34F2F0 reads pair[1]. The legacy decoder labelled it "multi".
+            // Redirect only the unchanged decoder output, preserving custom tables.
+            const auto* weapons = result.Find("WEAPONS");
+            if (fs::is_regular_file(root / "data/weapon_multi.dat") &&
+                (!weapons || fs::equivalent(weapons->absolute, root / "data/weapon.dat")))
+            {
+                const auto original = weapons ? ReadList(weapons->absolute) : std::string{};
+                if (!weapons || Hash256(Bytes(original.begin(), original.end())) ==
+                        "dc38e4e82efe60f01f62adba0a6c678ce7f8e375dbc71044248c7a712e25d03e")
+                    result.m_Paths["WEAPONS"] = result.Resolve((relative / "data/weapon_multi.dat").string());
+            }
             for (auto key : {"BOOT_TEXT", "BOOT_SCM", "NAV_ZONE", "OUTFITS", "ENTITIES", "PED_MODELS", "BUILDINGS",
                              "VEHICLES", "ROSTER", "FERRY"})
                 result.Get(key);
@@ -198,10 +215,20 @@ namespace stories
         return result;
     }
 
-    void CResourceManifest::Overlay(const std::map<size_t, fs::path>& replacements, const fs::path& output)
+    void CResourceManifest::Overlay(const std::map<size_t, fs::path>& replacements, const fs::path& output,
+                                    const std::map<size_t, fs::path>& placements)
     {
         auto host = m_Root.parent_path().parent_path();
         auto text = m_List;
+        // Parse rejects IMG entries after the first IPL. Replace operands in
+        // descending byte order so a longer path cannot shift an earlier one.
+        for (auto it = placements.rbegin(); it != placements.rend(); ++it)
+        {
+            auto& original = m_Placements.at(it->first);
+            auto path = Resolve(it->second.lexically_relative(host).string());
+            text.replace(it->first, original.engine.size(), path.engine);
+            original = path;
+        }
         for (auto it = replacements.rbegin(); it != replacements.rend(); ++it)
         {
             auto& img = m_Archives.at(it->first);

@@ -76,6 +76,26 @@ namespace stories
         };
         switch (command.operation)
         {
+        case EnablePlayerControlCamera:
+            // SA CPad::bCamera is the low bit. Preserve script and menu locks.
+            *reinterpret_cast<uint16_t*>(sa::addr::ControlsDisabled) &= ~1u;
+            return true;
+        case SetPlayerCanDoDriveBy:
+            if (!IsScriptPlayer(a[0].AsInt()))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_CAN_DO_DRIVE_BY, m_Player.m_nPlayer, a[1].AsInt());
+            return true;
+        case SetPlayerCurrentWeaponAmmoInClip:
+        {
+            using namespace sa::addr;
+            auto* ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(m_Player.m_nActor);
+            if (!ped || ped[PedActiveWeaponSlot] > DetonatorSlot)
+                return false;
+            if (a[0].AsInt())
+                *reinterpret_cast<int*>(ped + PedWeapons + ped[PedActiveWeaponSlot] * WeaponSize + WeaponClip) =
+                    a[0].AsInt();
+            return true;
+        }
         case FreezeAllPlayerFollowers:
             if (!IsScriptPlayer(a[0].AsInt()))
                 return false;
@@ -131,8 +151,20 @@ namespace stories
             return playerAsChar(LocateCharAnyMeans3d, 0);
         case LocatePlayerOnFoot2D:
             return playerAsChar(LocateCharOnFoot2d, 0);
+        case LocatePlayerInCar2D:
+            return playerAsChar(LocateCharInCar2d, 0);
+        case LocatePlayerInCarChar2D:
+            return playerAsChar(LocateCharInCarChar2d, 0);
+        case LocatePlayerOnFootChar3D:
+            return playerAsChar(LocateCharOnFootChar3d, 0);
+        case LocatePlayerInCarChar3D:
+            return playerAsChar(LocateCharInCarChar3d, 0);
         case LocatePlayerAnyMeansChar2D:
             return playerAsChar(LocateCharAnyMeansChar2d, 0);
+        case LocatePlayerOnFootChar2D:
+            return playerAsChar(LocateCharOnFootChar2d, 0);
+        case LocateStoppedPlayerInCar2D:
+            return playerAsChar(LocateStoppedCharInCar2d, 0);
         case LocateStoppedPlayerInCar3D:
             return playerAsChar(LocateStoppedCharInCar3d, 0);
         case LocatePlayerAnyMeansChar3D:
@@ -171,6 +203,18 @@ namespace stories
             return playerAsChar(WarpCharIntoCar, 0);
         case GetAmmoInPlayerWeapon:
             return playerAsChar(GetAmmoInCharWeapon, 0);
+        case IsPlayerSittingInAnyCar:
+            return playerAsChar(IsCharSittingInAnyCar, 0);
+        case IsPlayerTouchingObject:
+            return playerAsChar(IsCharTouchingObject, 0);
+        case IsPlayerTouchingVehicle:
+            return playerAsChar(IsCharTouchingVehicle, 0);
+        case LocatePlayerAnyMeansCar3D:
+            return playerAsChar(LocateCharAnyMeansCar3d, 0);
+        case LocateStoppedPlayerAnyMeans2D:
+            return playerAsChar(LocateStoppedCharAnyMeans2d, 0);
+        case GetPlayerHealth:
+            return playerAsChar(GetCharHealth, 0);
         case IsPlayerSittingInCar:
             return playerAsChar(IsCharSittingInCar, 0);
         case IsPlayerTargettingChar:
@@ -247,7 +291,9 @@ namespace stories
             if (auto it = m_ModelInfo.m_Models.find(slot); it != m_ModelInfo.m_Models.end())
             {
                 ReleaseMissionModel(it->second, thread.m_nOwnerId);
-                if (!m_MissionModels.contains(it->second))
+                // SLUS-21423 0x25E0F8 releases the streaming claim. The
+                // special slot still names the same model until reassigned.
+                if (!IsLcs() && !m_MissionModels.contains(it->second))
                     m_ModelInfo.m_Models.erase(it);
             }
             return true;
@@ -268,22 +314,67 @@ namespace stories
             return true;
         }
         case ChangeCharClothes:
-            if (!m_Player.m_bSpawned || a[0].AsInt() != m_Player.m_nActor ||
-                !m_OutfitModels.contains(a[1].val.str))
+        {
+            const int h = a[0].AsInt();
+            const auto& name = a.at(1).val.str;
+            if (!m_Player.m_bSpawned || !IsPedValid(h) || !m_OutfitModels.contains(name))
                 return false;
-            m_nPlayerModel = m_OutfitModels.at(a[1].val.str);
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, m_nPlayerModel);
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, m_Player.m_nActor, 0);
+            // LCS requests the outfit on the actor, including script-created
+            // doubles. Keep the player's model independent of other actors.
+            const int model = m_OutfitModels.at(name);
+            if (h == m_Player.m_nActor)
+                m_nPlayerModel = model;
+            else
+            {
+                m_Peds.m_State[h].outfit = name;
+                if (thread.m_bMissionScoped)
+                    m_MissionModels[model].insert(thread.m_nOwnerId);
+            }
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, model);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, h, 0);
             return true;
+        }
         case DressChar:
-            if (!m_Player.m_bSpawned || a[0].AsInt() != m_Player.m_nActor || m_nPlayerModel < 0 ||
-                !m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, m_nPlayerModel))
+        {
+            const int h = a[0].AsInt();
+            if (!m_Player.m_bSpawned || !IsPedValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_MODEL, m_Player.m_nPlayer, m_nPlayerModel);
-            m_Player.m_nActor = actor();
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, m_Player.m_nActor, 1);
-            log << "PLAYER dressed model=" << m_nPlayerModel << " actor=" << m_Player.m_nActor << std::endl;
+            if (h == m_Player.m_nActor)
+            {
+                if (m_nPlayerModel < 0 ||
+                    !m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, m_nPlayerModel))
+                    return false;
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_PLAYER_MODEL, m_Player.m_nPlayer, m_nPlayerModel);
+                m_Player.m_nActor = actor();
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, m_Player.m_nActor, 1);
+                log << "PLAYER dressed model=" << m_nPlayerModel << " actor=" << m_Player.m_nActor << std::endl;
+                return true;
+            }
+            auto& state = m_Peds.m_State[h];
+            const auto outfit = m_OutfitModels.find(state.outfit);
+            if (outfit == m_OutfitModels.end() ||
+                !m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, outfit->second))
+                return false;
+            auto ped = reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetPed)(h);
+            if (!ped)
+                return false;
+            state.ClearMovement();
+            state.attackTarget = -1;
+            state.burstEnd = state.nextAttack = 0;
+            state.waitState = 0;
+            state.waitPose.clear();
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_CHAR_TASKS_IMMEDIATELY, h);
+            reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::PedDeleteRwObject)(ped);
+            reinterpret_cast<void(__thiscall*)(void*, unsigned)>(sa::addr::PedSetModelIndex)(ped, outfit->second);
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_MODEL, h, sa::tScriptOutput{0});
+            if (m_ScriptEngine.GetResult() != outfit->second)
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_VISIBLE, h, 1);
+            if (!thread.m_bMissionScoped && !m_MissionModels.contains(outfit->second))
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED, outfit->second);
+            log << "OUTFIT actor=" << h << " name=" << outfit->first << " model=" << outfit->second << std::endl;
             return true;
+        }
         case LoadSpecialModel:
         {
             const auto& name = a.at(1).val.str;
@@ -367,7 +458,10 @@ namespace stories
         case StopPlayerLooking:
         case IsPlayerInCar:
         case ClearWantedLevel:
+        case IsPlayerInAngledArea2D:
         case IsPlayerInAngledArea3D:
+        case ResetHavocCausedByPlayer:
+        case GetHavocCausedByPlayer:
         case StoreWantedLevel:
         case IsPlayerInTaxi:
         case IsPlayerInBoat:
@@ -457,12 +551,14 @@ namespace stories
         case ClearWantedLevel:
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_CLEAR_WANTED_LEVEL, m_Player.m_nPlayer);
             break;
+        case IsPlayerInAngledArea2D:
         case IsPlayerInAngledArea3D:
         {
+            const bool flat = command.operation == IsPlayerInAngledArea2D;
             const float x = a[1].AsFloat(), y = a[2].AsFloat();
-            const float dx = a[4].AsFloat() - x, dy = a[5].AsFloat() - y;
-            const float width = a[7].AsFloat(), length = std::hypot(dx, dy);
-            Require(length > 0 && width != 0 && !a[8].AsInt(), "Invalid or highlighted LCS angled area");
+            const float dx = a[flat ? 3 : 4].AsFloat() - x, dy = a[flat ? 4 : 5].AsFloat() - y;
+            const float width = a[flat ? 5 : 7].AsFloat(), length = std::hypot(dx, dy);
+            Require(length > 0 && width != 0 && !a[flat ? 6 : 8].AsInt(), "Invalid or highlighted LCS angled area");
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_COORDINATES, m_Player.m_nActor,
                                           sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
             const float px = m_ScriptEngine.GetFloatResult(0) - x, py = m_ScriptEngine.GetFloatResult(1) - y;
@@ -471,17 +567,38 @@ namespace stories
             const float z = m_ScriptEngine.GetFloatResult(2);
             thread.UpdateCompareFlag(along >= 0 && along <= length && across >= std::min(0.f, width) &&
                                          across <= std::max(0.f, width) &&
-                                         z >= std::min(a[3].AsFloat(), a[6].AsFloat()) &&
-                                         z <= std::max(a[3].AsFloat(), a[6].AsFloat()),
+                                         (flat || (z >= std::min(a[3].AsFloat(), a[6].AsFloat()) &&
+                                                   z <= std::max(a[3].AsFloat(), a[6].AsFloat()))),
                                      command.neg);
             break;
         }
         case CanPlayerStartMission:
         {
-            auto ped = reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetPed)(m_Player.m_nActor);
-            thread.UpdateCompareFlag(
-                ped && reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::CanPlayerStartMission)(ped),
-                command.neg);
+            auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(sa::addr::GetPed)(m_Player.m_nActor);
+            bool allowed = ped && reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::CanPlayerStartMission)(ped);
+            if (!allowed && ped && IsLcs())
+            {
+                // LCS permits PED_ANSWER_MOBILE. SA represents it as a task,
+                // and its ordinary mission gate rejects that primary task.
+                const auto intel = *reinterpret_cast<u8**>(ped + sa::addr::PedIntelligence);
+                constexpr int useMobilePhone = 1600; // SA TASK_COMPLEX_USE_MOBILE_PHONE
+                allowed = intel && reinterpret_cast<void*(__thiscall*)(void*, int)>(sa::addr::FindActiveTaskByType)(
+                                       intel + sa::addr::IntelligenceTaskManager, useMobilePhone) &&
+                          reinterpret_cast<bool(__thiscall*)(void*)>(sa::addr::IsPedInControl)(ped);
+            }
+            thread.UpdateCompareFlag(allowed, command.neg);
+            break;
+        }
+        case ResetHavocCausedByPlayer:
+        case GetHavocCausedByPlayer:
+        {
+            // SA still accumulates damage in the single-player info record,
+            // although its corresponding script commands have no handlers.
+            auto& havoc = *reinterpret_cast<u32*>(sa::addr::PlayerHavoc);
+            if (command.operation == ResetHavocCausedByPlayer)
+                havoc = 0;
+            else
+                a.at(1).Set(std::bit_cast<int>(havoc));
             break;
         }
         case StoreWantedLevel:

@@ -1,4 +1,5 @@
 #include "Platform/SA/VehicleAudio.h"
+#include "Platform/SA/GameAudio.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
 #include "Streaming/ModelInfo.h"
@@ -36,6 +37,7 @@ namespace stories
             u32 updated{}, hornUntil{}, gateUntil{};
             int gateSample = -1;
             bool sailing{};
+            bool train{};
             CVehicleAudioEntity entity;
             std::array<tVoice, unsigned(eVehicleLayer::Count)> voices{};
         };
@@ -140,10 +142,11 @@ namespace stories
         void __fastcall ServiceTimes(void* hardware, void*, int16_t* loops)
         {
             reinterpret_cast<GetTimes>(0x4d8eb0)(hardware, loops);
+            auto* lengths = reinterpret_cast<int16_t*>(Manager + 0x8800);
+            CGameAudio::ServiceTimes(lengths, loops);
             if (engines.empty())
                 return;
             // Service just copied the length table before the loop table.
-            auto* lengths = reinterpret_cast<int16_t*>(Manager + 0x8800);
             const auto now = Now();
             for (auto it = engines.begin(); it != engines.end();)
             {
@@ -197,7 +200,7 @@ namespace stories
             p.throttle = Read<float>(car, VehiclePedals);
             p.brake = Read<float>(car, VehiclePedals + 4);
             p.health = Read<float>(car, 0x4c0);
-            p.gear = std::min<int>(Read<u8>(car, 0x4b4), 5);
+            p.gear = std::min<int>(Read<u8>(car, VehicleCurrentGear), 5);
             p.running = (car[VehicleControlFlags] & 0x10) != 0;
             p.water = type == 5 && (car[BoatFlags] & 1);
             if (auto* matrix = Read<const u8*>(car, PlaceableMatrix))
@@ -226,6 +229,18 @@ namespace stories
             }
             if (p.kind == Kind::Train || p.kind == Kind::Ferry)
                 p.running |= std::abs(p.speed) > .001f;
+        }
+
+        // These call sites are exclusive to trains. LCS runs its own
+        // timetable, including intervals with no active audio channel.
+        using TrainEvent = void(__fastcall*)(u8*, void*, int, float);
+        TrainEvent trainEvent{};
+        void __fastcall TrackJoint(u8* audio, void* edx, int event, float volume)
+        {
+            if (!Active() || !liberty)
+            {
+                [[clang::musttail]] return trainEvent(audio, edx, event, volume);
+            }
         }
 
         bool Process(u8* audio, const u8* vp, bool special)
@@ -302,7 +317,12 @@ namespace stories
         template <uintptr_t Site> EngineCall previous{};
         template <uintptr_t Site> void __fastcall Engine(u8* audio, void* edx, const u8* vp)
         {
-            if (!Process(audio, vp, Site == 0x501ef9))
+            if constexpr (Site == 0x501f3b || Site == 0x501f4f || Site == 0x501f70)
+            {
+                if (Active() && liberty)
+                    return;
+            }
+            if (Site == 0x501f3b || !Process(audio, vp, Site == 0x501ef9))
             {
                 [[clang::musttail]] return previous<Site>(audio, edx, vp);
             }
@@ -313,6 +333,37 @@ namespace stories
             host::Branch(Site, uintptr_t(&Engine<Site>), 0xe8);
         }
     } // namespace
+
+    void CVehicleAudio::Train(int handle, bool lead, float speed)
+    {
+        // SLUS-21423 0x1A50D0. One trainloop (SDT 297) per consist,
+        // at its recorded frequency. Route speed is in units per second.
+        constexpr int sample = 296;
+        if (!lead || !Active() || !liberty || sampleCount <= sample)
+            return;
+        auto* car = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(handle);
+        if (!car || Read<int>(car, VehicleType) != 6)
+            return;
+        auto& engine = engines[handle];
+        if (engine.car != car || !engine.train)
+        {
+            Stop(engine);
+            engine.car = car;
+            engine.train = true;
+        }
+        engine.updated = Now();
+        const auto position = Position(car);
+        const float distance = Distance(position, Position(reinterpret_cast<const u8*>(TheCamera)));
+        tVehicleVoice layer{};
+        if (distance < 140.f && speed > 0.f)
+        {
+            const auto volume = std::min(1.f, speed / 50.f * (250.f / 51.f)) * (70.f / 127.f);
+            if (engine.voices[0].sample != sample && GetEnvironmentVariableA("STORIES_SFX_AUDIT", nullptr, 0))
+                host::LogLine("SFX train lead=%d range=%.1f speed=%.2f sample=%d", handle, distance, speed, sample);
+            layer = {sample, volume * (1.f - distance * distance / (140.f * 140.f)), 1.f};
+        }
+        Update(engine, engine.voices[0], layer, position, 14.f);
+    }
 
     void CVehicleAudio::ReleaseFerry(int handle)
     {
@@ -402,6 +453,9 @@ namespace stories
         Hook<0x5020c2>(0x501c50);
         Hook<0x5020f8>(0x501c50);
         Hook<0x502119>(0x501c50);
+        Hook<0x501f3b>(0x4fa3f0);
+        trainEvent = reinterpret_cast<TrainEvent>(host::OriginalCall(0x6f91d0, 0x4f6420));
+        host::Branch(0x6f91d0, uintptr_t(&TrackJoint), 0xe8);
         Hook<0x501f4f>(0x500710);
         Hook<0x501f70>(0x500710);
         Hook<0x501ef9>(0x501ab0);

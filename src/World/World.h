@@ -16,6 +16,7 @@
 #include "Entities/Vehicle.h"
 #include "Entities/Ferry.h"
 #include "Entities/Train.h"
+#include "Entities/Plane.h"
 #include "Entities/Object.h"
 #include "Entities/Weapon.h"
 #include "Streaming/ModelInfo.h"
@@ -55,8 +56,16 @@ namespace stories
         {
             CVector origin, velocity;
             float size;
-            bool smoke;
-            uint64_t next, end;
+            enum class eType : int
+            {
+                DarkSmoke = 4,
+                SmallFire = 10,
+                DryIce = 12,
+                SmokeTrail = 17,
+                RocketTrail = 19
+            } type;
+            CVector colour;
+            uint64_t start, next, end;
         };
         std::vector<tParticleEmitter> m_ParticleEmitters;
         void ProcessParticleEmitters();
@@ -72,6 +81,7 @@ namespace stories
         CBuilding m_Buildings;
         CFerry m_Ferry;
         CTrain m_Trains;
+        CPlane m_Planes;
         CFerrisWheel m_FerrisWheel;
         CWinch m_Winch;
         CCamera m_Camera;
@@ -90,9 +100,10 @@ namespace stories
         void RestoreSecurityCamera();
         void RestoreSteeringDelay();
         void RestoreRemoteDetonation();
-        int m_nRemoteCar = -1;
+        int m_nRemoteCar = -1, m_nProtectedDriverCar = -1;
         uint64_t m_nRemoteOwner = 0;
         bool m_bPreviousDisableDetonation = false;
+        bool m_bPreviousDisableContact = false;
         bool m_bSecurityCamera = false;
         int m_nPreviousCCTV = -1;
         uint64_t m_nCCTVOwner = 0;
@@ -103,6 +114,7 @@ namespace stories
         uint64_t m_nTimeScaleOwner = 0;
         // SA shares one script model flag across all of our VM threads.
         std::map<int, std::set<uint64_t>> m_MissionModels;
+        int ResolveScriptModel(int source);
         void ReleaseMissionModel(int model, uint64_t owner);
         bool IsObjectValid(int id);
         bool IsPedValid(int id);
@@ -121,6 +133,8 @@ namespace stories
         std::map<std::pair<u32, int>, Room> m_Rooms;
         std::map<u32, int> m_States;
         int m_nArea = 0;
+        std::array<int, 2> m_AllowedCollision{};
+        uint64_t m_nAllowedCollisionOwner = 0;
         int m_nVisibilityMode = 0;
         struct Shell
         {
@@ -128,6 +142,8 @@ namespace stories
             CVector position;
         };
         std::vector<Shell> m_Shells;
+        // Script hash -> (active state, generation-checked SA building handle).
+        std::map<u32, std::set<std::pair<int, int>>> m_ExteriorSwaps;
         std::map<u8*, u8> m_HiddenShells;
         void RestoreShells();
         void HideStaticCopy(int slot, int area, CVector position);
@@ -166,6 +182,19 @@ namespace stories
         };
         std::vector<tTaxiStop> m_TaxiStarts;
         std::optional<tTaxiStop> m_TaxiDestination;
+        struct tShortcutTaxi
+        {
+            enum class eState { Waiting, Departing, Arriving, Leaving };
+            int vehicle = -1, driver = -1, blip = -1;
+            tTaxiStop destination{};
+            eState state = eState::Waiting;
+            uint64_t deadline = 0;
+        } m_ShortcutTaxi;
+        bool m_bTaxiRestartPending = false;
+        bool DoesShortcutTaxiExist();
+        void ClearShortcutTaxi();
+        void StartShortcutTaxi(const CVector& player);
+        void ProcessShortcutTaxi();
         struct tClockEvent
         {
             u8 hour, minute;
@@ -174,17 +203,16 @@ namespace stories
         };
         tClockEvent m_ClockEvent{};
         bool m_bDeveloperFlag = false;
+        // CDarkel keeps a borrowed message until the frenzy ends, even
+        // across a change of the active GXT table.
+        std::optional<std::string> m_FrenzyMessage;
+        std::optional<CElementStore::tBinding> m_InterruptedWeapon;
+        void UpdateFrenzy(bool leaving);
         int m_nMissionFlag = -1;
         tOnscreenTimer m_OnscreenTimer;
         tCounterColours m_NextCounterColours;
         std::map<int, tCounterStyle> m_Counters;
-        struct tScriptText
-        {
-            float x{}, y{}, sx = .5f, sy = 1.f, wrap = 480.f;
-            std::array<u8, 4> colour{255, 255, 255, 255};
-            bool centred = false, background = false, justify = false, right = false;
-            std::string text;
-        } m_TextStyle;
+        tScriptText m_TextStyle;
         std::vector<tScriptText> m_DisplayText;
         int m_nWorldMode = 0;
         // Script global initialized at SLUS 0x254204, not SA's game speed.
@@ -193,6 +221,8 @@ namespace stories
         float m_fWorldTimer = -1.f;
         bool m_bCameraFlag = false;
         bool m_bStopRifleBulletsAtBuildings = false;
+        bool m_bSniperTrace = false;
+        std::set<int> m_PhotographedPeds;
         uint64_t m_nBulletRuleOwner = 0;
         std::optional<CVector> m_RadarAnchor;
         CVector m_RadarOrigin{};
@@ -210,12 +240,16 @@ namespace stories
         };
         std::map<int, Pickup> m_SavePickups;
         CScriptHandles m_Pickups;
+        std::map<int, int> m_DroppedWeapons;
         std::array<int, sa::addr::CollectedPickupCount> m_ObservedPickups{};
         void ObservePickupRewards();
         std::set<int> m_StreetPickups, m_CarGenerators;
         bool m_bSkipPending = false;
         bool m_bPauseDisabled = false;
         bool m_bHudHidden = true, m_bRadarHidden = false, m_bInteriorRadarHidden = false, m_bFreezeClock = false;
+        uint64_t m_nWidescreenOwner = 0;
+        uint64_t m_nPlayerControlOwner = 0;
+        void SetWidescreen(bool enabled, uint64_t owner);
         void UpdateRadar();
         CScriptMarkers m_Markers;
         CScriptHandles m_Fires;
@@ -239,6 +273,7 @@ namespace stories
         bool ProcessVehicleCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
         bool ProcessObjectCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
         bool ProcessCameraCommands(scm::CRunningScript& t, const scm::tScriptCommand& d);
+        void RenderCraneCables() const;
 
     private:
         void LoadMapEntities();
@@ -261,7 +296,7 @@ namespace stories
         {
             int entity;
             CVector position;
-            int state = 0;
+            int blip = -1;
         };
         std::vector<tPhone> m_Phones;
         struct tCrusherCrane
@@ -274,9 +309,17 @@ namespace stories
             int vehicle = -1, crushed = -1;
             CVector start{};
             unsigned elapsed = 0;
+            int boom = -1, lid = -1, magnet = -1;
+            unsigned retry = 0, opening = 0;
+            float reach = 0.f, height = 0.f, roof = 0.f;
+            CVector hook{}, tip{};
+            bool visible = false;
         };
+        void UpdateCrane(tCrusherCrane& crane, CVector hook, float lidAngle, unsigned dt);
+        void ReleaseCrane(tCrusherCrane& crane);
         void ProcessCranes(unsigned dt);
         std::vector<tCrusherCrane> m_Cranes;
+        u8 m_nCrusherRewardMultiplier = 1;
         void ActivateCrusher(const scm::tScriptCommand& command);
         size_t m_nAllocatedPhones = 0;
         int GrabPhone(float x, float y);

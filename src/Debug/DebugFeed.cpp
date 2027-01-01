@@ -28,6 +28,22 @@ namespace stories::debug
         m_nEnd = 0;
     }
 
+    bool CDebugFeed::MakeRoom(bool automatic)
+    {
+        if (m_Lines.size() < m_Rows)
+            return true;
+        // Automatic actions cannot displace diagnostics, watch output or replies.
+        auto it = std::find_if(m_Lines.begin(), m_Lines.end(),
+                               [](const auto& line) { return line.event && line.tone != eFeedTone::Warning; });
+        if (it != m_Lines.end())
+            m_Lines.erase(it);
+        else if (automatic)
+            return false;
+        else
+            m_Lines.pop_front();
+        return true;
+    }
+
     void CDebugFeed::SetRows(std::size_t rows)
     {
         rows = std::clamp(rows, std::size_t{1}, std::size_t{Capacity});
@@ -120,7 +136,7 @@ namespace stories::debug
         {
             size_t remaining = m_Rows;
             for (auto it = m_History.rbegin(); it != m_History.rend() && remaining; ++it, --remaining)
-                if (it->tone == tone && it->text == text && now - it->time < HoldMs + FadeMs)
+                if (!it->event && it->tone == tone && it->text == text && now - it->time < HoldMs + FadeMs)
                 {
                     it->time = now;
                     it->count += count;
@@ -133,12 +149,12 @@ namespace stories::debug
         }
         // Keep the line in place even when different call sites alternate.
         for (auto& line : m_Lines)
-            if (line.tone == tone && line.text == text)
+            if (!line.event && line.tone == tone && line.text == text)
             {
                 line.time = now;
                 line.count += count;
                 for (auto it = m_History.rbegin(); it != m_History.rend(); ++it)
-                    if (it->tone == tone && it->text == text)
+                    if (!it->event && it->tone == tone && it->text == text)
                     {
                         it->time = now;
                         it->count = line.count;
@@ -146,8 +162,7 @@ namespace stories::debug
                     }
                 return;
             }
-        if (m_Lines.size() == m_Rows)
-            m_Lines.pop_front();
+        MakeRoom(false);
         m_Lines.push_back({std::move(text), tone, now, count});
         if (m_History.size() == HistoryCapacity)
             m_History.pop_front();

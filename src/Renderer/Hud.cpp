@@ -1,12 +1,15 @@
 #include "Core/GameResources.h"
 #include "Renderer/Hud.h"
 #include "Installer/Installer.h"
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include "Core/FileMgr.h"
 #include "World/World.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SA/TxdStore.h"
 
 namespace stories
 {
@@ -24,6 +27,13 @@ namespace stories
     void CHud::LoadSprites()
     {
         m_bLoaded = true;
+        const auto& manifest = CGameResources::Active().m_Manifest;
+        if (manifest.m_Story == eStory::LCS)
+        {
+            if (const auto* hud = manifest.Find("HUD"))
+                m_pHud = host::LoadDictionary(hud->absolute);
+            return;
+        }
         auto load = [](void*& dictionary, const char* file, const char* name) -> void*
         {
             auto path = ResourcePath(std::string_view(file) == "hud.txd" ? "HUD" : "FONT_TXD");
@@ -44,6 +54,74 @@ namespace stories
         if (!LoadGameText())
             host::LogLine("WARNING missing or invalid VCS GameText metrics or texture");
         host::LogLine("PAGER loaded sprite=%d font=%d", !!m_pPager, !!m_pLetters);
+    }
+
+    bool CHud::DrawWeaponIcon(CWorld& world, void* player, int ammoX, int& ammoY, float alpha)
+    {
+        const auto ped = static_cast<const u8*>(player);
+        if (!ped || ped[PedActiveWeaponSlot] >= 13)
+            return false;
+        const int slot = ped[PedActiveWeaponSlot];
+        const int type = *reinterpret_cast<const int*>(ped + PedWeapons + slot * WeaponSize);
+        void* texture = nullptr;
+        int visual = 0;
+        const auto& models = world.m_ModelInfo;
+        const auto handle = reinterpret_cast<int(__cdecl*)(const void*)>(GetPedReference)(ped);
+        const int source = models.WeaponSource(handle, type, slot);
+        const bool remote = type == 16 && source == 13;
+        if (!type || remote)
+        {
+            if (!m_bLoaded)
+                LoadSprites();
+            if (m_pHud)
+                texture = reinterpret_cast<void*(__cdecl*)(void*, const char*)>(FindTexture)(
+                    m_pHud, remote ? "gren_rem" : "fist");
+            visual = remote ? -1 : 0;
+        }
+        else if (type > 0)
+        {
+            visual = models.WeaponVisual(source);
+            if (visual >= CModelBindings::ExtendedStart)
+                texture = host::CTxdStore::WeaponIcon(visual);
+        }
+        if (!texture)
+            return visual >= CModelBindings::ExtendedStart; // Do not flash the SA donor while streaming.
+        // Fit the visible Stories frame to the current HUD. SA supplies the
+        // weapon origin and the centered ammo baseline in two adjacent calls.
+        // Use the mounted raster's border and aspect, including replacements.
+        auto& frame = m_IconFrames.try_emplace(visual).first->second;
+        if (!frame.width)
+            frame = host::CTxdStore::MeasureIcon(texture);
+        if (!frame.width || ammoX <= m_nWeaponX || ammoY <= m_nWeaponY)
+            return false;
+        const float margin = float(std::min({frame.left, frame.top, frame.width - frame.right,
+                                            frame.height - frame.bottom}));
+        const float pixel = 2.f * (ammoX - m_nWeaponX) / (frame.right - frame.left + 2.f * margin);
+        const float left = ammoX - (frame.left + frame.right) * .5f * pixel;
+        const float height = (frame.bottom - frame.top) * pixel;
+        const float inset = std::max(0.f, (height - (ammoY - m_nWeaponY)) * .5f);
+        const int top = m_nClockTop > 0 ? m_nClockTop : int(std::lround(m_nWeaponY + inset));
+        const int bottom = m_nHealthBottom > ammoY ? m_nHealthBottom : int(std::lround(top + height));
+        if (m_nIconModel != visual)
+        {
+            host::LogLine("HUD weapon source=%d model=%d top=%d bottom=%d clock=%d health=%d", source, visual,
+                          top, bottom, m_nClockTop, m_nHealthBottom);
+            m_nIconModel = visual;
+        }
+        // Snap the two opaque edges first, then expand the quad to include
+        // the measured transparent padding. Keep ammo inside the lower strip.
+        const float vertical = float(bottom - top) / (frame.bottom - frame.top);
+        // D3D9 samples at integer pixel centres. Put the measured alpha
+        // transitions halfway between the inside and outside scanlines.
+        const float textureTop = top - .5f - frame.top * vertical;
+        ammoY += int(std::lround(bottom - (m_nWeaponY + 2.f * inset + height)));
+        const std::array<float, 4> rect{left, textureTop + frame.height * vertical, left + frame.width * pixel,
+                                        textureTop};
+        const uint32_t colour = 0xFFFFFFu | (uint32_t(std::clamp(alpha, 0.f, 255.f)) << 24);
+        using Draw = void(__thiscall*)(void*, const std::array<float, 4>&, const uint32_t&,
+                                       float, float, float, float, float, float, float, float);
+        reinterpret_cast<Draw>(DrawSpriteUV)(&texture, rect, colour, 0, 0, 1, 0, 0, 1, 1, 1);
+        return true;
     }
 
     bool CHud::LoadGameText()
@@ -119,23 +197,65 @@ namespace stories
         return true;
     }
 
+    namespace
+    {
+        // LCS uses SA's installed fonts. Keep measurement and rendering on
+        // the same scale and leave the host's CFontDetails intact.
+        class CCreditFont
+        {
+        public:
+            explicit CCreditFont(float width, float height)
+            {
+                std::memcpy(m_Saved.data(), reinterpret_cast<const void*>(FontDetails), m_Saved.size());
+                auto flag = [](uintptr_t fn, int n) { reinterpret_cast<void(__cdecl*)(int)>(fn)(n); };
+                flag(SetFontStyle, 2);
+                flag(SetJustify, 0);
+                flag(SetProportional, 1);
+                flag(SetOrientation, 0);
+                flag(SetEdge, 1);
+                flag(SetDropColor, 0xff000000);
+                flag(SetFontColor, 0xffdcdcdc);
+                reinterpret_cast<void(__cdecl*)(int, int)>(SetBackground)(0, 0);
+                reinterpret_cast<void(__cdecl*)(float)>(SetCentreSize)(width);
+                reinterpret_cast<void(__cdecl*)(float, float)>(SetFontScale)(.6f * width / 640.f, .7f * height / 272.f);
+            }
+
+            ~CCreditFont()
+            {
+                std::memcpy(reinterpret_cast<void*>(FontDetails), m_Saved.data(), m_Saved.size());
+            }
+
+        private:
+            std::array<u8, FontDetailsSize> m_Saved;
+        };
+    } // namespace
+
     bool CHud::StartCredits(int id)
     {
         if (id < 0 || id >= 99)
             return false;
-        if (!m_bLoaded)
-            LoadSprites();
-        if (!m_pGameText)
-            return false;
-
         char name[16];
         std::snprintf(name, sizeof name, "CRED%02d", id + 1);
         const auto data = install::SmallFile(ResourcePath("GAME_TEXT"));
         const auto text = install::GxtTable(data, name);
+        std::array<unsigned, 256> widths{};
+        if (CGameResources::Active().m_Manifest.m_Story == eStory::LCS)
+        {
+            // SLUS-21423 0x2EB5F8 wraps at 400 units. 0x2EB720 selects
+            // scales 0.6 and 0.7. CFont indexes letters relative to space.
+            CCreditFont font(GameTextWidth, 272.f);
+            auto measure = reinterpret_cast<float(__cdecl*)(u8)>(GetCharacterSize);
+            for (unsigned c = 32; c < 127; ++c)
+                widths[c] = unsigned(std::ceil(measure(u8(c - 32))));
+            return m_Credits.Start(text, unsigned(id + 1), widths, 14);
+        }
+        if (!m_bLoaded)
+            LoadSprites();
+        if (!m_pGameText)
+            return false;
         const float aspect =
             float(*reinterpret_cast<int*>(ScreenWidth)) > 1.5f * *reinterpret_cast<int*>(ScreenHeight) ? .75f
                                                                                                        : 1.f;
-        std::array<unsigned, 256> widths{};
         for (size_t i = 0; i < widths.size(); ++i)
         {
             const auto& g = m_aGlyphs[i].height ? m_aGlyphs[i] : m_aGlyphs['?'];
@@ -148,15 +268,28 @@ namespace stories
     {
         if (!m_Credits.IsActive())
             return;
+        const bool lcs = CGameResources::Active().m_Manifest.m_Story == eStory::LCS;
+        const float w = float(*reinterpret_cast<int*>(ScreenWidth));
+        const float h = float(*reinterpret_cast<int*>(ScreenHeight));
+        std::optional<CCreditFont> font;
+        if (lcs)
+            font.emplace(w, h);
         // Use the centre of DrawGameText's logical viewport at every aspect ratio.
         for (const auto& line : m_Credits.Lines())
         {
             const float y = float(497 + int(line.top) - m_Credits.Scroll());
             if (y > 272.f)
                 break;
-            if (y >= -14.f)
+            if (y < -14.f)
+                continue;
+            if (lcs)
+                reinterpret_cast<void(__cdecl*)(float, float, const char*)>(PrintString)(
+                    w * .5f, y * h / 272.f, line.text.c_str());
+            else
                 DrawGameText(line.text, GameTextWidth * .5f, y, .6f, 440.f, 0, 0xffdcdcdc);
         }
+        if (lcs)
+            reinterpret_cast<void(__cdecl*)()>(DrawFonts)();
     }
 
     void CHud::Process(unsigned dt, bool hidden)
@@ -190,14 +323,18 @@ namespace stories
         auto flag = [](uintptr_t fn, int n) { reinterpret_cast<void(__cdecl*)(int)>(fn)(n); };
         for (const auto& line : world.m_DisplayText)
         {
-            flag(SetFontStyle, 2);
+            // GAME.DTZ 0x4CB0C0 orders FancyText, GameText, BigText and
+            // PagerText. Map to SA Gothic, Menu, Pricedown and Subtitles.
+            constexpr int fonts[] = {0, 2, 3, 1};
+            flag(SetFontStyle, fonts[line.font]);
             // SLUS 0x31CE84 applies left, then right, then centre. Its right
             // edge is the wrap coordinate, whereas SA anchors right at print X.
-            const bool right = line.right && !line.centred;
-            flag(SetJustify, line.justify && !line.centred && !right);
-            reinterpret_cast<void(__cdecl*)(int, int)>(SetBackground)(int(line.background), 0);
-            flag(SetProportional, 1);
-            flag(SetOrientation, line.centred ? 0 : right ? 2 : 1);
+            const bool centred = line.HasFlag(tScriptText::Centre);
+            const bool right = line.HasFlag(tScriptText::Right) && !centred;
+            flag(SetJustify, line.HasFlag(tScriptText::Justify) && !centred && !right);
+            reinterpret_cast<void(__cdecl*)(int, int)>(SetBackground)(line.HasFlag(tScriptText::Background), 0);
+            flag(SetProportional, !line.HasFlag(tScriptText::FixedWidth));
+            flag(SetOrientation, centred ? 0 : right ? 2 : 1);
             if (right)
                 reinterpret_cast<void(__cdecl*)(float)>(SetRightJustifyWrap)(line.x * w / 480.f);
             flag(SetEdge, 1);

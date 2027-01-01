@@ -22,6 +22,7 @@ namespace stories
         p.rooms = b.m_States;
         p.ferryEnabled = b.m_Ferry.m_bEnabled;
         p.ferryClock = b.m_Ferry.m_nClock;
+        p.collectedImports = b.m_Garages.m_nCollectedImports;
         p.entrance = b.m_EntryExitMgr.m_LastEntrance;
         sa.ExecuteCommand(sa::COMMAND_GET_CHAR_HEADING, b.m_Player.m_nActor, sa::tScriptOutput{0});
         p.heading = sa.GetFloatResult(0);
@@ -44,11 +45,12 @@ namespace stories
         p.empireEarnings = b.m_Player.m_nEmpireEarnings;
         p.driving = b.m_Player.m_Driving;
         p.empire = b.m_Player.m_Empire;
+        p.activities = b.m_Player.m_Activities;
+        p.maxHealth = b.m_PlayerRules.MaxHealth();
+        p.maxArmour = b.m_PlayerRules.MaxArmour();
         if (b.IsVcs())
         {
-            p.activities = b.m_Player.m_Activities;
-            p.maxHealth = b.m_PlayerRules.MaxHealth();
-            p.maxArmour = b.m_PlayerRules.MaxArmour();
+            p.mapBlips = b.m_Radar.m_MapBlips;
             sa.ExecuteCommand(sa::COMMAND_GET_INT_STAT, sa::addr::StatKillsSinceLastCheckpoint,
                               sa::tScriptOutput{0});
             p.pendingKills = sa.GetResult();
@@ -72,8 +74,12 @@ namespace stories
             sa.ExecuteCommand(sa::COMMAND_GET_CHAR_WEAPON_IN_SLOT, b.m_Player.m_nActor, i + 1, sa::tScriptOutput{0},
                               sa::tScriptOutput{1}, sa::tScriptOutput{2});
             auto& gun = p.weapons[i];
-            gun.id = b.m_ModelInfo.WeaponSource(actor, sa.GetResult(), i);
-            Require(gun.id >= 0, "Unidentified weapon in slot " + std::to_string(i));
+            const int type = sa.GetResult();
+            gun.id = b.m_ModelInfo.WeaponSource(actor, type, i);
+            if (gun.id < 0)
+                throw std::runtime_error("Unidentified weapon in slot " + std::to_string(i) +
+                                         " (type=" + std::to_string(type) + " model=" +
+                                         std::to_string(sa.GetResult(2)) + ")");
             gun.ammo = gun.id ? sa.GetResult(1) : 0;
             if (gun.id)
                 gun.clip = *reinterpret_cast<const int*>(ped + sa::addr::PedWeapons +
@@ -154,6 +160,7 @@ namespace stories
         b.m_States = p.rooms;
         if (!b.IsVcs())
         {
+            b.m_Garages.m_nCollectedImports = p.collectedImports;
             b.m_Ferry.DisableFerryPath(0, b);
             if (p.ferryEnabled)
             {
@@ -181,13 +188,12 @@ namespace stories
         b.m_EntryExitMgr.m_nLastGate = m_pScripts->m_VM.m_nClock;
         sa.ExecuteCommand(sa::COMMAND_STORE_SCORE, b.m_Player.m_nPlayer, sa::tScriptOutput{0});
         sa.ExecuteCommand(sa::COMMAND_ADD_SCORE, b.m_Player.m_nPlayer, p.cash - sa.GetResult());
+        // SA clamps armour additions to the current limit. Restore both caps first.
+        b.m_PlayerRules.SetMaxHealth(p.maxHealth);
+        b.m_PlayerRules.SetMaxArmour(p.maxArmour);
+        b.m_Player.m_Activities = p.activities;
         if (b.IsVcs())
-        {
-            // SA clamps armour additions to the current limit. Restore both caps first.
-            b.m_PlayerRules.SetMaxHealth(p.maxHealth);
-            b.m_PlayerRules.SetMaxArmour(p.maxArmour);
-            b.m_Player.m_Activities = p.activities;
-        }
+            b.m_Radar.m_MapBlips = p.mapBlips;
         sa.ExecuteCommand(sa::COMMAND_SET_CHAR_HEALTH, b.m_Player.m_nActor, p.hp);
         sa.ExecuteCommand(sa::COMMAND_GET_CHAR_ARMOUR, b.m_Player.m_nActor, sa::tScriptOutput{0});
         sa.ExecuteCommand(sa::COMMAND_ADD_ARMOUR_TO_CHAR, b.m_Player.m_nActor, p.armour - sa.GetResult());

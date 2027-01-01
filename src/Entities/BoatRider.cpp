@@ -6,6 +6,72 @@ namespace stories
 {
     namespace
     {
+        // LCS PlayerInfo ranks all nearby vehicles before considering a boat.
+        // SetEnterCar then seats the driver immediately. SA's enter-boat task
+        // only handles a ped already standing on the hull.
+        bool TryBoardLibertyBoat(CWorld& world)
+        {
+            using namespace sa::addr;
+            auto& engine = world.m_ScriptEngine;
+            const int player = world.m_Player.m_nActor;
+            if (!world.m_bControlReady || !world.m_Player.m_bSpawned || world.m_CutsceneMgr.m_bPlaying ||
+                *reinterpret_cast<bool*>(MenuActive) ||
+                !reinterpret_cast<bool(__thiscall*)(void*)>(ExitVehicleJustDown)(reinterpret_cast<void*>(PadState)) ||
+                !world.IsPedValid(player) || !engine.ExecuteCommand(sa::COMMAND_IS_PLAYER_CONTROL_ON, world.m_Player.m_nPlayer) ||
+                engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, player) ||
+                engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, player) ||
+                engine.ExecuteCommand(sa::COMMAND_IS_CHAR_GETTING_IN_TO_A_CAR, player))
+                return false;
+            const auto pool = *reinterpret_cast<u8**>(VehiclePool);
+            if (!pool)
+                return false;
+            const auto flags = *reinterpret_cast<const u8**>(pool + PoolFlags);
+            const auto count = *reinterpret_cast<const unsigned*>(pool + PoolCapacity);
+            const auto origin = world.GetPosition(player);
+            engine.ExecuteCommand(sa::COMMAND_GET_CHAR_HEADING, player, sa::tScriptOutput{0});
+            const float heading = engine.GetFloatResult(0);
+            int target = -1;
+            float best = 0.f;
+            for (unsigned i = 0; flags && count <= 65535 && i < count; ++i)
+            {
+                if (flags[i] & 0x80)
+                    continue;
+                const int handle = int(i << 8) | flags[i];
+                const auto vehicle = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(handle);
+                if (!vehicle || !(vehicle[EntityFlagsOffset] & EntityUsesCollision))
+                    continue;
+                const auto matrix = *reinterpret_cast<const u8* const*>(vehicle + PlaceableMatrix);
+                const auto type = *reinterpret_cast<const int*>(vehicle + VehicleType);
+                if (!matrix || type == 6 || (type != 9 && reinterpret_cast<const CVector*>(matrix + MatrixUp)->z <= .3f))
+                    continue;
+                const auto offset = *reinterpret_cast<const CVector*>(matrix + MatrixPosition) - origin;
+                CVector centre{};
+                reinterpret_cast<void(__thiscall*)(void*, CVector&)>(GetBoundCentre)(vehicle, centre);
+                const auto delta = origin - centre;
+                if (std::abs(delta.z) >= 2.f && !(type == 0 && delta.z > 0.f && delta.z < 4.f))
+                    continue;
+                const float turn = std::remainder(offset.Heading() - heading, 360.f);
+                const float score = (1.f - std::abs(turn) / 360.f) * (10.f - std::hypot(delta.x, delta.y));
+                if (!(score > best) || engine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, handle))
+                    continue;
+                best = score;
+                target = handle;
+            }
+            if (target < 0)
+                return false;
+            const auto boat = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(target);
+            if (!CBoat::IsBoat(boat) || *reinterpret_cast<void**>(boat + VehicleDriver))
+                return false;
+            engine.ExecuteCommand(sa::COMMAND_GET_CAR_DOOR_LOCK_STATUS, target, sa::tScriptOutput{0});
+            if (unsigned(engine.GetResult()) > 1)
+                return false;
+            engine.ExecuteCommand(sa::COMMAND_WARP_CHAR_INTO_CAR, player, target);
+            const bool seated = engine.ExecuteCommand(sa::COMMAND_IS_CHAR_SITTING_IN_CAR, player, target);
+            world.m_Scripts.m_Log << "BOAT board lcs=1 handle=" << target << " score=" << best << " seated=" << seated
+                                  << std::endl;
+            return seated;
+        }
+
         void* RiderHierarchy(const char* name)
         {
             using namespace sa::addr;
@@ -143,6 +209,8 @@ namespace stories
         using namespace sa::addr;
         auto& engine = world.m_ScriptEngine;
         const int player = world.m_Player.m_nActor;
+        if (world.IsLcs())
+            return TryBoardLibertyBoat(world);
         UpdateRider(world);
         if (!world.IsVcs() || !world.m_bHandedOff || !world.m_Player.m_bSpawned ||
             world.m_CutsceneMgr.m_bPlaying || *reinterpret_cast<bool*>(MenuActive) ||

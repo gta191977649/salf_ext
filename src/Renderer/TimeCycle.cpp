@@ -118,6 +118,16 @@ namespace stories
             m_nExtra = -1;
     }
 
+    bool CTimeCycle::OverridesSky() const
+    {
+        // CColourSet::Interpolate treats a zero SkyTop triplet as "ignore sky".
+        // The room still supplies lighting and post effects, even during fades.
+        if (unsigned(m_nExtra) >= 24 || m_fExtraBlend <= 0.f)
+            return false;
+        const auto& row = m_aTable[6 * 24 + m_nExtra];
+        return row[15] || row[16] || row[17];
+    }
+
     CTimeCycle::Row CTimeCycle::Sample(int hour, float fraction, float underwater, const CTimeCycle* source,
                                        float transition) const
     {
@@ -138,10 +148,10 @@ namespace stories
         if (m_nExtra >= 0 && m_nExtra < 24 && m_fExtraBlend > 0)
         {
             const auto& p = m_aTable[6 * 24 + m_nExtra];
-            bool sky = p[15] || p[16] || p[17];
+            const bool sky = OverridesSky();
             for (int i = 0; i < 54; i++)
             {
-                if (!sky && ((i >= 38 && i < 47) || i >= 50))
+                if (!sky && ((i >= 15 && i <= 27) || (i >= 38 && i < 47) || i >= 50))
                     continue;
                 v[i] = std::lerp(v[i], i >= 21 && i <= 27 ? 0.f : p[i], m_fExtraBlend);
             }

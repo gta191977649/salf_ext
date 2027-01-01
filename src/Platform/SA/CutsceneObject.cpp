@@ -100,6 +100,9 @@ namespace stories::sa
             reinterpret_cast<void*(__cdecl*)(void*, decltype(&BindSkin), void*)>(addr::RpClumpForAllAtomics)(
                 m_pClump, BindSkin, h);
         }
+        const bool rigid = !m_pHierarchy && frames.size() == 2 && names.size() == 1 &&
+                           names.begin()->second == frames[1] &&
+                           CCutsceneData::MatchesRigidClump(tracks, names.begin()->first);
         for (auto& track : tracks)
         {
             tFrame* frame = nullptr;
@@ -112,6 +115,22 @@ namespace stories::sa
                         frame = node;
                         break;
                     }
+            if (!frame && !m_pHierarchy && frames.size() == 3 && names.size() == 2 && &track == &tracks.back() &&
+                m_Bindings.size() == 1 && m_Bindings.front().frame == frames[1] && frames[2]->parent == frames[1])
+            {
+                for (const auto& [name, node] : names)
+                    if (node == frames[2] && CCutsceneData::MatchesRigidChild(tracks, name))
+                        frame = node;
+            }
+            if (!frame && rigid)
+            {
+                if (&track != &tracks.front())
+                {
+                    log << "CAST absent rigid part=" << track.name << "\n";
+                    continue;
+                }
+                frame = frames.front();
+            }
             if (!frame)
             {
                 log << "CAST unmapped name=" << track.name << " tag=" << track.tag << "\n" << std::flush;
@@ -167,7 +186,14 @@ namespace stories::sa
             frame->local.position =
                 binding.track->LocalPosition(sample, binding.resetPosition, m_pHierarchy != nullptr, extract);
             if (extract)
-                root->local = {{1, 0, 0}, 3, {0, 1, 0}, 0, {0, 0, 1}, 0, m_Origin + sample.position, 0};
+            {
+                // For a merged rigid clump the sampled rotation is already
+                // on the clump root. Extract translation exactly once.
+                if (frame == root)
+                    root->local.position = m_Origin + sample.position;
+                else
+                    root->local = {{1, 0, 0}, 3, {0, 1, 0}, 0, {0, 0, 1}, 0, m_Origin + sample.position, 0};
+            }
         }
         reinterpret_cast<void*(__cdecl*)(void*)>(addr::RwFrameUpdateObjects)(root);
         reinterpret_cast<void*(__cdecl*)(void*)>(addr::RwFrameGetLTM)(root);

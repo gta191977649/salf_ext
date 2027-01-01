@@ -5,7 +5,7 @@
 namespace stories
 {
     bool CCustomBuildingRenderer::Render(IDirect3DDevice9* device, const tMesh& mesh, const CTimeCycle::Row& time,
-                                         eVisualStyle pipe, const tBuildingSampler* sampler)
+                                         eVisualStyle pipe, const tBuildingSampler* sampler, bool trails, float daylight)
     {
         if (pipe == eVisualStyle::SaPC)
             return false;
@@ -15,8 +15,10 @@ namespace stories
             return false;
 
         // SLUS-21423 0x200EA8 -> 0x23E388 / 0x23E428 and SLUS-21590
-        // 0x23EE10 use the same byte truncation, 255/248 correction and half AmbBL.
+        // 0x23EE10 use byte truncation, 255/248 correction and half scene ambient.
+        // LCS 0x184280 -> 0x1841D8 selects Amb instead of AmbBL with Trails off.
         const bool psp = pipe == eVisualStyle::LcsPSP || pipe == eVisualStyle::VcsPSP;
+        const int ambient = pipe == eVisualStyle::LcsPS2 && !trails ? 0 : 6;
         tVector constants[3]{};
         for (unsigned i = 0; i < 4; ++i)
             constants[0][i] = mesh.colour[i];
@@ -30,9 +32,12 @@ namespace stories
                 continue;
             }
             constants[1][i] = std::floor(std::clamp(time[i], 0.f, 255.f)) * (1.f / 255.f) * (255.f / 248.f);
-            constants[2][i] = std::floor(std::clamp(time[6 + i], 0.f, 255.f)) * .5f;
+            constants[2][i] = std::floor(std::clamp(time[ambient + i], 0.f, 255.f)) * .5f;
         }
         constants[1][3] = psp ? 1.f : 0.f;
+        // The GS texture product divides by 128. Half the PC fill gives
+        // the same contribution after texture modulation.
+        constants[2][3] = pipe == eVisualStyle::LcsPS2 ? 16.f * std::clamp(daylight, 0.f, 1.f) : 0.f;
         if (!sampler || pipe != eVisualStyle::LcsPS2 || !mesh.textured || transform.projection._11 <= 0.f)
             return Draw(mesh, transform, constants, std::size(constants), pixel, pipe);
 

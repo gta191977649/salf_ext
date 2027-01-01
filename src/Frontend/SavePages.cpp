@@ -1,6 +1,7 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SALF/Offsets.h"
 #include "Frontend/SavePages.h"
+#include "Installer/Installer.h"
 #include "Installer/PackageLocator.h"
 #include "Frontend/LoadingScreen.h"
 #include "Debug/Probe.h"
@@ -125,10 +126,13 @@ namespace stories::host::setup
         std::map<std::string, std::string> labels;
         try
         {
-            if (m_Story == eStory::VCS)
+            const auto root = install::CPackageLocator::Find(CFileMgr::Lab, m_Story);
+            const auto manifest = CResourceManifest::Load(root, m_Story);
+            if (m_Story == eStory::LCS)
+                labels = install::GxtTable(install::SmallFile(manifest.Get("GAME_TEXT").absolute), "MAIN");
+            else
             {
-                const auto root = install::CPackageLocator::Find(CFileMgr::Lab, eStory::VCS);
-                std::ifstream names(CResourceManifest::Load(root, eStory::VCS).Get("SOLDIER").absolute);
+                std::ifstream names(manifest.Get("SOLDIER").absolute);
                 std::string key, value;
                 while (std::getline(names, key, '\t') && std::getline(names, value))
                     labels.emplace(key, value);
@@ -144,7 +148,11 @@ namespace stories::host::setup
             s = {};
             try
             {
-                auto p = save::Path(CGenericGameStorage::Directory(), i, m_Story);
+                const auto& dir = CGenericGameStorage::Directory();
+                const auto own = save::Path(dir, i, m_Story);
+                const bool play = m_nPage == 9 && CFileMgr::MultiInstance && !CFileMgr::HasArgument(" -stories-probe");
+                const auto p = play ? save::LoadPath(dir, CFileMgr::Lab, i, m_Story) : own;
+                s.file = p;
                 save::Safe(p);
                 if (!fs::exists(p))
                     continue;
@@ -155,6 +163,11 @@ namespace stories::host::setup
                 s.name = m_Story == eStory::VCS ? "Vice City Stories" : "Liberty City Stories";
                 if (auto label = labels.find(player.lastMission); label != labels.end())
                     s.name = label->second;
+                if (p != own)
+                {
+                    s.name = "[Shared] " + s.name;
+                    LogLine("SLOTS shared read slot=%d path=%s", i, p.string().c_str());
+                }
                 if (s.name.size() > 27)
                     s.name.resize(27);
                 WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -222,9 +235,13 @@ namespace stories::host::setup
         auto& s = m_aSlots[m_nSlot - 1];
         try
         {
-            auto file = save::Path(CGenericGameStorage::Directory(), m_nSlot, m_Story);
+            const auto local = save::Path(CGenericGameStorage::Directory(), m_nSlot, m_Story);
+            const auto& file = m_nPage == 9 ? s.file : local;
             if (s.exists)
+            {
+                save::Safe(file);
                 Require(Hash256(save::Read(file)) == s.digest, "Slot changed");
+            }
             if (m_nPage == 16)
             {
                 Require(CGenericGameStorage::ms_bSaving && !CGenericGameStorage::ms_PendingWrite.empty(),

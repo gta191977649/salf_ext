@@ -102,7 +102,19 @@ namespace stories::install
             },
             poll);
         if (!lcs)
+        {
+            // Process the final private clumps, after the worker has installed
+            // the PS2 collision records. Keep all sector positions unchanged.
+            ProcessImage(
+                work / "models/full/gta3.img",
+                [](const auto& name) { return name == "vs251.dff" || name == "vs181.dff"; },
+                [](const auto& name, Bytes& data)
+                {
+                    return ConvertMovingParts(data, name == "vs251.dff" ? 530 : 486);
+                },
+                poll);
             return;
+        }
         const auto path = work / "data/slots/vehicles.ide";
         std::ifstream input(path);
         std::vector<std::string> lines;
@@ -397,6 +409,94 @@ namespace stories::install
                     Word(bytes, start + 4) <= limit - start - 12,
                 "invalid vehicle RW chunk");
         return start + 12 + Word(bytes, start + 4);
+    }
+
+    // The PS2 exports moving implements as ordinary CAR spheres. SA updates
+    // only SURFACE_CAR_MOVINGCOMPONENT in the per-vehicle special COL model.
+    // Keep this size preserving so earlier installations can be upgraded in
+    // the streaming buffer without modifying a published IMG or its receipt.
+    bool ConvertMovingParts(std::span<u8> dff, int role)
+    {
+        const bool lift = role == 530;
+        if (!lift && role != 486)
+            return false;
+        const auto end = ChunkEnd(dff, 0, dff.size(), 16);
+        const auto list = ChunkEnd(dff, 12, end, 1);
+        const auto listEnd = ChunkEnd(dff, list, end, 14);
+        const auto records = list + 12;
+        auto ext = ChunkEnd(dff, records, listEnd, 1);
+        const auto count = Word(dff, records + 12);
+        Require(count && count <= 4096 && ext == records + 16 + count * 56, "Invalid implement frame list");
+        size_t label = 0, pivot = 0;
+        for (u32 i = 0; i < count; ++i)
+        {
+            const auto next = ChunkEnd(dff, ext, listEnd, 3);
+            for (auto p = ext + 12; p < next;)
+            {
+                const auto type = Word(dff, p);
+                const auto stop = ChunkEnd(dff, p, next, type);
+                if (type == 0x253f2fe)
+                {
+                    const auto name = NameAt(dff, p + 12, stop - p - 12);
+                    if (name == "misc_a")
+                        return false;
+                    if (name == (lift ? "forks1" : "boot1_dummy"))
+                    {
+                        Require(!label, "Duplicate implement pivot");
+                        label = p + 12;
+                        pivot = records + 16 + i * 56;
+                    }
+                }
+                p = stop;
+            }
+            ext = next;
+        }
+        if (!label)
+            return false;
+        auto coord = [&](size_t at) { return std::bit_cast<float>(Word(dff, at)); };
+        const float forward = coord(pivot + 40);
+        const float height = coord(pivot + 44);
+        // The two blade rails reach behind the centre of the fork frame.
+        // The dozer bucket is entirely ahead of the arm hinge.
+        const float heel = forward - (lift ? .5f : 0.f);
+        size_t col = 0;
+        for (auto pos = listEnd; pos < end;)
+        {
+            const auto type = Word(dff, pos);
+            const auto next = ChunkEnd(dff, pos, end, type);
+            if (type == 3)
+                for (auto p = pos + 12; p < next;)
+                {
+                    const auto kind = Word(dff, p);
+                    const auto stop = ChunkEnd(dff, p, next, kind);
+                    if (kind == 0x253f2fa)
+                    {
+                        col = p + 12;
+                        Require(stop - col >= 120 && NameAt(dff, col, 4) == "COL3" &&
+                                    Word(dff, col + 4) == stop - col - 8, "Invalid implement collision");
+                    }
+                    p = stop;
+                }
+            pos = next;
+        }
+        Require(col, "Missing implement collision");
+        const auto spheres = Word(dff, col + 72) & 65535;
+        const auto first = Word(dff, col + 84);
+        Require(first >= 116 && first + 20ull * spheres <= Word(dff, col + 4) + 4ull,
+                "Invalid implement spheres");
+        std::vector<size_t> contacts;
+        for (u32 i = 0; i < spheres; ++i)
+        {
+            const auto sphere = col + 4 + first + 20 * i;
+            if (dff[sphere + 16] == 63 && coord(sphere + 4) >= heel && coord(sphere + 8) < height)
+                contacts.push_back(sphere);
+        }
+        Require(contacts.size() == 6, "Unexpected implement contact layout");
+        for (auto sphere : contacts)
+            dff[sphere + 16] = 65;
+        std::fill_n(dff.data() + label, lift ? 6 : 11, 0);
+        memcpy(dff.data() + label, "misc_a", 6);
+        return true;
     }
 
     // Append new frames at the end of the list so every existing atomic retains its index.

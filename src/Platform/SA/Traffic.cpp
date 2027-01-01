@@ -287,6 +287,20 @@ namespace stories::sa
             Save(base, 4 * sizeof(int));
             std::fill_n(reinterpret_cast<int*>(base), 4, id);
         };
+        // CStreaming chooses service vehicles independently of the
+        // traffic groups. Bind the active title's extended model slots.
+        for (const auto& [model, vehicle] : models.m_Vehicles)
+        {
+            const auto& name = vehicle.name;
+            const auto table = name == "POLICEM" || name == "POLICAR" ? DefaultCopCars
+                             : name == "AMBULAN" ? DefaultAmbulances
+                             : name == "FIRETRK" ? DefaultFireEngines : 0;
+            if (table && model > 0)
+            {
+                setRegional(table, model);
+                log << "SERVICE model=" << name << " slot=" << model << "\n";
+            }
+        }
         unsigned profiles = 0;
         if (graph.HasTrafficData())
         {
@@ -305,6 +319,26 @@ namespace stories::sa
                 At<int>(base + PedModelStats) = data.statIndex[i] + (data.statIndex[i] >= 13);
                 At<uint16_t>(base + PedDrivingMask) = uint16_t(data.drivers[i]);
                 ++profiles;
+            }
+            // SA may request male01 when none of the current zone models
+            // can drive. Keep one real civilian resident for that path.
+            m_PreviousAddPed = host::OriginalCall(AddOccupantCall, PopulationAddPed);
+            for (unsigned source = 1; source < data.types.size(); ++source)
+            {
+                if (data.types[source] != 4)
+                    continue;
+                const int id = models.GetModelId(source);
+                if (id <= 0 || !models.IsStoryPed(id))
+                    continue;
+                CStreaming::CModelRequest request(engine, id, true);
+                auto info = host::ModelInfo(id);
+                if (info && engine.ExecuteCommand(COMMAND_HAS_MODEL_LOADED, id))
+                {
+                    reinterpret_cast<void(__thiscall*)(void*)>(ModelAddRef)(info);
+                    m_nDefaultPed = id;
+                    log << "VCS occupant fallback source=" << source << " slot=" << id << "\n";
+                    break;
+                }
             }
             // Native cop, medic and fire constructors resolve their regional defaults.
             for (auto [base, model] : {std::pair{DefaultCops, 8}, {DefaultMedics, 12}, {DefaultFiremen, 13}})
@@ -330,10 +364,10 @@ namespace stories::sa
             unsigned classChanges = 0;
             profiles = MountLibertyDrivers(models, engine, log);
             setRegional(DefaultCops, models.GetModelId(1));
+            setRegional(DefaultMedics, models.GetModelId(5));
+            setRegional(DefaultFiremen, models.GetModelId(6));
             for (const auto& [model, vehicle] : models.m_Vehicles)
             {
-                if (vehicle.name == "POLICAR")
-                    setRegional(DefaultCopCars, model);
                 if (vehicle.frequency > 0 && unsigned(vehicle.vehicleClass) < cars.size())
                 {
                     // LCS and SA use the same first nine class bits. The chassis
@@ -354,6 +388,24 @@ namespace stories::sa
             for (unsigned i = 0; i < cars.size(); ++i)
                 SetGroup(true, i, cars[i]);
         }
+        // StreamCopModels has an independent fifth vehicle and rider. Resolve
+        // the original bike role in the mounted title. A title without this
+        // role keeps its own regional patrol car during the bike rotation.
+        constexpr uintptr_t bikeModel = DefaultCopCars + 4 * sizeof(int);
+        constexpr uintptr_t bikerModel = DefaultCops + 4 * sizeof(int);
+        const auto& bindings = CGameResources::Active().m_Bindings;
+        const auto bike = std::find_if(models.m_Vehicles.begin(), models.m_Vehicles.end(), [&](const auto& entry)
+                                       { return bindings.VehicleRole(entry.first) == At<int>(bikeModel); });
+        const int patrol = bike != models.m_Vehicles.end() ? bike->first : At<int>(DefaultCopCars);
+        const int cop = At<int>(DefaultCops);
+        if (models.m_Vehicles.contains(patrol) && models.IsStoryPed(cop))
+        {
+            Save(bikeModel, sizeof(int));
+            Save(bikerModel, sizeof(int));
+            At<int>(bikeModel) = patrol;
+            At<int>(bikerModel) = cop;
+            log << "SERVICE bike rotation vehicle=" << patrol << " officer=" << cop << "\n";
+        }
         Save(width, 4);
         Save(scale, 4);
         At<float>(width) = LaneWidth;
@@ -361,10 +413,9 @@ namespace stories::sa
         ms_pOwner = this;
         m_bMounted = true;
         if (m_pLibertyModels)
-        {
             host::Branch(SpecificDriverCall, uintptr_t(&SpecificDriver), 0xe8);
+        if (m_nDefaultPed >= 0)
             host::Branch(AddOccupantCall, uintptr_t(&AddOccupant), 0xe8);
-        }
         host::Branch(RotatePedCall, uintptr_t(&PickReplacementPed), 0xe8);
         host::Branch(ScenePathRequest, uintptr_t(&RequestScenePath), 0xe8);
         host::Branch(UpdatePopCycleCall, uintptr_t(&UpdatePopCycle), 0xe8);
@@ -481,7 +532,7 @@ namespace stories::sa
         SetCivilianGroup(civilians, models, changedGroup);
         // The bootstrap can leave SA civilians in the random slots until the
         // next zone stream. Release those slots before the first outdoor spawn.
-        if (m_pLibertyModels && !m_bActive)
+        if (m_nDefaultPed >= 0 && !m_bActive)
         {
             const int* slots;
             std::memcpy(&slots, reinterpret_cast<const void*>(StreamedPedTableOperand), sizeof(slots));

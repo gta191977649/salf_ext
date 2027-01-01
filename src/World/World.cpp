@@ -5,6 +5,8 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/PlacementPool.h"
 #include "Platform/SA/Pickup.h"
+#include "Platform/SA/BuildingRender.h"
+#include "Platform/SA/Transit.h"
 #include "World/World.h"
 #include "Renderer/Coronas.h"
 #include "Core/FileMgr.h"
@@ -21,6 +23,8 @@ namespace stories
                         << " profiles=" << CGameResources::Active().m_Handling.size() << "\n";
         m_PathFind.Initialise(ResourcePath("PATHS"), m_Scripts.m_Log);
         m_Weather.Initialise(m_Scripts.m_Log, Profile().story);
+        sa::CTransit::ResetAircraft();
+        m_Planes.Load(*this);
         if (IsLcs())
         {
             m_ModelInfo.MountArchive(m_Scripts.m_Log);
@@ -42,6 +46,8 @@ namespace stories
         LoadWorld();
         m_Zones.Initialise(m_Scripts.m_Log, m_PathFind.Data());
         m_Buildings.Initialise(m_Scripts.m_Log);
+        m_Buildings.BindExteriorSwaps(*this);
+        SwapShells(0, {});
         m_ModelInfo.Initialise(m_Scripts);
         m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_ScriptEngine, m_Scripts.m_Log);
     }
@@ -133,13 +139,168 @@ namespace stories
         m_Scripts.m_Log << "CRANE activated entity=" << target->entity << " distance=" << nearest << "\n";
     }
 
+    namespace
+    {
+        const void* DriverEntryTarget(int actor)
+        {
+            using namespace sa::addr;
+            const auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+            const auto intel = ped ? *reinterpret_cast<u8**>(ped + PedIntelligence) : nullptr;
+            if (!intel)
+                return nullptr;
+            const auto task = reinterpret_cast<u8*(__thiscall*)(void*, int)>(FindActiveTaskByType)(
+                intel + IntelligenceTaskManager, TaskEnterCarAsDriver);
+            return task ? *reinterpret_cast<void**>(task + EnterCarTarget) : nullptr;
+        }
+    } // namespace
+
+    void CWorld::ReleaseCrane(tCrusherCrane& crane)
+    {
+        crane.visible = false;
+        for (int* handle : {&crane.magnet, &crane.boom})
+        {
+            if (*handle >= 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, *handle))
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_OBJECT, *handle);
+            *handle = -1;
+        }
+    }
+
+    void CWorld::UpdateCrane(tCrusherCrane& crane, CVector hook, float lidAngle, unsigned dt)
+    {
+        using namespace sa::addr;
+        if (!m_Player.m_bSpawned || m_nArea || !IsPedValid(m_Player.m_nActor) ||
+            (GetPosition(m_Player.m_nActor) - crane.position).GetLength() > 200.f)
+        {
+            ReleaseCrane(crane);
+            return;
+        }
+        // Handles include the pool generation. Resolve them again after streaming
+        // instead of retaining pointers to the old IPL or object instances.
+        const bool scan = crane.retry <= dt;
+        crane.retry = scan ? 500 : crane.retry - dt;
+        const auto& store = m_ModelInfo.Store();
+        auto findLid = [&](eElement kind)
+        {
+            sa::CPlacementPool pool(kind);
+            const auto model = store.GetObjectModel(store.FindModel("crushertop"));
+            auto matches = [&](u8* entity)
+            {
+                return entity && *reinterpret_cast<uint16_t*>(entity + EntityModelOffset) == model;
+            };
+            auto* result = pool.Resolve(crane.lid);
+            if (matches(result))
+                return result;
+            result = nullptr;
+            if (scan)
+                for (int i = 0; i < pool.Capacity(); ++i)
+                {
+                    auto* entity = pool.Resolve(pool.Handle(i));
+                    if (!matches(entity))
+                        continue;
+                    auto* matrix = *reinterpret_cast<u8**>(entity + PlaceableMatrix);
+                    const auto at = *reinterpret_cast<CVector*>(matrix ? matrix + MatrixPosition : entity + SimplePosition);
+                    if ((at - crane.dropoff).GetLength() < 20.f)
+                    {
+                        result = entity;
+                        crane.lid = pool.Handle(i);
+                        break;
+                    }
+                }
+            return result;
+        };
+        auto rotate = [](u8* entity, CVector right, CVector forward, CVector up)
+        {
+            auto* matrix = reinterpret_cast<u8*(__thiscall*)(void*)>(GetPlaceableMatrix)(entity);
+            *reinterpret_cast<CVector*>(matrix) = right;
+            *reinterpret_cast<CVector*>(matrix + 16) = forward;
+            *reinterpret_cast<CVector*>(matrix + MatrixUp) = up;
+            reinterpret_cast<void(__thiscall*)(void*)>(UpdateRwMatrix)(entity);
+            reinterpret_cast<void(__thiscall*)(void*)>(UpdateRwFrame)(entity);
+        };
+        auto* lid = findLid(eElement::Building);
+        if (!lid)
+            lid = findLid(eElement::Object);
+        if (lid)
+        {
+            const float c = std::cos(lidAngle), s = std::sin(lidAngle);
+            rotate(lid, {1, 0, 0}, {0, c, -s}, {0, s, c});
+        }
+        // The source building pool owns the pivot. The moving arm and magnet
+        // are separate models, not members of the static sector IPL.
+        auto& engine = m_ScriptEngine;
+        auto ensure = [&](int& handle, const char* name, CVector at)
+        {
+            if (handle >= 0 && engine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, handle))
+                return true;
+            if (!scan)
+                return false;
+            const int model = store.GetObjectModel(store.FindModel(name));
+            CStreaming::CModelRequest request(engine, model, true);
+            if (!engine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model))
+                return false;
+            engine.ExecuteCommand(sa::COMMAND_CREATE_OBJECT_NO_OFFSET, model, at.x, at.y, at.z, sa::tScriptOutput{0});
+            handle = engine.GetResult();
+            if (!engine.ExecuteCommand(sa::COMMAND_DOES_OBJECT_EXIST, handle))
+                return false;
+            engine.ExecuteCommand(sa::COMMAND_SET_OBJECT_DYNAMIC, handle, 0);
+            engine.ExecuteCommand(sa::COMMAND_SET_OBJECT_COLLISION, handle, 0);
+            return true;
+        };
+        auto* boom = ensure(crane.boom, "crusher_crane", crane.position)
+                         ? reinterpret_cast<u8*(__cdecl*)(int)>(GetObjectFromPool)(crane.boom)
+                         : nullptr;
+        if (!boom || (!crane.reach && !host::CraneTip(boom, crane.reach, crane.height)))
+        {
+            crane.visible = false;
+            return;
+        }
+        const float angle = std::atan2(hook.y - crane.position.y, hook.x - crane.position.x);
+        const CVector arm{std::cos(angle), std::sin(angle), 0};
+        rotate(boom, arm, {-arm.y, arm.x, 0}, {0, 0, 1});
+        crane.tip = crane.position + arm * crane.reach;
+        crane.tip.z += crane.height;
+        crane.hook = hook;
+        if (!ensure(crane.magnet, "magnet", hook))
+        {
+            crane.visible = false;
+            return;
+        }
+        if (!crane.visible)
+        {
+            engine.ExecuteCommand(sa::COMMAND_SET_OBJECT_ROTATION, crane.magnet, 0.f, 0.f, -90.f);
+            m_Scripts.m_Log << "CRANE boom=" << crane.boom << " lid=" << crane.lid << " magnet=" << crane.magnet
+                            << " reach=" << crane.reach << " height=" << crane.height << std::endl;
+        }
+        else
+            engine.ExecuteCommand(sa::COMMAND_SET_OBJECT_COORDINATES, crane.magnet, hook.x, hook.y, hook.z);
+        crane.visible = true;
+    }
+
+    void CWorld::RenderCraneCables() const
+    {
+        using Line = void(__cdecl*)(float, float, float, float, float, float, u32, u32);
+        for (const auto& crane : m_Cranes)
+            if (crane.visible)
+            {
+                const auto a = crane.tip, b = crane.hook;
+                reinterpret_cast<Line>(sa::addr::RenderLineWithClipping)(a.x, a.y, a.z, b.x, b.y, b.z,
+                                                                         0x303030FF, 0x303030FF);
+            }
+    }
+
     void CWorld::ProcessCranes(unsigned dt)
     {
         using namespace sa::addr;
         auto vehicle = [&](int handle)
         { return IsVehicleValid(handle) ? reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(handle) : nullptr; };
-        auto occupied = [](const u8* car)
-        { return *reinterpret_cast<void* const*>(car + VehicleDriver) || car[VehiclePassengerCount]; };
+        // The player may already be opening the door while the driver's
+        // seat is still empty. The crane must release that particular car.
+        const auto entering = !m_Cranes.empty() && m_Player.m_bSpawned ? DriverEntryTarget(m_Player.m_nActor) : nullptr;
+        auto occupied = [entering](const u8* car)
+        {
+            return car == entering || *reinterpret_cast<void* const*>(car + VehicleDriver) ||
+                   car[VehiclePassengerCount];
+        };
         auto release = [&](int h)
         {
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CAR_POSITION, h, 0);
@@ -149,8 +310,17 @@ namespace stories
         {
             if (!crane.active)
                 continue;
+            constexpr float open = std::numbers::pi_v<float> / 2.f;
+            // LCS GARAGE_CRUSHER advances the hinge by .005 radians per 20 ms.
+            constexpr float hingeSpeed = .005f / 20.f;
+            auto rest = (crane.pickupMin + crane.pickupMax) * .5f;
+            rest.z = crane.position.z;
             if (crane.vehicle < 0)
             {
+                crane.opening -= std::min(crane.opening, dt);
+                UpdateCrane(crane, rest, std::max(0.f, open - crane.opening * hingeSpeed), dt);
+                if (crane.opening)
+                    continue;
                 for (const auto& [h, owner] : m_Vehicles.m_Cars.Entries())
                 {
                     auto* car = vehicle(h);
@@ -168,6 +338,8 @@ namespace stories
                         continue;
                     crane.vehicle = h;
                     crane.start = pos;
+                    const auto* bounds = reinterpret_cast<const CVector*(__thiscall*)(void*)>(GetEntityColModel)(car);
+                    crane.roof = bounds ? bounds[1].z : 0.f;
                     crane.elapsed = 0;
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CAR_POSITION, h, 1);
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_COLLISION, h, 0);
@@ -188,14 +360,30 @@ namespace stories
             // SA has no Stories crane controller. Move the actual empty vehicle
             // up, across the boom and down to the script-supplied drop point.
             crane.elapsed += dt;
-            const float seconds = crane.elapsed * .001f;
+            const float seconds = crane.elapsed * .001f - 1.5f;
+            if (seconds < 0.f)
+            {
+                auto pickup = crane.start;
+                pickup.z += crane.roof;
+                UpdateCrane(crane, rest + (pickup - rest) * (1.f + seconds / 1.5f), open, dt);
+                continue;
+            }
             const float travel = std::clamp((seconds - 1.5f) / 3.f, 0.f, 1.f);
             const float lift = std::clamp(std::min(seconds, 6.f - seconds) / 1.5f, 0.f, 1.f);
             auto at = crane.start + (crane.dropoff - crane.start) * travel;
             const float base = m_Garages.CrusherDropHeight(crane.dropoff.x, crane.dropoff.y, crane.dropoff.z);
             const float lower = std::clamp((seconds - 4.5f) / 1.5f, 0.f, 1.f);
             at.z += 6.f * lift + (base - crane.dropoff.z) * lower;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_COORDINATES, h, at.x, at.y, at.z);
+            auto hook = at;
+            hook.z += crane.roof;
+            const float releaseTime = std::max(0.f, seconds - 6.f);
+            hook.z += (rest.z - hook.z) * std::min(1.f, releaseTime / 1.5f);
+            hook = hook + (rest - hook) * std::clamp((releaseTime - 1.5f) / 3.f, 0.f, 1.f);
+            const float angle = std::max(0.f, open - std::max(0.f, releaseTime - 1.5f) * 1000.f * hingeSpeed);
+            UpdateCrane(crane, hook, angle, dt);
+            // Both ends of this path describe the vehicle centre. Applying
+            // SA's model base offset can put the roof above the chamber.
+            PlaceDeep(NativeEntity::Vehicle, h, at, false);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, h,
                                           crane.heading * 180.f / std::numbers::pi_v<float>);
             if (seconds < 6.f)
@@ -203,19 +391,21 @@ namespace stories
             // A drop outside the real garage must never count as a crushed car.
             if (!m_Garages.InsideCrusher(car))
             {
+                const auto actual = GetPosition(h, true);
                 m_Scripts.m_Log << "CRANE rejected car=" << h << " drop=" << at.x << "," << at.y << ","
-                                << at.z << std::endl;
+                                << at.z << " centre=" << actual.x << "," << actual.y << "," << actual.z << std::endl;
                 release(h);
                 crane.vehicle = -1;
                 continue;
             }
-            if (seconds < 12.3f)
+            if (angle > 0.f)
                 continue;
             const auto handling = *reinterpret_cast<const u8* const*>(car + VehicleHandling);
             const unsigned value =
                 handling ? *reinterpret_cast<const unsigned*>(handling + HandlingMonetaryValue) : 0;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_HEALTH, h, sa::tScriptOutput{0});
-            const int reward = int(std::min(125.f, 25.f + float(value) * m_ScriptEngine.GetResult() / 500000.f));
+            const int reward = m_nCrusherRewardMultiplier *
+                               int(std::min(125.f, 25.f + float(value) * m_ScriptEngine.GetResult() / 500000.f));
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_DELETE_CAR, h);
             crane.vehicle = -1;
             if (m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, h))
@@ -227,6 +417,7 @@ namespace stories
             m_Vehicles.m_HealthLimits.erase(h);
             m_Vehicles.m_Routes.erase(h);
             crane.crushed = h;
+            crane.opening = 3000 + unsigned(open / hingeSpeed);
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_ADD_SCORE, m_Player.m_nPlayer, reward);
             m_Scripts.m_Log << "CRANE crushed car=" << h << " reward=" << reward << std::endl;
         }
@@ -234,8 +425,17 @@ namespace stories
 
     CWorld::~CWorld()
     {
+        for (const auto& phone : m_Phones)
+            if (phone.blip != -1)
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_REMOVE_BLIP, phone.blip);
+        for (auto& crane : m_Cranes)
+            ReleaseCrane(crane);
+        ClearShortcutTaxi();
+        UpdateFrenzy(true);
         m_Ferry.DisableFerryPath(0, *this);
         m_Trains.Clear(*this);
+        m_Planes.Clear(*this);
+        sa::CTransit::ResetAircraft();
         m_CutsceneMgr.ReleaseFrameBrief();
         m_Population.Clear();
         CCoronas::ReleaseScriptLights(m_apCoronaTextures);
@@ -243,6 +443,19 @@ namespace stories
         RestoreRemoteDetonation();
         RestoreSteeringDelay();
         RestoreTimeScale();
+    }
+
+    int CWorld::ResolveScriptModel(int source)
+    {
+        // LCS slot zero denotes the worn model. An outfit being streamed may
+        // differ from the one currently on the player and on a new double.
+        if (!IsLcs() || source != 0)
+            return m_ModelInfo.GetModelId(source);
+        if (!m_Player.m_bSpawned || !IsPedValid(m_Player.m_nActor))
+            return -1;
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_MODEL, m_Player.m_nActor, sa::tScriptOutput{0});
+        const int model = m_ScriptEngine.GetResult();
+        return model > 0 ? model : -1;
     }
 
     void CWorld::ReleaseMissionModel(int model, uint64_t owner)
@@ -271,7 +484,28 @@ namespace stories
     {
         if (m_nRemoteCar < 0)
             return;
+        if (!IsVcs())
+        {
+            if (m_nProtectedDriverCar >= 0 &&
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, m_nProtectedDriverCar))
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAR_CAN_BE_DAMAGED, m_nProtectedDriverCar, 1);
+            m_nProtectedDriverCar = -1;
+            if (GetRemoteVehicle() == m_nRemoteCar)
+            {
+                // SA normally schedules an explosion and a fade. LCS cancellation
+                // releases the reference and returns the camera immediately.
+                auto remote = reinterpret_cast<void**>(sa::addr::RemoteVehicle);
+                reinterpret_cast<void(__cdecl*)(bool)>(sa::addr::TakeRemoteControlledCarFromPlayer)(false);
+                *reinterpret_cast<bool*>(sa::addr::AfterRemoteExplosion) = false;
+                *reinterpret_cast<bool*>(sa::addr::FadeAfterRemoteExplosion) = false;
+                if (*remote)
+                    reinterpret_cast<void(__thiscall*)(void*, void**)>(sa::addr::CleanUpOldReference)(*remote, remote);
+                *remote = nullptr;
+            }
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_RESTORE_CAMERA);
+        }
         *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonation) = m_bPreviousDisableDetonation;
+        *reinterpret_cast<bool*>(sa::addr::DisableRemoteDetonationOnContact) = m_bPreviousDisableContact;
         m_nRemoteCar = -1;
         m_nRemoteOwner = 0;
     }
@@ -348,6 +582,168 @@ namespace stories
         return reinterpret_cast<Check>(sa::addr::IsRestartingAfterArrest)(reinterpret_cast<void*>(sa::addr::PlayerPed));
     }
 
+    bool CWorld::DoesShortcutTaxiExist()
+    {
+        const int car = m_ShortcutTaxi.vehicle;
+        return car > 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, car);
+    }
+
+    void CWorld::ClearShortcutTaxi()
+    {
+        auto& taxi = m_ShortcutTaxi;
+        auto& engine = m_ScriptEngine;
+        if (taxi.state == tShortcutTaxi::eState::Departing)
+            engine.ExecuteCommand(sa::COMMAND_DO_FADE, 250, 1);
+        if (taxi.blip >= 0)
+            engine.ExecuteCommand(sa::COMMAND_REMOVE_BLIP, taxi.blip);
+        if (taxi.driver > 0 && engine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, taxi.driver))
+            engine.ExecuteCommand(sa::COMMAND_MARK_CHAR_AS_NO_LONGER_NEEDED, taxi.driver);
+        if (DoesShortcutTaxiExist())
+            engine.ExecuteCommand(sa::COMMAND_MARK_CAR_AS_NO_LONGER_NEEDED, taxi.vehicle);
+        taxi = {};
+    }
+
+    void CWorld::StartShortcutTaxi(const CVector& player)
+    {
+        // LCS CGameLogic consumes a mission drop-off once, even if no stop is close enough.
+        m_bTaxiRestartPending = false;
+        if (!m_TaxiDestination)
+            return;
+        const auto destination = *m_TaxiDestination;
+        m_TaxiDestination.reset();
+        const tTaxiStop* start = nullptr;
+        float closest = 100.f;
+        for (const auto& stop : m_TaxiStarts)
+        {
+            const float distance = (stop.position - player).GetLength();
+            if (distance < closest)
+            {
+                closest = distance;
+                start = &stop;
+            }
+        }
+        if (!start)
+            return;
+        constexpr int cabbie = 166; // LCS MI_CABBIE in the source vehicle table.
+        const int model = m_ModelInfo.Store().GetVehicleModel(cabbie);
+        auto& engine = m_ScriptEngine;
+        CStreaming::CModelRequest request(engine, model, model >= 0);
+        if (model < 0 || !engine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, model))
+        {
+            m_Scripts.m_Log << "SHORTCUT_TAXI missing CABBIE model\n";
+            return;
+        }
+        auto& taxi = m_ShortcutTaxi;
+        const auto at = start->position;
+        engine.ExecuteCommand(sa::COMMAND_CREATE_CAR, model, at.x, at.y, at.z, sa::tScriptOutput{0});
+        taxi.vehicle = engine.GetResult();
+        if (!DoesShortcutTaxiExist())
+        {
+            taxi = {};
+            m_Scripts.m_Log << "SHORTCUT_TAXI vehicle allocation failed\n";
+            return;
+        }
+        m_ModelInfo.ApplyHandling(taxi.vehicle, cabbie);
+        engine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, taxi.vehicle, start->heading);
+        engine.ExecuteCommand(sa::COMMAND_CREATE_RANDOM_CHAR_AS_DRIVER, taxi.vehicle, sa::tScriptOutput{0});
+        taxi.driver = engine.GetResult();
+        if (taxi.driver <= 0 || !engine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, taxi.driver))
+        {
+            m_Scripts.m_Log << "SHORTCUT_TAXI driver allocation failed\n";
+            engine.ExecuteCommand(sa::COMMAND_DELETE_CAR, taxi.vehicle);
+            taxi = {};
+            return;
+        }
+        engine.ExecuteCommand(sa::COMMAND_SET_CAR_CRUISE_SPEED, taxi.vehicle, 0.f);
+        engine.ExecuteCommand(sa::COMMAND_ADD_BLIP_FOR_CAR, taxi.vehicle, sa::tScriptOutput{0});
+        taxi.blip = engine.GetResult();
+        if (taxi.blip >= 0)
+            engine.ExecuteCommand(sa::COMMAND_CHANGE_BLIP_DISPLAY, taxi.blip, 1);
+        taxi.destination = destination;
+        m_Scripts.m_Log << "SHORTCUT_TAXI vehicle=" << taxi.vehicle << " driver=" << taxi.driver
+                        << " start=" << at.x << "," << at.y << " destination=" << destination.position.x
+                        << "," << destination.position.y << std::endl;
+    }
+
+    void CWorld::ProcessShortcutTaxi()
+    {
+        auto& taxi = m_ShortcutTaxi;
+        if (!m_Player.m_bSpawned || (!m_TaxiDestination && taxi.vehicle < 0 && !m_bTaxiRestartPending))
+            return;
+        if (IsRestartingAfterDeath() || IsRestartingAfterArrest())
+        {
+            ClearShortcutTaxi();
+            m_bTaxiRestartPending = m_TaxiDestination.has_value();
+            return;
+        }
+        auto& engine = m_ScriptEngine;
+        const int actor = m_Player.m_nActor;
+        if (m_bTaxiRestartPending && engine.ExecuteCommand(sa::COMMAND_IS_PLAYER_PLAYING, m_Player.m_nPlayer))
+            StartShortcutTaxi(GetPosition(actor));
+        const int car = taxi.vehicle;
+        if (car < 0)
+            return;
+        using enum tShortcutTaxi::eState;
+        const auto now = m_Scripts.m_VM.m_nClock;
+        if (!DoesShortcutTaxiExist() || engine.ExecuteCommand(sa::COMMAND_IS_CAR_DEAD, car) ||
+            !engine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, taxi.driver) ||
+            engine.ExecuteCommand(sa::COMMAND_IS_CHAR_DEAD, taxi.driver))
+            return ClearShortcutTaxi();
+        engine.ExecuteCommand(sa::COMMAND_GET_DRIVER_OF_CAR, car, sa::tScriptOutput{0});
+        if (engine.GetResult() != taxi.driver)
+            return ClearShortcutTaxi();
+        engine.ExecuteCommand(sa::COMMAND_GET_CAR_HEALTH, car, sa::tScriptOutput{0});
+        if (engine.GetResult() < 250)
+            return ClearShortcutTaxi();
+        const bool aboard = engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_CAR, actor, car);
+        if (taxi.state == Waiting && !aboard)
+        {
+            if ((GetPosition(actor) - GetPosition(car, true)).GetLength() > 120.f)
+                return ClearShortcutTaxi();
+            // Convert only an actual driver-entry task targeting this cab.
+            if (const auto target = DriverEntryTarget(actor);
+                target && target == reinterpret_cast<void*(__cdecl*)(int)>(sa::addr::GetVehicle)(car))
+                engine.ExecuteCommand(sa::COMMAND_TASK_ENTER_CAR_AS_PASSENGER, actor, car, -1, -1);
+            return;
+        }
+        if (!aboard)
+        {
+            if (taxi.state == Leaving)
+            {
+                engine.ExecuteCommand(sa::COMMAND_SET_CAR_CRUISE_SPEED, car, 18.f);
+                engine.ExecuteCommand(sa::COMMAND_CAR_WANDER_RANDOMLY, car);
+            }
+            return ClearShortcutTaxi();
+        }
+        if (taxi.state == Waiting)
+        {
+            engine.ExecuteCommand(sa::COMMAND_SET_CAR_TEMP_ACTION, car, 9, 2500);
+            engine.ExecuteCommand(sa::COMMAND_DO_FADE, 2500, 0);
+            taxi.state = Departing;
+            taxi.deadline = now + 3000;
+        }
+        else if (taxi.state == Departing && now >= taxi.deadline)
+        {
+            const auto at = taxi.destination.position;
+            engine.ExecuteCommand(sa::COMMAND_LOAD_SCENE, at.x, at.y, at.z);
+            PlaceVehicle(car, at);
+            engine.ExecuteCommand(sa::COMMAND_SET_CAR_HEADING, car, taxi.destination.heading);
+            engine.ExecuteCommand(sa::COMMAND_SET_CAR_FORWARD_SPEED, car, 20.f);
+            engine.ExecuteCommand(sa::COMMAND_DO_FADE, 1000, 1);
+            taxi.state = Arriving;
+            taxi.deadline = now + 1500;
+        }
+        else if (taxi.state == Arriving && now >= taxi.deadline)
+        {
+            engine.ExecuteCommand(sa::COMMAND_STORE_SCORE, m_Player.m_nPlayer, sa::tScriptOutput{0});
+            const int fare = std::clamp(engine.GetResult(), 0, 9);
+            engine.ExecuteCommand(sa::COMMAND_ADD_SCORE, m_Player.m_nPlayer, -fare);
+            engine.ExecuteCommand(sa::COMMAND_TASK_LEAVE_CAR, actor, car);
+            taxi.state = Leaving;
+            m_Scripts.m_Log << "SHORTCUT_TAXI arrived vehicle=" << car << " fare=" << fare << std::endl;
+        }
+    }
+
     void CWorld::CheckDeathArrest()
     {
         auto& vm = m_Scripts.m_VM;
@@ -384,9 +780,47 @@ namespace stories
         const sa::CPlacementPool objects(eElement::Object), dummies(eElement::Dummy);
         const auto& models = CGameResources::Active().m_Bindings;
         auto& store = m_ModelInfo.m_Elements;
-        // SA's ambient streaming list covers the stock weapon models. LCS pickups
+        // Native inventory changes (for example, an ambient cop drawing a
+        // gun) do not pass through GIVE_WEAPON_TO_CHAR. Only infer a source
+        // for a Stories owner and an unambiguous action. A recorded slot wins.
+        {
+            using namespace sa::addr;
+            auto pool = *reinterpret_cast<u8**>(PedPool);
+            const auto flags = pool ? *reinterpret_cast<const u8**>(pool + PoolFlags) : nullptr;
+            const auto count = flags ? *reinterpret_cast<const unsigned*>(pool + PoolCapacity) : 0;
+            for (unsigned i = 0; i < count && count <= 65535; ++i)
+            {
+                if (flags[i] & 0x80)
+                    continue;
+                const int actor = int(i << 8) | flags[i];
+                auto ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+                if (!ped || ped[PedActiveWeaponSlot] >= 13)
+                    continue;
+                const int slot = ped[PedActiveWeaponSlot];
+                const int type = *reinterpret_cast<const int*>(ped + PedWeapons + slot * WeaponSize);
+                if (type <= 0 || store.Source({eElement::Weapon, actor, slot}, type))
+                    continue;
+                const int model = *reinterpret_cast<const uint16_t*>(ped + EntityModelOffset);
+                if (actor != m_Player.m_nActor && !m_ModelInfo.IsStoryPed(model) &&
+                    !store.Source({eElement::Ped, actor}, model))
+                    continue;
+                int source = m_ModelInfo.WeaponSource(actor, type, slot);
+                // Native NPC grants have a real donor model but no SCM operand.
+                // A stock M4 identifies the rifle, never the M60/M249 action alias.
+                if (source < 0 && actor != m_Player.m_nActor)
+                {
+                    const int held = *reinterpret_cast<const int*>(ped + PedWeaponModel);
+                    const int donor = held > 0 ? CWeapon::ToScript(type, held) : -1;
+                    if (donor > 0)
+                        source = IsVcs() ? donor : CWeapon::ToLiberty(type);
+                }
+                if (source > 0 && m_ModelInfo.WeaponVisual(source) >= CModelBindings::ExtendedStart)
+                    m_ModelInfo.RecordWeapon(actor, type, source);
+            }
+        }
+        // SA's ambient streaming list covers the stock weapon models. Stories pickups
         // have independent clumps, and the inventory action also needs the SA model.
-        if (IsLcs() && m_Player.m_bSpawned && IsPedValid(m_Player.m_nActor))
+        if (m_Player.m_bSpawned && IsPedValid(m_Player.m_nActor))
         {
             const auto player = GetPosition(m_Player.m_nActor);
             using namespace sa::addr;
@@ -396,6 +830,20 @@ namespace stories
                 if (info && !*reinterpret_cast<void**>(info + ModelRwObject))
                     reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(model, 0);
             };
+            for (const auto& [handle, source] : m_DroppedWeapons)
+            {
+                const auto* pickup = sa::tPickup::Resolve(handle);
+                if (!pickup || pickup->model != m_ModelInfo.WeaponVisual(source))
+                    continue;
+                const CVector pos{pickup->x / 8.f, pickup->y / 8.f, pickup->z / 8.f};
+                if ((pos - player).GetLength() > 60.f)
+                    continue;
+                request(pickup->model);
+                const int type = IsVcs() ? CWeapon::ToNative(source) : CWeapon::FromLiberty(source);
+                const auto weapon = reinterpret_cast<const u8*(__cdecl*)(int, int)>(GetWeaponInfo)(type, 1);
+                if (weapon)
+                    request(*reinterpret_cast<const int*>(weapon + WeaponModel));
+            }
             for (const auto& [handle, owner] : m_Pickups.Entries())
             {
                 const auto* pickup = sa::tPickup::Resolve(handle);
@@ -408,11 +856,9 @@ namespace stories
                 if (!binding || binding->native != pickup->model)
                     continue;
                 request(pickup->model);
-                const auto it = models.m_WeaponModels.find(binding->id.source);
-                if (it == models.m_WeaponModels.end() || it->second != pickup->model)
-                    continue;
                 const auto info = host::ModelInfo(pickup->model);
-                if (!info)
+                const auto stock = host::ModelInfo(346);
+                if (!info || !stock || *reinterpret_cast<void**>(info) != *reinterpret_cast<void**>(stock))
                     continue;
                 const int type = *reinterpret_cast<const int*>(info + WeaponModelType);
                 if (type <= 0 || type > 46)
@@ -426,7 +872,13 @@ namespace stories
         {
             const int ref = objects.Handle(i);
             const auto item = objects.Resolve(ref);
-            if (!item || item[sa::addr::ObjectSource] != 1)
+            if (!item)
+                continue;
+            // A hit on SA damage type 20 only removes the mesh. Use
+            // regenerating fragments when the bound PS2 mesh supports them.
+            if (item[sa::addr::ObjectDamageEffect] == 20 && host::BindBreakable(item))
+                item[sa::addr::ObjectDamageEffect] = 200;
+            if (item[sa::addr::ObjectSource] != 1)
                 continue;
             const int parent = dummies.HandleOf(*reinterpret_cast<void**>(item + sa::addr::ObjectDummy));
             auto placement = dummies.Identify(parent, store.Game(), models);
@@ -447,7 +899,17 @@ namespace stories
         for (unsigned i = 0; i < m_ObservedPickups.size(); ++i)
         {
             const int ref = events[i];
-            if (std::exchange(m_ObservedPickups[i], ref) == ref || !ref || !m_Pickups.Contains(ref))
+            if (std::exchange(m_ObservedPickups[i], ref) == ref || !ref)
+                continue;
+            if (auto drop = m_DroppedWeapons.find(ref); drop != m_DroppedWeapons.end())
+            {
+                const int source = drop->second;
+                const int type = IsVcs() ? CWeapon::ToNative(source) : CWeapon::FromLiberty(source);
+                m_ModelInfo.RecordWeapon(m_Player.m_nActor, type, source);
+                m_DroppedWeapons.erase(drop);
+                continue;
+            }
+            if (!m_Pickups.Contains(ref))
                 continue;
             const auto* pickup = m_ModelInfo.m_Elements.Find({eElement::Pickup, ref});
             if (!pickup)
@@ -462,7 +924,14 @@ namespace stories
                     continue;
                 if (source != -1)
                 {
-                    source = -1; // Shared asset, no unique source identity.
+                    // A shared primary model can represent a plain pickup
+                    // or an explicitly identified alternate weapon.
+                    const int type = IsVcs() ? CWeapon::ToNative(id) : CWeapon::FromLiberty(id);
+                    const int resolved = m_ModelInfo.WeaponSource(m_Player.m_nActor, type);
+                    // A different held model sharing the same SA action must
+                    // not override the actual pickup (e.g. M4 versus M60).
+                    if (resolved == id)
+                        source = id;
                     break;
                 }
                 source = id;
@@ -474,10 +943,36 @@ namespace stories
             if (slot >= 0)
                 m_Scripts.m_Log << "PICKUP collected=" << ref << " source=" << source << " slot=" << slot << "\n";
         }
+        std::erase_if(m_DroppedWeapons, [](const auto& drop) { return !sa::tPickup::Resolve(drop.first); });
+    }
+
+    void CWorld::UpdateFrenzy(bool leaving)
+    {
+        if (!m_FrenzyMessage)
+            return;
+        using namespace sa::addr;
+        auto& message = *reinterpret_cast<const char**>(FrenzyStartMessage);
+        if (message == m_FrenzyMessage->c_str())
+        {
+            if (reinterpret_cast<bool(__cdecl*)()>(FrenzyOnGoing)())
+            {
+                if (!leaving)
+                    return;
+                reinterpret_cast<void(__cdecl*)()>(FailKillFrenzy)();
+            }
+            message = nullptr;
+        }
+        // CDarkel restores the native weapon. Recover its source identity
+        // only if that action is actually in the player's inventory again.
+        if (!leaving && m_InterruptedWeapon && m_Player.m_bSpawned)
+            m_ModelInfo.RecordWeapon(m_Player.m_nActor, m_InterruptedWeapon->native, m_InterruptedWeapon->id.source);
+        m_InterruptedWeapon.reset();
+        m_FrenzyMessage.reset();
     }
 
     void CWorld::UpdateElementBindings()
     {
+        UpdateFrenzy(false);
         using namespace sa::addr;
         auto& store = m_ModelInfo.m_Elements;
         if (m_Player.m_bSpawned && m_Player.m_nActor >= 0 &&
@@ -544,7 +1039,10 @@ namespace stories
     {
         if (IsLcs())
         {
+            CObject::ProcessFlameContacts();
+            ProcessShortcutTaxi();
             const bool onMission = m_nMissionFlag >= 0 && m_Scripts.m_VM.m_aScriptSpace.at(m_nMissionFlag).AsInt();
+            m_Garages.ProcessImports(*this, onMission);
             for (const int id : m_Markers.SetOnMission(onMission))
             {
                 const int display = onMission ? 0 : 2;
@@ -554,6 +1052,15 @@ namespace stories
         }
         ObservePickupRewards();
         UpdateElementBindings();
+        // LCS CColStore::LoadCollision selects the first non-generic level
+        // in addition to the player's normal streaming area. The SA collision
+        // store finds the converted COL by the original LevelPos point.
+        if (const int level = m_AllowedCollision[0] ? m_AllowedCollision[0] : m_AllowedCollision[1])
+        {
+            static const CVector levels[] = {
+                {1060.f, -800.f, 0.f}, {350.f, -624.f, 0.f}, {-670.f, -511.f, 0.f}};
+            reinterpret_cast<void(__cdecl*)(const CVector&, int)>(sa::addr::SetCollisionRequired)(levels[level - 1], 0);
+        }
         UpdateStreamedObjects(dt);
         if (m_nFrozenPedZoom >= 0)
             *reinterpret_cast<int*>(sa::addr::PedZoom) = m_nFrozenPedZoom;
@@ -573,6 +1080,8 @@ namespace stories
         m_PathFind.UpdateBridge(dt);
         if (IsLcs() && restored)
             m_Trains.Process(*this, dt);
+        if (restored)
+            m_Planes.Process(*this);
         m_Ferry.Process(*this, dt);
         m_DollarParticle.Process(dt);
         ProcessParticleEmitters();
@@ -671,6 +1180,30 @@ namespace stories
             m_HiddenShells.emplace(item, item[0x1c] & 0x81);
             item[0x1c] &= ~1u;
         }
+        // SA can draw a linked low-detail parent when the last visible
+        // child disappears. Keep the whole replacement reversible.
+        const sa::CPlacementPool buildings(eElement::Building);
+        std::map<u8*, unsigned> hiddenChildren;
+        auto hide = [&](u8* item)
+        {
+            using namespace sa::addr;
+            if (!item || !m_HiddenShells.emplace(item, item[EntityFlagsOffset] & 0x81).second)
+                return;
+            item[EntityFlagsOffset] &= ~0x81u;
+            auto* lod = *reinterpret_cast<u8**>(item + EntityLod);
+            if (lod && buildings.HandleOf(lod) >= 0 && ++hiddenChildren[lod] >= lod[EntityLodChildren])
+            {
+                m_HiddenShells.emplace(lod, lod[EntityFlagsOffset] & 0x81);
+                lod[EntityFlagsOffset] &= ~0x81u;
+            }
+        };
+        for (const auto& [key, entries] : m_ExteriorSwaps)
+        {
+            const int state = m_States.contains(key) ? m_States.at(key) : 0;
+            for (auto [variant, handle] : entries)
+                if (variant != state)
+                    hide(buildings.Resolve(handle));
+        }
         if (!id)
             return;
         auto others = m_HiddenShells.size();
@@ -693,8 +1226,7 @@ namespace stories
                 memcpy(&p, matrix ? matrix + 0x30 : item + 4, sizeof p);
                 if ((p - shell.position).GetLength() > .1f)
                     continue;
-                m_HiddenShells.emplace(item, item[0x1c] & 0x81);
-                item[0x1c] &= ~0x81u;
+                hide(item);
             }
         }
         m_Scripts.m_Log << "SHELL disabled=" << m_HiddenShells.size() - others << " area=" << id << "\n"
@@ -759,7 +1291,6 @@ namespace stories
                 for (const auto& [other, variant] : m_Rooms)
                     if (key.first == other.first)
                         m_DetachedAreas.insert(variant.area);
-        SwapShells(0, {});
         m_Scripts.m_Log << "WORLD swaps=" << m_Rooms.size() << " enex=" << m_EntryExitMgr.m_Gates.size() / 2;
         for (auto addr : {sa::addr::BuildingPool, sa::addr::ObjectPool, sa::addr::DummyPool})
         {
@@ -1022,6 +1553,17 @@ namespace stories
         const auto first = m_Rooms.lower_bound({hash, std::numeric_limits<int>::min()});
         if (first == m_Rooms.end() || first->first.first != hash)
         {
+            if (auto it = m_ExteriorSwaps.find(hash); it != m_ExteriorSwaps.end() &&
+                (state == 0 || std::any_of(it->second.begin(), it->second.end(),
+                                           [state](auto entry) { return entry.first == state; })))
+            {
+                m_States[hash] = state;
+                SwapShells(m_nArea, m_Player.m_bSpawned ? GetPosition(m_Player.m_nActor) : CVector{});
+                ApplySceneArea(m_nArea);
+                m_Scripts.m_Log << "SWAP exterior hash=" << hash << " state=" << state
+                                << " placements=" << it->second.size() << "\n";
+                return true;
+            }
             m_Scripts.m_Log << "SWAP unmatched hash=" << hash << " state=" << state << "\n";
             return true;
         }
@@ -1050,8 +1592,8 @@ namespace stories
         // These commands retain negative interior heights between the sentinels.
         if (IsLcs() && p.z <= -100.f)
         {
-            // The SA 2D query returns 20 even when nothing was hit. A title
-            // transition can leave only interior collision in memory.
+            // Retry with the scene loaded first. A title transition can
+            // leave only interior collision in memory.
             const CVector at{p.x, p.y, 0.f};
             auto find = reinterpret_cast<float(__cdecl*)(float, float, float, bool*, void**)>(
                 sa::addr::FindGroundZFor3DCoord);
@@ -1065,10 +1607,14 @@ namespace stories
                 reinterpret_cast<void(__cdecl*)(const CVector&)>(sa::addr::EnsureCollisionInMemory)(at);
                 p.z = find(p.x, p.y, 1000.f, &hit, nullptr);
             }
+            // SLUS-21423 CWorld::FindGroundZForCoord (0x1794F8) and SA's
+            // 2D query both return 20 on a miss. Scripts can create a ped
+            // over open water and attach it to a boat in the same frame.
+            if (!hit)
+                p.z = reinterpret_cast<float(__cdecl*)(float, float)>(sa::addr::FindGroundZForCoord)(p.x, p.y);
             m_Scripts.m_Log << "GROUND query " << p.x << "," << p.y << " z=" << p.z << " hit=" << hit
                             << " area=" << m_nArea
                             << " host=" << *reinterpret_cast<const int*>(sa::addr::CurrentArea) << std::endl;
-            Require(hit, "Missing ground collision for script placement");
         }
         else if (p.z == -100.f || p.z <= -250.f)
             p.z = reinterpret_cast<float(__cdecl*)(float, float)>(sa::addr::FindGroundZForCoord)(p.x, p.y);
@@ -1142,6 +1688,15 @@ namespace stories
             if (actor)
                 reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::SetPedPositionInCar)(actor);
         }
+    }
+
+    void CWorld::SetWidescreen(bool enabled, uint64_t owner)
+    {
+        m_nWidescreenOwner = enabled ? owner : 0;
+        m_bHudHidden = enabled;
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_SWITCH_WIDESCREEN, int(enabled));
+        m_ScriptEngine.ExecuteCommand(sa::COMMAND_DISPLAY_HUD, int(!enabled && !m_nHiddenHudOwner));
+        UpdateRadar();
     }
 
     void CWorld::UpdateRadar()

@@ -1,8 +1,8 @@
-# Stories resource loading
+# San Andreas Stories Runtime resource loading
 
 ## Selecting a package
 
-SALF exposes VCS as MPACK4 and LCS as MPACK5. The frontend searches one level below the SA `update` directory. The selected package needs a unique `data/gta.dat` with one `#STORIES GAME VCS` or `#STORIES GAME LCS` line. A missing marker in a managed package, a conflicting receipt or duplicate title stops preparation. The converter can discover a first installation by verifying the US PS2 ISO. A verified installation can start with the disc removed.
+SASR registers VCS as MPACK4 and LCS as MPACK5 in the SALF menu. The frontend searches one level below the SA `update` directory. The selected package needs a unique `data/gta.dat` with one `#STORIES GAME VCS` or `#STORIES GAME LCS` line. A missing marker in a managed package, a conflicting receipt or duplicate title stops preparation. The converter can discover a first installation by verifying the US PS2 ISO. A verified installation can start with the disc removed.
 
 The ASI resolves paths from the SA root. For example, these lines belong to the VCS package.
 
@@ -24,6 +24,10 @@ The sample is an excerpt. Keep all generated roles. Use backslashes, one path pe
 [sa_package.py](../tools/Installer/sa_package.py) consumes the verified disc outputs. Legacy lists and unmodified archives remain installer inputs. `data/story.dat` takes precedence over `data/gta_vcs.dat` in VCS migration. LCS uses `data/gta_lcs.dat`. Edit the live `data/gta.dat`. Its initial template is `.install/stock.dat`. The installer publishes generated files with its staging, backup and rollback path. The base inventory remains separate from `.install/package.sha256`. Existing live lists and handling files survive package preparation. A manually relocated package needs its SA-relative paths updated in both load lists.
 
 [model_names.py](../tools/Installer/model_names.py) merges `hashes.inc` and `vcs_hashes.inc` from `D:\dev\librwgta\tools\storiesconv` into one checked dictionary at build time. Conversion uses the local game's model keys. It renames eligible world models in the IDE, IPL, IMG directory, DFF frame and COL3 records together. Ambiguous names, split variants, host conflicts, grouped render cells and dedicated script assets keep their stable identifiers. The mapping in `data/maps/models.tsv` records the role, source ID, SA slot, legacy name, active name, key and lookup result. A legacy installation without an available ISO can retain generated names.
+
+The VCS publisher resolves physics names from the final `data/full/bindings.tsv` after stock model conflicts have been settled. It preserves the source `data/object.dat` and writes `data/full/object.dat` for the `#STORIES OBJECT` directive. Each physics row must resolve to one active IDE model. The loader also resolves legacy names for older packages. This lets SA create garage door dummies with their original collision response when it processes the IPLs.
+
+Run `python -B -m tools.Installer.stock_slots build/sandbox/update/gtavcs` to update a generated sandbox manifest that still selects the original profile file. Run `python -B -m tools.Validation.check_vcs_map` with the US disc in the package directory to check source keys, placements, DFF frames, collision names, physics rows and weapon archives.
 
 ## Vehicle handling
 

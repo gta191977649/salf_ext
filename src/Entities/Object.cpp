@@ -1,5 +1,7 @@
 #include "Entities/Object.h"
+#include "Entities/Weapon.h"
 #include "Platform/SA/PedRender.h"
+#include "Platform/SA/VehicleFeatures.h"
 namespace stories
 {
     void CObject::RestoreScenery()
@@ -128,10 +130,10 @@ namespace stories
         auto frame = matrix(car);
         if (!frame || frame->up.z < .85f)
             return;
-        // The donor's moving COL3 triangles span y=145..257 at z=-56
-        // in 1/128 units. SA moves them 0.0006 units per angle step.
-        constexpr float heel = 145.f / 128, toe = 257.f / 128, halfWidth = 51.f / 128;
-        const float blade = -56.f / 128 + angle * .0006f;
+        float heel, toe, halfWidth, blade;
+        if (!sa::CVehicleFeatures::ForkSupport(car, heel, toe, halfWidth, blade))
+            return;
+        blade += angle * .0006f;
         for (auto& [h, state] : m_State)
         {
             if (!m_Objects.Contains(h))
@@ -165,6 +167,41 @@ namespace stories
             else
                 engine.ExecuteCommand(sa::COMMAND_FREEZE_OBJECT_POSITION, h, 1);
             return;
+        }
+    }
+
+    void CObject::ProcessFlameContacts()
+    {
+        using namespace sa::addr;
+        // LCS CShotInfo::Update checks each flame every fourth frame. PS2
+        // CheckObjectsEffectedByFire (0x179D98) records only the weapon.
+        const auto shotPosition = reinterpret_cast<bool(__cdecl*)(u8, CVector&)>(GetFlameThrowerShotPosn);
+        const unsigned frame = *reinterpret_cast<const unsigned*>(FrameCounter);
+        for (unsigned slot = (0u - frame) & 3u; slot < ShotCount; slot += 4)
+        {
+            CVector flame{};
+            if (!shotPosition(u8(slot), flame))
+                continue;
+            const auto pool = *reinterpret_cast<u8**>(ObjectPool);
+            if (!pool)
+                return;
+            const auto base = *reinterpret_cast<u8**>(pool);
+            const auto slots = *reinterpret_cast<const u8**>(pool + 4);
+            const int count = *reinterpret_cast<const int*>(pool + 8);
+            if (!base || !slots || count <= 0 || count > 100000)
+                return;
+            const auto weapon = u8(CWeapon::FromLiberty(31));
+            for (int index = 0; index < count; ++index)
+            {
+                if (slots[index] & 0x80)
+                    continue;
+                auto item = base + ObjectStride * index;
+                const auto matrix = *reinterpret_cast<u8**>(item + 0x14);
+                CVector position;
+                std::memcpy(&position, matrix ? matrix + 0x30 : item + 4, sizeof position);
+                if (TouchesFlame(position - flame))
+                    item[ObjectLastWeaponDamage] = weapon;
+            }
         }
     }
 

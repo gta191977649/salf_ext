@@ -5,6 +5,7 @@
 #include "Streaming/ModelStore.h"
 namespace stories
 {
+    class CAERadioTrackManager;
     class CModelInfo
     {
         std::unique_ptr<lcs::CModelStore> m_pStore;
@@ -33,6 +34,8 @@ namespace stories
         {
             int fire, interval, reload, clip, damage, model, slot;
             float range;
+            int secondModel{-1}, flags{};
+            bool operator==(const tWeaponData&) const = default;
         };
         struct tVehicleData
         {
@@ -41,11 +44,11 @@ namespace stories
             float front, rear;
             tHandlingData handling;
         };
-        std::map<int, tWeaponData> m_Weapons, m_SourceWeapons;
+        std::map<int, tWeaponData> m_SourceWeapons;
         std::map<int, int> m_VehicleSources;
         std::map<int, tVehicleData> m_Vehicles;
         void ApplyHandling(int handle, int source = -1);
-        void UpdateVehicles();
+        void UpdateVehicles(CAERadioTrackManager* radio = nullptr);
         void LoadConfig(std::ostream& log);
         std::map<int, int> m_Models;
         std::map<u32, int> m_Keys;

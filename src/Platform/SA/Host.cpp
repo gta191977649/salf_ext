@@ -6,10 +6,12 @@
 #include "Core/Game.h"
 #include "Platform/SA/AnimInterpolator.h"
 #include "Platform/SA/GameAudio.h"
+#include "Platform/SA/Transit.h"
 #include "Platform/SA/TxdStore.h"
 #include "Platform/SA/WaterRender.h"
 #include "Platform/SA/PedRender.h"
 #include "Platform/SA/VehicleRender.h"
+#include "Platform/SA/VehicleFeatures.h"
 #include "Platform/SA/BuildingRender.h"
 #include "Renderer/Radar.h"
 #include "Frontend/Frontend.h"
@@ -20,11 +22,12 @@
 #include <cstdarg>
 namespace stories::host
 {
-    constexpr char exe[] = TEST_ROOT "\\SALF-STORIES.exe";
-    constexpr char asi[] = TEST_ROOT "\\scripts\\SALF.STORIES.asi";
-    constexpr auto& profile = CFileMgr::Profile;
-    constexpr char gallery[] = TEST_ROOT "\\userfiles\\Gallery";
-    constexpr char tracks[] = TEST_ROOT "\\userfiles\\User Tracks";
+    static const char* exe = TEST_ROOT "\\SASR.exe";
+    static const char* windowClass = "SASR Lab";
+    static const wchar_t* privateCaption = nullptr;
+    static const char* instanceName = nullptr;
+    static const char* const& profile = CFileMgr::Profile;
+    static char gallery[MAX_PATH], tracks[MAX_PATH];
     constexpr uintptr_t gameUser = 0xC92368, gameGallery = 0xC92268, gameTracks = 0xC92168;
     constexpr uintptr_t savePrefix = 0xC16F18;
     HANDLE file = INVALID_HANDLE_VALUE;
@@ -219,16 +222,32 @@ namespace stories::host
     }
 
     // Only the process's initial, single-threaded ASI loading phase installs these.
-    static void WriteInstruction(uintptr_t site, const unsigned char (&code)[5])
+    static void WriteCode(uintptr_t site, const BYTE* code, size_t length)
     {
         auto* dst = reinterpret_cast<void*>(site);
         DWORD old, ignored;
-        if (!VirtualProtect(dst, sizeof(code), PAGE_EXECUTE_READWRITE, &old))
+        if (!VirtualProtect(dst, length, PAGE_EXECUTE_READWRITE, &old))
             Stop("protect");
-        memcpy(dst, code, sizeof(code));
-        if (!VirtualProtect(dst, sizeof(code), old, &ignored) ||
-            !FlushInstructionCache(GetCurrentProcess(), dst, sizeof(code)))
+        memcpy(dst, code, length);
+        if (!VirtualProtect(dst, length, old, &ignored) ||
+            !FlushInstructionCache(GetCurrentProcess(), dst, length))
             Stop("commit");
+    }
+
+    static void WriteInstruction(uintptr_t site, const BYTE (&code)[5])
+    {
+        WriteCode(site, code, sizeof(code));
+    }
+
+    void ReplaceWithCall(uintptr_t site, uintptr_t target, size_t length)
+    {
+        BYTE code[12];
+        Require(length >= 5 && length <= sizeof(code), "Unexpected SA instruction span");
+        std::fill_n(code, length, BYTE(0x90));
+        code[0] = 0xe8;
+        const u32 relative = target - (site + 5);
+        memcpy(code + 1, &relative, sizeof(relative));
+        WriteCode(site, code, length);
     }
 
     void Branch(uintptr_t site, uintptr_t target, BYTE op)
@@ -291,6 +310,45 @@ namespace stories::host
         return reinterpret_cast<Compute>(sa::addr::ComputeAnimDoorOffsets)(group, out, index);
     }
 
+    // CWorld::Process caches the next moving node before running control.
+    // An earlier update can destroy that entity. Its final CPlaceable vtable
+    // contains only a destructor — slot 0x28 is unrelated read-only data.
+    extern "C" __attribute__((used)) bool __cdecl StoriesExpiredEntity()
+    {
+        if (!selected && !lcsSelected)
+            return false;
+        static bool reported = false;
+        if (!std::exchange(reported, true))
+            LogLine("WORLD skipped destroyed moving entity before ProcessControl");
+        return true;
+    }
+
+    __attribute__((naked)) static void MovingEntityControl()
+    {
+        // ESI holds the entity, EDI already points to the following node.
+        // Both passes test EDI at site+28. Skip the post-control flag reads
+        // as well as the virtual call when the entity has been destroyed.
+        __asm__("movl (%esi), %eax\ncmpl $0x863c40, %eax\njne 1f\n"
+                "call _StoriesExpiredEntity\ntestb %al, %al\njz 1f\n"
+                "addl $23, (%esp)\nret\n"
+                "1: movl %esi, %ecx\nmovl (%esi), %eax\njmp *0x28(%eax)\n");
+    }
+
+    static void InstallMovingControl()
+    {
+        constexpr uintptr_t normal = 0x56863B, postponed = 0x5686ED;
+        if (!Matches(normal, "\x8b\x06\x8b\xce\xff\x50\x28") ||
+            !Matches(postponed, "\x8b\x16\x8b\xce\xff\x52\x28"))
+            Stop("unexpected moving entity dispatch");
+        for (auto site : {normal, postponed})
+        {
+            if (!Matches(site + 7, "\x8b\x46\x1c\xa8\x04\x75\x07\xa9\x00\x00\x04\x00\x74\x07\x8b\xce") ||
+                !DirectsTo(site + 23, 0x542860) || !Matches(site + 28, "\x85\xff"))
+                Stop("unexpected moving entity continuation");
+            ReplaceWithCall(site, uintptr_t(&MovingEntityControl), 7);
+        }
+    }
+
     void NativeDepth()
     {
         if (!Matches(0x568ab5, "\xe9\xf6\xd1\xff\xff") || !Matches(0x568ac5, "\xe9\xb6\xd3\xff\xff"))
@@ -303,9 +361,9 @@ namespace stories::host
     char* __cdecl SandboxUser()
     {
         // The unmodified SA also reads these buffers directly, outside the resolver.
-        memcpy(reinterpret_cast<void*>(gameUser), profile, sizeof(profile));
-        memcpy(reinterpret_cast<void*>(gameGallery), gallery, sizeof(gallery));
-        memcpy(reinterpret_cast<void*>(gameTracks), tracks, sizeof(tracks));
+        std::strcpy(reinterpret_cast<char*>(gameUser), profile);
+        std::strcpy(reinterpret_cast<char*>(gameGallery), gallery);
+        std::strcpy(reinterpret_cast<char*>(gameTracks), tracks);
         return reinterpret_cast<char*>(gameUser);
     }
 
@@ -350,6 +408,10 @@ namespace stories::host
     bool testMessage = false;
     LRESULT CALLBACK Directional(HWND window, UINT message, WPARAM key, LPARAM data, UINT_PTR id, DWORD_PTR)
     {
+        // WindowedMode refreshes the FPS caption periodically. Keep the private
+        // instance identifiable even when both windows are visible.
+        if (message == WM_SETTEXT && privateCaption)
+            return DefSubclassProc(window, message, key, reinterpret_cast<LPARAM>(privateCaption));
         const bool localInput = window == GetForegroundWindow() || testMessage;
         if (!booted && message != WM_NCDESTROY)
             return DefSubclassProc(window, message, key, data);
@@ -417,7 +479,18 @@ namespace stories::host
         const bool typing = VcsInput(0, 0);
         const auto& game = Current();
         if (game && !game->m_bStopped)
-            game->m_View.m_Trainer.FilterPad(focused, typing || game->m_View.m_bConsole);
+        {
+            auto& trainer = game->m_View.m_Trainer;
+            if (game->m_bTestConsole && trainer.Flying())
+                game->TestFlightInput();
+            else
+                trainer.FilterPad(focused, typing || game->m_View.m_bConsole);
+            // SA updates the world and camera after polling pads. Move the ped
+            // here so both consume the same transform that gets rendered.
+            if (trainer.Flying() && game->m_pWorld && !*reinterpret_cast<bool*>(sa::addr::MenuActive) &&
+                !*reinterpret_cast<bool*>(sa::addr::CodePause) && !*reinterpret_cast<bool*>(sa::addr::UserPause))
+                trainer.AdvanceFlight(*game->m_pWorld, *reinterpret_cast<float*>(sa::addr::TimeStep) * 20.f);
+        }
         if (typing || (game && game->m_View.m_Trainer.Flying()))
             taps[0] = taps[1] = {};
         // Like VCS PC's CGame::Process, seek before CWorld evaluates the
@@ -453,6 +526,15 @@ namespace stories::host
         if (booted)
             VcsEntrances();
     }
+    static BOOL CALLBACK FindGameWindow(HWND window, LPARAM result)
+    {
+        char name[64];
+        if (!GetClassNameA(window, name, sizeof(name)) || lstrcmpiA(name, windowClass))
+            return TRUE;
+        *reinterpret_cast<HWND*>(result) = window;
+        return FALSE;
+    }
+
     void __cdecl Frame(void* world)
     {
         // Idle calls SetLightsWithTimeOfDayColour after CGame::Process and audio.
@@ -468,11 +550,16 @@ namespace stories::host
         if (!samples)
         {
             firstThread = tid;
-            HWND w = FindWindowA("SALF STORIES Lab", nullptr);
+            HWND w = nullptr;
+            EnumThreadWindows(tid, FindGameWindow, reinterpret_cast<LPARAM>(&w));
             DWORD pid = 0;
             if (w && poll && GetWindowThreadProcessId(w, &pid) == tid && pid == GetCurrentProcessId() &&
                 SetWindowSubclass(w, Directional, 1, 0))
+            {
                 labWindow = w;
+                if (privateCaption)
+                    SetWindowTextW(w, privateCaption);
+            }
             LogLine("INPUT local arrow buffering=%d", labWindow != nullptr);
         }
         if (tid != firstThread)
@@ -484,7 +571,7 @@ namespace stories::host
         if (++samples <= 3 || samples % 120 == 0)
         {
             const char* prefix = reinterpret_cast<const char*>(savePrefix);
-            if (*prefix && _strnicmp(prefix, TEST_ROOT "\\userfiles\\", sizeof(profile)))
+            if (*prefix && (_strnicmp(prefix, profile, strlen(profile)) || prefix[strlen(profile)] != '\\'))
                 Stop("save prefix outside sandbox");
             HMODULE salf = GetModuleHandleA("SALF.asi");
             LogLine("IDLE sample=%lu thread=%lu frame=%u ms=%u SALF=%d api=%d save=%.255s", samples, tid, frameNo,
@@ -581,7 +668,106 @@ namespace stories::host
         return EXCEPTION_CONTINUE_SEARCH;
     }
     using Initial = void(__thiscall*)(void*);
-    Initial initial, restart;
+    Initial initial, restart, gameCamera;
+
+    // US 1.0 CCamera::CamControl after CGarage::FindDoorsWithGarage.
+    // SA's fixed offset may point through a wall in a rotated Stories
+    // respray bay. Retain its distance and height on the entrance side.
+    static void AlignGarageCamera(u8* camera, unsigned offset)
+    {
+        using namespace sa::addr;
+        constexpr uintptr_t FindGarageDoors = 0x449FF0;
+        const auto garage = *reinterpret_cast<u8**>(camera + 0x81C);
+        if (!camera[0x26] || !camera[0x4E] || !garage || garage[0x4C] != 5 || std::memcmp(garage + 0x44, "VCSG", 4))
+            return;
+        auto& eye = *reinterpret_cast<CVector*>(FixedSource);
+        auto& active = *reinterpret_cast<CVector*>(CamFixedSource + offset);
+        static CVector last;
+        static const u8* previous = nullptr;
+        if (previous == garage && eye.x == last.x && eye.y == last.y && eye.z == last.z)
+        {
+            active = eye;
+            return;
+        }
+
+        u8 *first = nullptr, *second = nullptr;
+        reinterpret_cast<void(__thiscall*)(void*, u8**, u8**)>(FindGarageDoors)(garage, &first, &second);
+        if (!first && !second)
+            return;
+        auto closedPosition = [](const u8* door) {
+            auto base = *reinterpret_cast<const u8* const*>(door + ObjectDummy);
+            if (!base)
+                base = door;
+            auto matrix = *reinterpret_cast<const u8* const*>(base + PlaceableMatrix);
+            return *reinterpret_cast<const CVector*>(matrix ? matrix + MatrixPosition : base + SimplePosition);
+        };
+        auto entrance = closedPosition(first ? first : second);
+        if (first && second)
+            entrance = (entrance + closedPosition(second)) * .5f;
+
+        // The first ten floats of CGarage hold origin, normalised local
+        // axes, ceiling, width and depth. Choose the nearest wall normal.
+        const auto g = reinterpret_cast<const float*>(garage);
+        const CVector a{g[3], g[4], 0.f}, b{g[5], g[6], 0.f};
+        const auto centre = CVector{g[0], g[1], g[2]} + (a * g[8] + b * g[9]) * .5f;
+        const auto d = entrance - centre;
+        const float u = d.x * a.x + d.y * a.y, v = d.x * b.x + d.y * b.y;
+        const float distance = std::hypot(eye.x - entrance.x, eye.y - entrance.y);
+        if (!(g[8] > 0 && g[9] > 0 && distance > 0) ||
+            (std::abs(u) < g[8] * .25f && std::abs(v) < g[9] * .25f))
+            return;
+        const auto outward = std::abs(u) * g[9] > std::abs(v) * g[8] ? a * std::copysign(1.f, u)
+                                                                     : b * std::copysign(1.f, v);
+        auto position = entrance + outward * distance;
+        position.z = eye.z;
+        if (CFileMgr::HasArgument(" -stories-probe"))
+            LogLine("GARAGE camera old=%.2f,%.2f door=%.2f,%.2f eye=%.2f,%.2f,%.2f",
+                    eye.x, eye.y, entrance.x, entrance.y, position.x, position.y, position.z);
+        previous = garage;
+        active = eye = last = position;
+    }
+
+    void __fastcall ProcessGameCamera(void* camera)
+    {
+        using namespace sa::addr;
+        const auto& game = Current();
+        if (game && game->m_pWorld && !game->m_bStopped)
+        {
+            const auto& world = *game->m_pWorld;
+            const auto& shot = world.m_Camera;
+            const auto index = *reinterpret_cast<const u8*>(ActiveCam);
+            const auto offset = index * CamSize;
+            if (index < 3 && *reinterpret_cast<const uint16_t*>(CameraMode + offset) == 15 &&
+                shot.m_nFixedVehicle < 0 && !world.m_CutsceneMgr.m_bPlaying)
+                AlignGarageCamera(static_cast<u8*>(camera), offset);
+            if (shot.m_nFixedVehicle > 0 && index < 3 &&
+                *reinterpret_cast<const uint16_t*>(CameraMode + offset) == 15 &&
+                world.m_Scripts.m_VM.m_nClock - shot.m_nSampleTime < 150)
+            {
+                // Physics has advanced since the SCM sampled the vehicle.
+                // Rebase on the script value every render, never accumulate.
+                const auto car = reinterpret_cast<const u8*(__cdecl*)(int)>(GetVehicle)(shot.m_nFixedVehicle);
+                const auto matrix = car ? *reinterpret_cast<const u8* const*>(car + PlaceableMatrix) : nullptr;
+                if (matrix)
+                {
+                    const auto pos = *reinterpret_cast<const CVector*>(matrix + MatrixPosition);
+                    const auto delta = pos - shot.m_ScriptTarget;
+                    auto& eye = *reinterpret_cast<CVector*>(CamFixedSource + offset);
+                    eye = shot.m_ScriptEye;
+                    if (shot.m_bTrackX && std::abs(delta.x) < 2.f)
+                        eye.x += delta.x;
+                    if (shot.m_bTrackY && std::abs(delta.y) < 2.f)
+                        eye.y += delta.y;
+                    if (testReverse)
+                        LogLine("REVERSE pos=%.5f,%.5f eye=%.5f,%.5f delta=%.5f,%.5f follow=%d%d pedal=%g,%g gear=%d",
+                                pos.x, pos.y, eye.x, eye.y, delta.x, delta.y, shot.m_bTrackX, shot.m_bTrackY,
+                                *reinterpret_cast<const float*>(car + VehiclePedals),
+                                *reinterpret_cast<const float*>(car + VehiclePedals + 4), car[0x4B4]);
+                }
+            }
+        }
+        gameCamera(camera);
+    }
     void BootstrapPlayer()
     {
         LogLine("INIT begin id=%u scr=%d world=%d", packId, scrOpened, worldOpened);
@@ -662,17 +848,172 @@ namespace stories::host
                 *reinterpret_cast<void**>(sa::addr::D3DDevice), GetLastError());
         return status;
     }
+    namespace
+    {
+        bool(__cdecl* shutdownGame)();
+        void(__thiscall* shutdownAudio)(void*);
+        bool exiting = false;
+
+        void PrepareExit()
+        {
+            if (exiting)
+                return;
+            exiting = true;
+            const auto start = GetTickCount();
+            auto& loading = setup::GetLoadingScreen();
+            LogLine("EXIT begin pack=%u booted=%d loading=%d", packId, booted, int(loading.m_Phase.load()));
+            loading.Shutdown();
+            // SA deletes the track table in CTrain::Shutdown. Restore borrowed nodes
+            // while the vehicle pools, script engine, audio and RenderWare are still live.
+            UnmountStoryResources();
+            LogLine("EXIT session released ms=%lu", GetTickCount() - start);
+        }
+
+        bool __cdecl OnGameShutdown()
+        {
+            if (booted)
+                CTxdStore::PrepareFxShutdown();
+            PrepareExit();
+            const bool result = shutdownGame();
+            LogLine("EXIT game shutdown returned");
+            return result;
+        }
+
+        void __fastcall OnAudioShutdown(void* engine, void*)
+        {
+            // WinMain skips CGame::Shutdown when quitting from the frontend.
+            PrepareExit();
+            shutdownAudio(engine);
+            CGameAudio::ReleaseBanks();
+            LogLine("EXIT audio shutdown returned");
+        }
+    } // namespace
+
+    // A named handle reserves the profile before SA creates its own window event.
+    // Windows releases both when this process exits, including after a crash.
+    static bool ReserveInstance(const char* name)
+    {
+        char key[80];
+        snprintf(key, sizeof(key), "Local\\%s Profile", name);
+        HANDLE slot = CreateMutexA(nullptr, FALSE, key);
+        if (!slot)
+            Stop("profile reservation");
+        if (GetLastError() != ERROR_ALREADY_EXISTS)
+            return true;
+        CloseHandle(slot);
+        return false;
+    }
+
+    static void SelectInstance()
+    {
+        if (!CFileMgr::HasArgument(" -stories-multi") && ReserveInstance(windowClass))
+            return;
+        static char name[29], build[MAX_PATH], user[MAX_PATH], regression[MAX_PATH];
+        static wchar_t caption[29];
+        const bool lcs = CFileMgr::HasArgument(" -stories-lcs-story");
+        for (unsigned slot = 1; ; ++slot)
+        {
+            const bool probe = CFileMgr::HasArgument(" -stories-probe");
+            snprintf(name, sizeof(name), "SASR %s %s %u", lcs ? "LCS" : "VCS", probe ? "Test" : "Play", slot);
+            if (!ReserveInstance(name))
+                continue;
+            snprintf(build, sizeof(build), "%s\\%s-%s", TEST_ROOT, lcs ? "lcs" : "vcs", probe ? "test" : "play");
+            if (slot > 1)
+                snprintf(build + strlen(build), sizeof(build) - strlen(build), "-%u", slot);
+            break;
+        }
+        snprintf(user, sizeof(user), "%s\\userfiles", build);
+        snprintf(regression, sizeof(regression), "%s\\save-regression", build);
+        for (auto path : {build, user})
+        {
+            CreateDirectoryA(path, nullptr);
+            if (!RegularDirectory(path))
+                Stop("instance directory");
+        }
+        CFileMgr::MultiInstance = true;
+        CFileMgr::Build = build;
+        CFileMgr::Profile = user;
+        CFileMgr::Regression = regression;
+        instanceName = name;
+        MultiByteToWideChar(CP_ACP, 0, name, -1, caption, std::size(caption));
+        privateCaption = caption;
+    }
+
+    static int __cdecl CheckInstance()
+    {
+        // SA uses APP_CLASS both for its named event and for RegisterClass.
+        // WindowedMode requires the installed class, so scope the unique name
+        // to the event check and restore the class before Win32_InitApplication.
+        auto& appClass = *reinterpret_cast<const char**>(0x8d6224);
+        appClass = instanceName;
+        const int running = reinterpret_cast<int(__cdecl*)()>(0x7468e0)();
+        appClass = windowClass;
+        return running;
+    }
+
+    static void IsolateModLoader()
+    {
+        // MenuExtender's ControllerBlockManager stores heap pointers in a named
+        // mapping. Only the mapping name in this copy of Mod Loader 0.3.7 changes.
+        auto base = reinterpret_cast<BYTE*>(GetModuleHandleA("modloader.asi"));
+        if (!base)
+            return;
+        const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+        if (nt->FileHeader.TimeDateStamp != 0x5a5e2be0 || nt->OptionalHeader.SizeOfImage != 0xb2000)
+            Stop("unexpected Mod Loader version");
+        constexpr char key[] = "GTA_PLUGIN_SDK";
+        auto name = reinterpret_cast<char*>(base + 0x77c0c);
+        if (memcmp(name, key, sizeof(key)))
+            Stop("unexpected Mod Loader controller name");
+        DWORD old, ignored;
+        if (!VirtualProtect(name, sizeof(key), PAGE_READWRITE, &old))
+            Stop("Mod Loader controller access");
+        snprintf(name, sizeof(key), "SASR_%08lX", GetCurrentProcessId());
+        if (!VirtualProtect(name, sizeof(key), old, &ignored))
+            Stop("Mod Loader controller protection");
+        LogLine("INSTANCE Mod Loader controller=%s", name);
+    }
+
     void Attach(HMODULE self)
     {
         char path[MAX_PATH]{};
         DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+        // The original LCS automation labs keep their fixed paths.
+        // Never accept a directory from the command line or the environment.
+        if (n && n < MAX_PATH && !lstrcmpiA(path, TEST_ROOT "\\play\\SASR.exe"))
+        {
+            exe = TEST_ROOT "\\play\\SASR.exe";
+            windowClass = "SASR LCS Play";
+            privateCaption = L"SASR LCS Play";
+            CFileMgr::Lab = CFileMgr::Build = TEST_ROOT "\\play";
+            CFileMgr::Profile = TEST_ROOT "\\play\\userfiles";
+            CFileMgr::Regression = TEST_ROOT "\\play\\save-regression";
+        }
+        else if (n && n < MAX_PATH && !lstrcmpiA(path, TEST_ROOT "\\drive\\SASR.exe"))
+        {
+            exe = TEST_ROOT "\\drive\\SASR.exe";
+            windowClass = "SASR LCS Drive";
+            privateCaption = L"SASR LCS Drive";
+            CFileMgr::Lab = CFileMgr::Build = TEST_ROOT "\\drive";
+            CFileMgr::Profile = TEST_ROOT "\\drive\\userfiles";
+            CFileMgr::Regression = TEST_ROOT "\\drive\\save-regression";
+        }
         if (!n || n >= MAX_PATH || lstrcmpiA(path, exe))
             return;
+        char scripts[MAX_PATH], asi[MAX_PATH], logPath[MAX_PATH];
+        snprintf(scripts, MAX_PATH, "%s\\scripts", CFileMgr::Lab);
+        snprintf(asi, MAX_PATH, "%s\\SASR.asi", scripts);
         if (!RegularDirectory("D:\\dev") || !RegularDirectory("D:\\dev\\salf_ext") ||
             !RegularDirectory("D:\\dev\\salf_ext\\build") || !RegularDirectory(TEST_ROOT) ||
-            !RegularDirectory(TEST_ROOT "\\scripts"))
+            !RegularDirectory(CFileMgr::Lab) || !RegularDirectory(scripts))
             Stop("sandbox directory");
-        file = CreateFileA(TEST_ROOT "\\host.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+        if (!lstrcmpiA(path, TEST_ROOT "\\SASR.exe"))
+            SelectInstance();
+        snprintf(logPath, MAX_PATH, "%s\\host.log", CFileMgr::MultiInstance ? CFileMgr::Build : CFileMgr::Lab);
+        snprintf(gallery, MAX_PATH, "%s\\Gallery", profile);
+        snprintf(tracks, MAX_PATH, "%s\\User Tracks", profile);
+        file = CreateFileA(logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (!PlainFile(file))
         {
@@ -707,12 +1048,21 @@ namespace stories::host
         auto& appClass = *reinterpret_cast<const char**>(0x8d6224);
         if (!Matches(0x7468e0, "\xa1\x24\x62\x8d\x00") || strcmp(appClass, "Grand theft auto San Andreas"))
             Stop("unexpected application identity");
-        appClass = "SALF STORIES Lab";
+        appClass = windowClass;
+        if (instanceName)
+        {
+            if (!DirectsTo(0x74872d, 0x7468e0))
+                Stop("unexpected instance check");
+            Branch(0x74872d, uintptr_t(&CheckInstance), 0xe8);
+            LogLine("INSTANCE name=%s resources=%s", instanceName, CFileMgr::Lab);
+            IsolateModLoader();
+        }
         if (CFileMgr::HasArgument(" -stories-background-test"))
             MuteTestAudio();
         PrivateStreamQueue();
         SyncStreamQueue();
         NativeDepth();
+        InstallMovingControl();
         // Shared skinned clump creation only. UV animations also use the generic RW function.
         if (DirectsTo(sa::addr::ClumpSetAnimCall, sa::addr::RtAnimSetCurrentAnim) &&
             Matches(sa::addr::ClumpSetAnimCall + 5, "\x83\xc4\x1c\xc7\x03\x00\x30\x00\x00\x5b") &&
@@ -736,9 +1086,19 @@ namespace stories::host
             LogLine("SITE %x byte=%02x target=%08x", site, *reinterpret_cast<BYTE*>(site),
                     site + 5 + *reinterpret_cast<unsigned*>(site + 1));
         MountPack();
+        CTxdStore::Install();
+        // Chain SALF's exit handler. These two WinMain calls are never used for restarts.
+        shutdownGame = reinterpret_cast<decltype(shutdownGame)>(
+            OriginalCall(sa::addr::ExitGameCall, sa::addr::GameShutdown));
+        shutdownAudio = reinterpret_cast<decltype(shutdownAudio)>(
+            OriginalCall(sa::addr::ExitAudioCall, sa::addr::AudioShutdown));
+        Branch(sa::addr::ExitGameCall, uintptr_t(&OnGameShutdown), 0xe8);
+        Branch(sa::addr::ExitAudioCall, uintptr_t(&OnAudioShutdown), 0xe8);
         setup::Hook();
         sa::CPlayerRules::Install();
+        sa::CVehicleFeatures::Install();
         CGameAudio::Install();
+        sa::CTransit::InstallAircraft();
         sa::CRadio::Install();
         setup::CLoadingScreen::InstallSplashDraw();
         InstallPostEffects();
@@ -754,6 +1114,8 @@ namespace stories::host
         // Preserve the original SALF/SA chain independently at both camera calls.
         initial = reinterpret_cast<Initial>(OriginalCall(sa::addr::InitialCameraCall, sa::addr::CameraProcess));
         restart = reinterpret_cast<Initial>(OriginalCall(sa::addr::RestartCameraCall, sa::addr::CameraProcess));
+        gameCamera = reinterpret_cast<Initial>(OriginalCall(sa::addr::GameCameraCall, sa::addr::CameraProcess));
+        Branch(sa::addr::GameCameraCall, uintptr_t(&ProcessGameCamera), 0xe8);
         Branch(sa::addr::InitialCameraCall, uintptr_t(&InitialCamera), 0xe8);
         Branch(sa::addr::RestartCameraCall, uintptr_t(&RestartCamera), 0xe8);
         SandboxUser();

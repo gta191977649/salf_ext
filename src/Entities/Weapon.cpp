@@ -28,6 +28,14 @@ namespace stories
             {343, 17}, {344, 18}, {-1, -1},  {346, 22}, {348, 24}, {349, 25}, {351, 27}, {350, 26},
             {372, 32}, {352, 28}, {347, 23}, {353, 29}, {356, 31}, {355, 30}, {358, 34}, {357, 33},
             {359, 35}, {361, 37}, {360, 31}, {362, 38}, {364, 40}, {360, 31}, {367, 43}, {323, 12}};
+        constexpr int LibertyWeaponIndex(int weapon)
+        {
+            if (weapon < 0 || weapon > 36)
+                return -1;
+            return weapon <= 13 ? weapon : weapon + 2;
+        }
+        static_assert(weapons[LibertyWeaponIndex(17)].type == 22 && weapons[LibertyWeaponIndex(26)].type == 31 &&
+                      weapons[LibertyWeaponIndex(27)].type == 30);
     } // namespace
 
     bool CWeapon::RemoveInSlot(CModelInfo& models, int actor, int sourceSlot)
@@ -215,9 +223,7 @@ namespace stories
         // LCS and VCS have different grenade slots and firearm ranges.
         if (weapon == 45)
             return 55; // WEAPONTYPE_UNIDENTIFIED
-        if (weapon < 0 || weapon > 36)
-            return -1;
-        return ToNative(weapon <= 13 ? weapon : weapon + 2);
+        return ToNative(LibertyWeaponIndex(weapon));
     }
     int CWeapon::ToLiberty(int type)
     {
@@ -232,8 +238,16 @@ namespace stories
         return weapon >= 0 && size_t(weapon) < std::size(weapons) ? weapons[weapon].type : -1;
     }
 
-    int CWeapon::DamageType(int weapon)
+    int CWeapon::DamageType(int weapon, bool liberty)
     {
+        // LCS 16 is the flying rocket (SA WEAPON_ROCKET), which has no
+        // inventory model. The launcher itself is LCS 30 / SA 35.
+        if (liberty && weapon == 16)
+            return 19;
+        // LCS reserves 37 and 38 for pickups. Its damage kinds run from
+        // RAMMEDBYCAR through ANYWEAPON in the same order as SA's 49..57.
+        if (liberty)
+            return weapon >= 39 && weapon <= 47 ? weapon + 10 : FromLiberty(weapon);
         // Damage queries do not equip weapons or stream their meshes.
         // 001370B4 stores both the collision partner and damage kind 42.
         // SA eWeaponType adds seven entries before RAMMEDBYCAR. PS2 00258E60
@@ -251,8 +265,13 @@ namespace stories
         return -1;
     }
 
-    int CWeapon::Resolve(sa::CScriptEngine& sa, int w)
+    int CWeapon::Resolve(sa::CScriptEngine& sa, const CModelInfo& models, int w)
     {
+        // All script operands use the active title's weapon numbering,
+        // including the last operand of both attachment commands.
+        const int source = w;
+        if (models.m_Elements.Game() == eStory::LCS)
+            w = LibertyWeaponIndex(w);
         if (w == 0)
             return 0;
         if (w < 0 || size_t(w) >= std::size(weapons) || weapons[w].model < 0)
@@ -260,17 +279,29 @@ namespace stories
         auto [model, type] = weapons[w];
         if (type < 0)
             return -1;
-        for (int id : {model, model == 360 ? 356 : model})
+        // SA still constructs the native action first. Stream the private
+        // clump in the same batch so a draw or drive-by can use it immediately.
+        const int visual = models.WeaponVisual(source);
+        if (visual < CModelBindings::ExtendedStart)
+            return -1;
+        const int required[] = {model, model == 360 ? 356 : -1, visual};
+        bool pending = false;
+        for (int id : required)
         {
-            if (!sa.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, id))
-            {
+            if (id <= 0 || sa.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, id))
+                continue;
+            if (id == visual)
+                reinterpret_cast<void(__cdecl*)(int, int)>(sa::addr::RequestModel)(id, 0);
+            else
                 sa.ExecuteCommand(sa::COMMAND_REQUEST_MODEL, id);
-                sa.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
-                if (!sa.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, id))
+            pending = true;
+        }
+        if (pending)
+        {
+            sa.ExecuteCommand(sa::COMMAND_LOAD_ALL_MODELS_NOW);
+            for (int id : required)
+                if (id > 0 && !sa.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, id))
                     return -1;
-            }
-            if (model != 360)
-                break;
         }
         return type;
     }

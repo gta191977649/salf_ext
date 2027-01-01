@@ -1,4 +1,28 @@
-# Running the SALF.STORIES test build
+# Running the San Andreas Stories Runtime test build
+
+## Playing while a test is running
+
+Double-click [Play-VCS.cmd](../Play-VCS.cmd) or [Play-LCS.cmd](../Play-LCS.cmd) for a manual debug session. The PowerShell equivalents are `.\run.ps1 -Play VCS` and `.\run.ps1 -Play LCS`. Each launch starts another process using the installed `build\sandbox\SASR.exe`, plugin and game assets. Both shortcuts enable the live T feed and FPS display. Neither starts an input driver.
+
+The first window of each title uses `build\sandbox\vcs-play` or `build\sandbox\lcs-play`. Additional windows use the first free numbered directory, starting at `vcs-play-2` or `lcs-play-2`. The window caption identifies the slot. Each directory retains its own host and runtime logs, opcode exports, and `userfiles` with saves, native settings and SASR graphics preferences. Reopening a free slot reuses its saves. The engine generates the small MPACK bootstrap in that profile. Game archives and third-party plugins remain shared, including their own configuration files.
+
+Install or repair the desired title in the main sandbox before starting these sessions. The shared executable accepts `-stories-multi` to reserve a private slot. A second direct launch also reserves one when the main profile is occupied. Close sessions using that executable before replacing installed binaries with `ninja install`. The separate LCS Drive test lab keeps its own deployment.
+
+Use the following command to run an LCS new game on an unshown desktop. It uses the separate `build\sandbox\drive` directory and never switches the foreground desktop.
+
+```powershell
+.\tools\Build\Start-LcsLab.ps1 -Drive -BackgroundTest -Approach
+```
+
+The driver uses the local Space key handler for skippable cutscenes. `-Approach` moves the player or vehicle near the current objective, preserves nearby follower offsets and supplies controller input for the final approach. Without `-Approach` the driver uses only controller inputs and can get stuck on obstacles. Omit `-BackgroundTest` to watch a test in the `SASR LCS Drive` window.
+
+After one registration the driver stops following new contacts by default. `-ContinueStory` follows available contact markers and `-Limit 2` stops following them after two registrations. `-Failure` stages a hazard on the first attempt. `-FailureAt 2` requests a hazard after one successful registration, then stops following contacts after a successful retry. These numbers count registrations from a new game. The script determines which mission starts, how it responds to the event and whether it offers a retry.
+
+The driver can place a driven vehicle or nearby follower above water. During an on-foot encounter with a red mission marker it can instead stage a fall. A fall alone does not qualify as a death. For combat the driver selects joypad aiming while holding the target button in the Drive process. `PAD_COMBAT` records both health readings, distance and camera angle. The driver never changes saved controller settings.
+
+Inspect `build\sandbox\drive\lcs-runtime.log` for the mode, input samples, script events and remaining owned resources. See [LCS mission checks](lcs-validation.md) for the regression matrix. [Progress tracking](progress.md) separates assisted runs from input-only runs and strict gameplay. Skipped scenes do not verify full playback.
+
+## Main sandbox launchers
 
 Double-click [Start-LCS.cmd](../Start-LCS.cmd) to build and install the sandbox plugin and start the LCS story through the New Game menu. This runs `run.ps1 -Build -LcsStoryTest` with strict script dispatch and the debug console. Close any existing sandbox instance first.
 
@@ -25,12 +49,15 @@ In a vehicle, use the bracket keys or SA's next and previous station controls. [
 
 ## F10 console
 
+Open **SCM Debugger** for [breakpoints, single stepping, variable watches and entity history](scm-debugger.md).
+
 Both launchers start with F10 closed. The [imgui-console](https://github.com/rmxbalanque/imgui-console) window opens on Console for serious errors and command replies. Press Enter to submit, Tab to complete, and Up or Down for history. Click SCM Opcodes or press F7 to switch tabs. Filter by text and select a row for details. F6 pauses table updates while the game and statistics continue. F8 exports `build/opcodes.tsv` for VCS and `build/lcs-opcodes.tsv` for LCS.
 
 | Command | Action |
 |---|---|
 | `help`, `clear` | List commands or clear output. |
 | `stats`, `threads`, `pos` | Inspect counts, threads, or player position. |
+| `trace 123` | Open SCM Debugger at event 123 in the current session. The number identifies one execution, even if the same instruction ran many times. |
 | `player`, `peds`, `ped 257`, `cars`, `veh 257` | List scripted actors and vehicles or inspect a live pool handle. |
 | `remote`, `hud`, `ground` | Inspect remote vehicle input, script HUD visibility or floor collision. |
 | `global 677`, `local 0` | Read a global or an absolute local slot of the active mission as an integer and float. |
@@ -130,6 +157,46 @@ Each `SWITCH TEST native ready` sample records process private memory in KiB, op
 and default heap usage after seven seconds in the native game. A rising baseline needs
 investigation. The process counters include the engine and graphics driver.
 
+## Exit and repeated title switches
+
+Use an idle sandbox and both installed packages. In a dedicated PowerShell session run
+
+```powershell
+ninja all headers install
+$env:STORIES_EXIT_TEST = '1'
+$env:STORIES_HEAP_TEST = '1'
+$child = .\run.ps1 -SwitchTest LCS -SwitchCycles 4 -BackgroundTest | Where-Object { $_.Id }
+$game = Get-Process -Id $child.Id
+if ($game.Path -ne $child.Path) { throw 'Unexpected sandbox path' }
+$null = $game.Handle
+if (!$game.WaitForExit(420000) -or $game.ExitCode -ne 0) { throw 'Sandbox exit failed' }
+python -B -m tools.Validation.check_console --switch
+Remove-Item Env:STORIES_EXIT_TEST, Env:STORIES_HEAP_TEST
+```
+
+The exit probe posts a normal quit request from the game thread after the last switch.
+Use the same flags and wait procedure with `-SwitchTest SA -FromVCS -SwitchCycles 2 -BackgroundTest`
+to finish in SA, or `-LcsStoryTest -Probe -BackgroundTest` to quit with both train lines active.
+Only the LCS round trip uses the console validator. On the stock sandbox, check the following
+ownership changes on each confirmed switch and on the final Stories shutdown.
+
+- `TXD grass refs=2` leaves one dictionary reference and one plant manager reference after
+  all grass models have been destroyed.
+- `TXD queued shadows` counts pending draws discarded before the old textures are released.
+- `TXD FX` must report `unmatched=0`.
+- `TXD dirt retired` is zero at first startup and 16 when the next world replaces the dirt table.
+
+For a direct LCS exit, check for both
+`RAIL restored` lines in reverse order before `PACK released id=5`. Confirm one
+`EXIT session released` followed by the game and audio shutdown returns. Quitting from
+the startup menu skips game shutdown. A successful exit also requires a zero process exit code.
+
+The optional heap probe validates the default process heap and writes allocation counts by size
+to `build/heap-<pid>-<title>-<cycle>.tsv`. Compare matching titles after the first round trip.
+The two PCM banks can remain resident across switches while native audio channels borrow their
+buffers. Final shutdown releases them after the host audio engine returns. A valid heap and
+stable texture counts alone cannot rule out leaks or out-of-bounds access.
+
 ## Strict campaign test
 
 Start in the repository root with an idle sandbox. Refresh the pose bank after changing the converted animation groups. This step reads the verified US disc and replaces only the script animation member and its lookup table in the lab.
@@ -159,7 +226,8 @@ Write one ASCII command to `build/campaign.in` during a campaign test. Wait for 
 | `travel <x> <y> <z>`, `approach <ped>` | Move the player or their vehicle to a point or near a character. |
 | `ground <x> <y> <z>` | Probe loaded collision at a point without moving. |
 | `door`, `pickup` | Approach a nearby open entrance or active save icon in the current area. |
-| `enter <vehicle>`, `leave` | Board an available driver seat or get out. |
+| `nearby` | List live vehicles within 150 game units, including parked vehicles and traffic. Each line gives the current handle, source model, driver, distance and position. Refresh the list after streaming or changing districts. |
+| `enter <vehicle>`, `leave` | Board an available driver seat or get out. Use the current handle from `nearby`. Direct boarding counts as assistance. |
 | `jack <vehicle>` | Ask SA to enter using its normal door and occupant tasks. |
 | `animstyles` | Export the current SA animation style descriptors and move group bindings to `build/animstyles.tsv`. Run `ninja audit-animations` after collecting a fresh snapshot. |
 | `engage PED`, `engage -1` | Prioritize a live opponent or return to blip selection. This also works on a vehicle occupant. The driver uses player movement, ammunition and SA shooting tasks. |
@@ -177,7 +245,7 @@ Write one ASCII command to `build/campaign.in` during a campaign test. Wait for 
 | `fork <axis>` | Hold the right stick vertically. Use -128 to raise, 128 to lower and 0 to release. |
 | `fire <x> <y> <z> [milliseconds]` | Aim and fire using the player's actual ammunition. |
 | `aim <ped>` | Ask SA to aim at a live character for six seconds. Use `press` separately for the recruit action. |
-| `press <button> [ms]` | Hold SA pad button 4 through 19 for 100 ms by default. Use up to 15000 ms or zero to release it. Overlapping holds allow aiming and pressing the shutter. Script menus read the same pad state. |
+| `press <button> [ms]` | Hold SA pad button 4 through 19 for 100 ms by default. Use up to 15000 ms or zero to release it. Overlapping holds allow aiming and pressing the shutter. In the standard VCS layout, use 19 for the vehicle side mission toggle, 16 for Cross and 15 for Triangle. The numbers address physical buttons. Opcode `0377` uses a separate action index. |
 | `equip <type>` | Select an SA weapon already in the on-foot player inventory. This does not grant ammunition. |
 | `face <x> <y> <z>` | Turn the on-foot player towards a point and use SA's camera-behind-player command. While looking through a camera, launcher or scope, aim its viewfinder at the supplied point. The shutter and zoom use separate pad inputs. |
 
@@ -234,9 +302,9 @@ Type a fragment such as `car fern` to find Infernus. If no fragment matches, the
 in order (`car infrns`) or one spelling error in a query of at least four characters (`car inferuns`).
 T and F10 preview matches while you type. Press Tab to cycle or Enter to spawn an exact or unique match.
 An ambiguous query such as `car sa` lists choices without spawning a vehicle. Aliases share one result.
-Press Tab after `vn ` to browse installed names. The vehicle appears directly ahead of the player,
-parked sideways and unlocked. If the first position is occupied, the search continues farther along the
-same line. Boats require water. A blocked search stops with a message. The player stays in place and no
+Press Tab after `vn ` to browse installed names. The unlocked vehicle drops sideways from five units ahead
+and three units above the player. The command ignores road nodes, obstacles, ground and water, even
+for boats. Existing vehicles can collide with the new one. The player stays in place and no
 mission owns the new vehicle. Use `vid` for the original ID in the active title. For example, Infernus
 is `vid 270` in VCS and `vid 142` in LCS. ID 205 selects Sanchez in VCS and PCJ600 in LCS.
 
@@ -246,7 +314,9 @@ are logged as `ASSIST debug` and disqualify a session from strict mission verifi
 
 Use `kill enemy` while controlling the player. Type `ki`, press Tab, then press Tab again to complete the target. The command considers live characters owned by active mission scripts. It targets visible red character blips and unmarked characters explicitly tasked to attack the player on foot or in a drive-by. The player, direct followers, non-red targets and hidden-only markers are excluded. The count reports requests submitted to SA. Later spawns require another invocation. The original script checks deaths and handles mission progress. Objectives requiring a particular weapon, killer or vehicle destruction can remain open. Each request logs `ASSIST kill enemy` and excludes the session from strict mission evidence.
 
-The debug launcher and the LCS test switches enable the live message feed. The regular launcher keeps the overlay quiet until you enter `feed on`. In both titles, T displays recent creation messages, warnings, errors and command responses even after live lines fade. The current session retains up to 128 entries. Page Up and Page Down browse earlier messages. Closing T returns to the live display. Use `feed off` to clear the feed and hide subsequent automatic messages during gameplay. F10 retains the Console and SCM Opcodes tabs.
+Both titles share the T console and live message feed. `-DebugConsole` enables both the feed and the FPS display. Direct VCS launches (`-AutoVCS` or `-stories-auto`), LCS test launches and `-ConsoleTest` enable the feed even without the debug launcher. The regular menu launcher starts with the overlay hidden.
+
+Use `feed on` to show new messages during gameplay. Use `feed off` to clear the feed and hide subsequent automatic messages. This choice survives title switches until the process exits. T shows the current session's recent SCM actions, warnings, errors and command responses even after live lines fade. It retains up to 128 entries. Page Up and Page Down browse earlier messages. Closing T returns to the live display. F10 retains the Console and SCM Opcodes tabs.
 
 | Command | Effect |
 | --- | --- |
@@ -258,7 +328,7 @@ The debug launcher and the LCS test switches enable the live message feed. The r
 | `wanted 0` through `wanted 6` | Set stars. Zero clears pursuit. Five or six stars can raise the cap until pursuit ends or the script sets a new limit. |
 | `time 18`, `time 18 30` | Set the running 24-hour clock. Omitted minutes default to zero. |
 | `wea 2`, `wea rainy` | Change weather once and resume the normal cycle. Use Tab for names. VCS accepts IDs 0–7 and LCS accepts 0–4. VCS also supports `weather 0` through `weather 7` to force weather and `weather -1` to release it. |
-| `fly` | Toggle on-foot flight. W/S move along the horizontal camera direction, A/D strafe, E rises and Q descends. Hold left Shift for 4× speed or left Alt for ¼ speed. Typing or losing focus stops movement. Toggle off near the ground to avoid falling. Numpad 0 retains its SA binding. |
+| `fly` | Toggle on-foot flight. W/S move along the horizontal camera direction, A/D strafe, E rises and Q descends. Hold left Shift for 4× speed or left Alt for ¼ speed. Flight eases into turns and brakes on release. Movement runs before the camera update. Typing or losing focus stops movement immediately. Toggle off near the ground to avoid falling. Numpad 0 retains its SA binding. |
 | `op 028E` | Inspect a command by ID. |
 | `watch GET_PAD_STATE` | Count matching live calls by script thread name. Hex IDs work too. |
 | `live` | Stop watching and reset the opcode table filter. |
@@ -268,10 +338,18 @@ The debug launcher and the LCS test switches enable the live message feed. The r
 
 The feed shows up to ten lines within 34% of the screen height. Warnings are orange, errors red and successful
 element creation green. Repeated messages update their count in place, including interleaved messages.
-Script creation events use the command, thread and instruction address so a loop creating many handles
-does not flood the screen. Commands without a verifiable output handle do not produce a success message.
-Each line expires ten seconds after its last update, including a two-second fade. F10 and F8 retain full
-opcode counts independently of the bounded display.
+SCM summaries cover entity creation and deletion, explosions, health writes, observed deaths and mission events.
+The first hit appears immediately. A burst updates the count and latest parameters in the same row at most
+twice a second. For example, writes to several characters and vehicles share one health row. The last
+target and requested value appear together. The engine can clamp that value. A failed creation has
+its own warning. Repeated death checks count once until the script observes the target alive again.
+A stale reference alone cannot establish a death. Ordinary queries, waits and jumps stay in F10 or an
+explicit `watch`. Automatic summaries yield space to manual replies, diagnostics and watches.
+
+Continuous calls keep their row active. After the last call, the line holds for eight seconds and fades
+for two. A later burst starts at one. F10 and F8 retain full opcode counts. Press T to show the pointer.
+Hover a summary to see its event number and click to inspect the displayed invocation in F10 while
+execution continues. Click **Send** or press Enter to submit a command in either T or F10.
 
 - Press Page Up or Page Down to recall the last 128 messages. Faded history returns over 180 ms. A full page scrolls over 640 ms along a cubic Bézier curve. Repeated taps extend the animation in proportion to the distance left. Changing direction starts at the current position. New messages do not move the page you are reading.
 - Press End with the input closed, page down past the newest page, or wait ten seconds to return to live messages.

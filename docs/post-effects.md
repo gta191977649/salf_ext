@@ -1,4 +1,4 @@
-# Stories graphics
+# San Andreas Stories Runtime graphics
 
 ## SALF Settings → Graphics
 
@@ -8,18 +8,21 @@ Each game starts with its own PS2 preset. The following defaults are provisional
 
 | Visual-Style | Rendering-Pipeline | Vehicle Pipeline | Timecycle | Trails | Blur | Color Filter | PS2 Color Correction |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| LCS-PS2 | LCS-PS2 | LCS | LCS | On | On | Leeds PS2 | Off |
+| LCS-PS2 | LCS-PS2 | LCS | LCS | On | Off | Leeds PS2 | Off |
 | LCS-PSP | LCS-PSP | LCS | LCS | Off | Off | Leeds PSP | Off |
 | VCS-PS2 | VCS-PS2 | VCS | VCS | On | On | Leeds PS2 | Off |
 | VCS-PSP | VCS-PSP | VCS | VCS | Off | Off | Leeds PSP | Off |
 | SA-PC | SA-PC | SA-PC | SA | Off | Off | SA-PC | Off |
 
 - [Rendering-Pipeline and Vehicle Pipeline](world-rendering.md) select separate draws. The active game retains geometry, culling, object behavior and scripts.
-- `Trails` selects the LCS scene ambient pair or the ordinary glow pass for tables with radiosity. `Blur` controls both current-frame softening and previous-frame afterimages. Disabling Blur clears history. Toggling Trails alone keeps history continuous.
+- In LCS, `Trails` controls afterimages and selects the alternate scene ambient pair with the LCS timecycle. `Blur` softens the current frame independently. Toggling Blur preserves frame history. Turning Trails off clears it.
+- In VCS, `Blur` still controls both softening and afterimages. Selecting LCS-PS2 while playing VCS keeps Blur on. The active game determines which switch controls history, even with a custom timecycle. On tables with radiosity, `Trails` also controls the glow pass.
 - `Color Filter` can also be set to `Off`. It runs before the HUD. Display correction runs after the HUD.
 - Global Trails retains SALF's III and VC behavior and SA's 32/255 history blend.
 
-[Settings.cpp](../src/Platform/SALF/Settings.cpp) saves `scripts\SALF.STORIES.ini` through a temporary file. Each section, `[LCS]` or `[VCS]`, stores `VisualStyle` and the seven last Custom values. Named presets take their live values from [GraphicsSettings.cpp](../src/Renderer/GraphicsSettings.cpp). To edit individual fields directly, set `VisualStyle = Custom` with the game closed. SALF's legacy `VCS.YCbCrCorrection` key remains preserved. The renderer uses the profile's `YCbCrCorrection`. Save slots contain no graphics preferences.
+[Settings.cpp](../src/Platform/SALF/Settings.cpp) saves `scripts\SASR.ini` through a temporary file. Each section, `[LCS]` or `[VCS]`, stores `VisualStyle` and the seven last Custom values. Named presets take their live values from [GraphicsSettings.cpp](../src/Renderer/GraphicsSettings.cpp). To edit individual fields directly, set `VisualStyle = Custom` with the game closed. The renderer uses the active profile's `YCbCrCorrection`. Save slots contain no graphics preferences.
+
+The development installer keeps an existing `scripts\SASR.ini`. On upgrade it moves the previous Stories profile file to that path. If no profile exists, it installs the [default profiles](../SASR.ini). An enabled legacy `VCS.YCbCrCorrection` switch selects Custom with colour correction on for VCS only. SALF owns `scripts\SALF.ini` and its global `Trails` setting. SASR no longer appends game-specific keys to that file.
 
 ## Native SA-PC
 
@@ -35,7 +38,7 @@ LCS has 52 fields and VCS has 56, both with 192 hourly samples. LCS has no VCS r
 
 ## PS2 Color Correction
 
-[GradeDisplay](../src/Shader/PostEffects.hlsl) reads the composed Stories back buffer after the HUD and before the debug overlay. It can run without Trails or a prior world filter draw. The menu skips the pass. Device resources are created on demand, sampling uses nearest filtering, and the draw preserves alpha. The corrected output stays out of Blur history and vehicle reflections.
+[GradeDisplay](../src/Shader/PostEffects.hlsl) reads the composed Stories back buffer after the HUD and before the debug overlay. It can run without Trails or a prior world filter draw. The menu skips the pass. Device resources are created on demand, sampling uses nearest filtering, and the draw preserves alpha. The corrected output stays out of frame history and vehicle reflections.
 
 The matrix follows aap SkyGfx's `ScreenFX::AVColourCorrection`. Convert RGB to Rec. 601 luma and signed chroma, map Y to Y × 219/255 + 16/255, scale Cb and Cr by 1.23, then convert to RGB and clamp once. Neutral black and white become 16 and 235. Saturated colours may still reach 0 or 255. The bloom kernel and timecycle tint remain unchanged.
 
@@ -53,7 +56,7 @@ The renderer uses the active session's interpolated [timecycle](../src/Renderer/
 | --- | --- |
 | 35, 36 | Subtract the GS threshold, filter at 256 by 256, then add light with the timecycle intensity. Each axial or diagonal pass includes the three spans joining the four offset quads. |
 | 47–49 | Both PS2 modes add a half-range tint from the snapshot. Leeds PSP uses a subtractive gain. SA-PC applies the host filter before any optional Stories passes. When using LCS PS2 data in PSP mode, scale attenuation by 14/128 to avoid removing most of the red channel. This is a compatibility approximation pending PSP captures. |
-| 54, 55 | Blend three displaced samples from that same snapshot before tinting. Scale displacement against the PS2 640 by 448 display grid. |
+| 54, 55 | Blur strength and displacement. VCS uses the 640 by 448 display grid. LCS uses output pixels at higher resolutions. |
 
 [Solar coronas and clouds](world-rendering.md) draw in the world pass with either Trails setting. The timecycle, particle textures and native visibility determine their colour and brightness. The colour shader processes them with the rest of the scene.
 
@@ -61,7 +64,13 @@ SLUS-21423 initializes the Trails setting at `0x3D0E50` to 1 and restores it fro
 
 On the observed SLUS-21423 gameplay path, the camera raster for `0x192F78` was null. `0x1941B8` instead reaches `0x194178` and `0x1D17D8`. The latter reverses the earlier tint inversion at `0x1B930C` before the additive draw. At `0x3D0E60` the emulator reported displacement 0.188 and strength 64. The three white samples use FIX 32. The final tinted sample uses FIX 128.
 
-Blur controls both the offset kernel and the approximate frame history contribution. History uses 16/128 for VCS and SA or 14/128 for LCS based on the camera alpha floor of 28 at `0x1948C0`. A change of area or cutscene state, skipped processing, a gap of at least 180 ms, a new session or a new target size invalidates history. The host raster release callback drops default-pool resources before device reset. A failed draw falls back to the original filter until reset or session teardown.
+SLUS-21423 sets a 640 by 448 viewport in `0x100120`. The exponent at `0x3D0E68` is 9, so `0x1D17D8` draws the camera copy into a 512 by 512 texture. The scene and final composite retain the host resolution. With the LCS timecycle, the PC shader averages a grid of bilinear samples per copy texel before GS modulation when the source exceeds 640 columns or 512 rows. This reduces shimmer from skipped thin lines in the tint pass.
+
+When playing LCS above 640 columns or 448 rows, Blur reads all three displaced samples directly from the full-resolution scene before tinting. The standard LCS offset stays at 0.188 output pixels per axis. The shader retains the white sprite modulation and blend weights. Native-resolution LCS and all VCS sessions keep sampling the camera copy for Blur. The GPU test checks one-pixel lines on both axes and the independent Trails and Blur controls at 1280 by 720 and 1920 by 1080.
+
+SLUS-21423 calls the camera filter at `0x1941D8` and the display-buffer blend at `0x1941F8` before testing Trails at `0x194218`. The blend at `0x272348` reads the display buffer through `0x2D9A90` and halves the alpha byte. Assigning this blend to Trails and disabling softening by default in LCS are PC control choices.
+
+The history approximation uses 14/128 for the LCS timecycle based on the camera alpha floor of 28 at `0x1948C0`, and 16/128 for the VCS and SA tables. A change of area or cutscene state, skipped processing, a gap of at least 180 ms, a new session or a new target size invalidates history. The host raster release callback drops default-pool resources before device reset. A failed draw falls back to the original filter until reset or session teardown.
 
 The renderer approximates GS strip sampling with D3D9 textures. Game frame rate, scene lighting, materials and native SA effects can change the result. The pixel tests cover this compositing stage in isolation.
 
@@ -94,6 +103,10 @@ With Trails enabled, frames 630025–630027 replay three SUNNY Fort Baxter camer
 
 For a controlled rendering check, set the process environment variable `STORIES_NATIVE_GRAPHICS=1` and run `.\run.ps1 -Build -LcsStoryTest -GraphicsTest` or `.\run.ps1 -Build -GraphicsTest` in separate sessions. Remove the variable afterwards. The optional camera sequence requests the game's intro skip through its own input handler. These are assisted rendering tests and do not verify mission progression.
 
-Capture the numbered BMPs in `build/sandbox/probe` before the next run. Even frames 820000 through 820030 show SA-PC. The next odd frame calls the original sky, corona, color and radiosity callbacks directly in the same world. A few simulation frames separate the samples. Moving traffic, clouds and lens flare can differ. Check the camera position and projected sun in `host.log`. The direct samples use the same SA day/night building data, so the geometry checks are independent of the image comparison.
+Archive previous numbered BMPs from `build/sandbox/probe` before starting. The capture writer only creates new files. The probe waits for 12.5 seconds of continuous visible gameplay with player control. SA skips scene rendering at full fade, even when a script has briefly returned control between scenes.
+
+Even frames 820000 through 820030 show SA-PC. The next odd frame calls the original sky, corona, color and radiosity callbacks directly in the same world. A few simulation frames separate the samples. Moving traffic, clouds and lens flare can differ. The direct samples use the same SA day/night building data, so the geometry checks are independent of the image comparison.
+
+Match each `TEST render` line to its `PROBE frame` in the current session of `host.log`. The per-shot result checks zero fade, camera position within 0.01 game units, the resolved preset and the expected callbacks. Direct reference frames bypass the callback flags. The final result also includes the building and collision checks. With `STORIES_SECTOR_TEST=1`, the [Portland sequence](lcs-conversion.md) replaces the standard views and adds LCS-PS2 shots 820032–820040 and SA-PC shots 820041–820043. Inspect the saved images separately for visual differences.
 
 The first six pairs cover two historical horizon views, three shots aimed at the live SA sun, and a reverse angle. The next eight sample the same street at 05:59, 06:30, 07:00, 12:00, 20:00, 20:30, 21:00 and midnight. The final two cover cloudy sky and rain. Require `TEST native complete pairs=16 pass=1`, both graphics restoration checks, and zero building errors. Geometry outside the current view can retain an earlier balance until SA processes it again.

@@ -1,4 +1,5 @@
 #include "Installer/TextureConverter.h"
+#include "Installer/ResourceImage.h"
 
 namespace stories::install
 {
@@ -87,6 +88,63 @@ namespace stories::install
         Append(texture, Chunk(3, {}));
         Bytes body = Chunk(1, Bytes{1, 0, 2, 0});
         Append(body, Chunk(21, texture));
+        Append(body, Chunk(3, {}));
+        return Chunk(22, body);
+    }
+
+    Bytes ConvertLibertyWeaponHud(CISOReader& disc)
+    {
+        const auto game = disc.GameData();
+        const CResourceImage image(game);
+        const auto pool = image.Root(16, 12);
+        const auto count = Word(game, pool + 8);
+        Require(count && count < 65536, "Invalid LCS TXD count");
+        const auto slots = image.Resolve(pool, count * 28);
+        size_t head = 0;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const auto slot = slots + 28 * i;
+            if (NameAt(game, slot + 8, 20) == "hud")
+            {
+                head = image.Resolve(slot, 16) + 8;
+                break;
+            }
+        }
+        Require(head, "Missing LCS HUD dictionary");
+        Bytes body = Chunk(1, Bytes{2, 0, 2, 0});
+        std::set<std::string> needed{"fist", "gren_rem"};
+        unsigned visited = 0;
+        for (size_t link = image.Resolve(head, 8); link != head; link = image.Resolve(link, 8))
+        {
+            Require(++visited <= 256 && Word(game, link - 4) == head - 8, "Invalid LCS HUD link");
+            const auto name = NameAt(game, link + 8, 32);
+            if (!needed.erase(name))
+                continue;
+            // US LCS stores these icons as swizzled, single-level PSMT4.
+            const auto raster = image.Resolve(link - 8, 8);
+            const unsigned flags = Word(game, raster + 4);
+            Require((flags >> 12) == 0x1104 && (flags & 63) >= 4 && (flags & 63) <= 8 &&
+                        ((flags >> 6) & 63) >= 2 && ((flags >> 6) & 63) <= 8, "Unexpected LCS HUD raster");
+            const unsigned w = 1u << (flags & 63), h = 1u << ((flags >> 6) & 63);
+            const auto texels = image.Resolve(raster, w * h / 2 + 64);
+            Bytes pixels(w * h * 4);
+            for (unsigned y = 0; y < h; ++y)
+                for (unsigned x = 0; x < w; ++x)
+                {
+                    const unsigned u = x ^ ((((y >> 1) ^ (y >> 2)) & 1) << 2);
+                    const unsigned index = ((y & 1) | ((y >> 1) & ~1u)) * 2 * w +
+                                           ((u & 7) | ((u >> 1) & ~7u)) * 4 + ((u >> 2) & 2) + ((y >> 1) & 1);
+                    const unsigned colour = (game[texels + index / 2] >> (4 * (index & 1))) & 15;
+                    const auto src = texels + w * h / 2 + 4 * colour;
+                    const auto dest = (y * w + x) * 4;
+                    for (unsigned c = 0; c < 3; ++c)
+                        pixels[dest + c] = game[src + 2 - c];
+                    pixels[dest + 3] = u8(std::min(255, game[src + 3] * 255 / 128));
+                }
+            const auto dictionary = Dictionary(name, pixels, w, h);
+            Append(body, View(dictionary).subspan(28, dictionary.size() - 40));
+        }
+        Require(needed.empty(), "Incomplete LCS weapon HUD");
         Append(body, Chunk(3, {}));
         return Chunk(22, body);
     }

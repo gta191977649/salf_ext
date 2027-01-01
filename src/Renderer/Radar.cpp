@@ -45,6 +45,8 @@ namespace stories
                 if (icon.slot && icon.texture)
                     saved[icon.slot] = std::exchange(sprites[icon.slot], icon.texture);
             draw();
+            if (map && active->m_Scripts.m_VM.m_Image.Profile().story == eStory::VCS)
+                active->DrawToggleableBlips();
             for (auto& icon : active->m_Icons)
                 if (icon.slot && icon.texture)
                     sprites[icon.slot] = saved[icon.slot];
@@ -86,6 +88,40 @@ namespace stories
                 menuPrint(x, y, original);
         }
     } // namespace
+
+    void CRadar::DrawToggleableBlips()
+    {
+        using namespace sa::addr;
+        // SLUS 0x26BCAC draws one selected group or none. Read the native
+        // menu keyboard state only while the pause map is being drawn.
+        const auto* previous = reinterpret_cast<const int16_t*>(OldStandardKeys);
+        const auto* current = reinterpret_cast<const int16_t*>(NewStandardKeys);
+        for (int i = 0; i < int(m_MapBlips.groups.size()); ++i)
+        {
+            if (current['1' + i] && !previous['1' + i])
+            {
+                m_nMapGroup = m_nMapGroup == i ? -1 : i;
+                m_Scripts.m_Log << "RADAR activity group=" << m_nMapGroup << "\n";
+                break;
+            }
+        }
+        if (m_nMapGroup < 0)
+            return;
+        // Original radar_usj, radar_rampage and radar_balloon sprites.
+        const auto& icon = m_Icons[48 + m_nMapGroup];
+        if (!icon.texture || !icon.slot)
+            return;
+        using Point = CScriptMarkers::tMapBlips::tPoint;
+        using Transform = void(__cdecl*)(Point&, const Point&);
+        using DrawSprite = void(__cdecl*)(int, float, float, u8);
+        for (const auto& position : m_MapBlips.groups[m_nMapGroup])
+        {
+            Point radar, screen;
+            reinterpret_cast<Transform>(WorldToRadar)(radar, position);
+            reinterpret_cast<Transform>(RadarToScreen)(screen, radar);
+            reinterpret_cast<DrawSprite>(DrawRadarSprite)(icon.slot, screen[0], screen[1], 255);
+        }
+    }
 
     void CRadar::Install()
     {

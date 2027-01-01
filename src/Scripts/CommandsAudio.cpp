@@ -58,12 +58,12 @@ namespace stories
     }
 
     void CCutsceneMgr::ShowBigMessage(unsigned style, const std::string& text, unsigned duration,
-                                      std::optional<int> number, int secondNumber)
+                                      std::optional<int> number, int secondNumber, int thirdNumber)
     {
         const char* message = RetainText(text);
         if (number)
             reinterpret_cast<void(__cdecl*)(const char*, unsigned, int, int, int, int, int, int, int)>(
-                sa::addr::AddBigMessageWithNumber)(message, duration, style, *number, secondNumber, -1, -1, -1, -1);
+                sa::addr::AddBigMessageWithNumber)(message, duration, style, *number, secondNumber, thirdNumber, -1, -1, -1);
         else
             reinterpret_cast<void(__cdecl*)(const char*, unsigned, int)>(sa::addr::AddBigMessage)(message, duration,
                                                                                                   style);
@@ -81,14 +81,14 @@ namespace stories
         if (owner != extra.owner)
         {
             // Standalone announcements such as race countdowns.
-            ShowBigMessage(BigStyles - 1, extra.text, extra.duration, extra.number, extra.secondNumber);
+            ShowBigMessage(BigStyles - 1, extra.text, extra.duration, extra.number, extra.secondNumber, extra.thirdNumber);
             return;
         }
         const char* reason = RetainText(extra.text);
         if (extra.number)
             reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, int, int, int, int, int, int,
                                             bool)>(sa::addr::AddMessageJumpQWithNumber)(
-                reason, extra.duration, 1, *extra.number, extra.secondNumber, -1, -1, -1, -1, false);
+                reason, extra.duration, 1, *extra.number, extra.secondNumber, extra.thirdNumber, -1, -1, -1, false);
         else
             reinterpret_cast<void(__cdecl*)(const char*, unsigned, unsigned short, bool)>(
                 sa::addr::AddMessageJump)(reason, extra.duration, 1, false);
@@ -243,6 +243,22 @@ namespace stories
         case scm::eOperation::RemoveSound:
             m_Sounds.erase(h);
             break;
+        case scm::eOperation::PoliceRadioMessage:
+        {
+            // 0x229240 -> 0x2A20D8 -> 0x22D378. Leave room for a whole
+            // report. The PS2 end marker is not a playable sample.
+            if (m_nAudioMode == 2 || m_PoliceQueue.size() > 50)
+                break;
+            const auto report = m_World.m_Zones.PoliceReport({a[0].AsFloat(), a[1].AsFloat(), a[2].AsFloat()});
+            if (!report.empty() && m_PoliceSamples.empty())
+                IndexMissionSpeech();
+            for (auto sample : report)
+                if (!m_PoliceSamples.contains(sample))
+                    return false;
+            m_PoliceQueue.insert(m_PoliceQueue.end(), report.begin(), report.end());
+            m_World.m_Scripts.m_Log << "POLICE RADIO queued=" << report.size() << '\n';
+            break;
+        }
         case scm::eOperation::AddOneOffSound:
         {
             const int sound = a.at(3).AsInt();
@@ -299,20 +315,36 @@ namespace stories
         case scm::eOperation::UnknownCommandVcs02aa:
             // The entire SLUS handler at 0x366DC8 is jr ra / move v0, zero.
             return a.empty();
+        case scm::eOperation::LoadEndOfGameTune:
         case scm::eOperation::PlayEndOfGameTune:
+        {
+            const bool preload = d.operation == scm::eOperation::LoadEndOfGameTune;
+            const bool liberty = m_World.IsLcs();
+            const char* track = liberty ? "music/finale.vb" : "THEME.wav";
             try
             {
-                m_EndGameTune.Load(ResourcePath("AUDIO") / "THEME.wav");
-                m_EndGameTune.Play(0, true);
+                if (liberty)
+                {
+                    if (preload || !m_EndGameTune.m_Device || m_EndGameTune.m_bPlayed)
+                        m_EndGameTune.LoadStereo(
+                            install::DecodeStereoStream(install::SmallFile(ResourcePath("AUDIO") / track)), 32000);
+                }
+                else
+                    m_EndGameTune.Load(ResourcePath("AUDIO") / track);
+                if (!preload)
+                    m_EndGameTune.Play(0, true);
             }
             catch (const std::runtime_error& e)
             {
                 m_EndGameTune.Close();
-                m_World.m_Scripts.m_RejectReason = std::string("THEME.wav ") + e.what();
+                m_World.m_Scripts.m_RejectReason = std::string(track) + " " + e.what();
                 return false;
             }
-            m_World.m_Scripts.m_Log << "END_TUNE start stream=109 duration=" << m_EndGameTune.GetLength() << "\n";
+            m_World.m_Scripts.m_Log << "END_TUNE " << (preload ? "loaded" : "start")
+                                    << (liberty ? " stream=FINALE" : " stream=109")
+                                    << " duration=" << m_EndGameTune.GetLength() << "\n";
             break;
+        }
         case scm::eOperation::StopEndOfGameTune:
             m_EndGameTune.Close();
             m_EndGameTune.m_Bytes.clear();
@@ -320,7 +352,8 @@ namespace stories
             m_World.m_Scripts.m_Log << "END_TUNE stop\n";
             break;
         case scm::eOperation::StartCredits:
-            if (!m_World.m_Hud.StartCredits(h))
+            // LCS stores all sections in CRED01, selected by the title rather than the group parameter.
+            if (!m_World.m_Hud.StartCredits(m_World.IsLcs() ? 0 : h))
                 return false;
             m_World.m_Scripts.m_Log << "CREDITS start section=" << h
                                     << " lines=" << m_World.m_Hud.m_Credits.Lines().size() << "\n"
@@ -366,12 +399,23 @@ namespace stories
         case scm::eOperation::PrintBigQ:
         case scm::eOperation::PrintWithNumberBig:
         case scm::eOperation::PrintWith2NumbersBig:
+        case scm::eOperation::PrintWith3NumbersBig:
         {
             // Contact threads can display a title before the mission segment starts.
-            const auto it = m_Messages.find(a[0].val.str);
+            const auto& key = a[0].val.str;
+            const auto it = m_Messages.find(key);
             const unsigned style = unsigned(a.back().AsInt()) - 1;
-            if (it == m_Messages.end() || style > BigStyles)
+            if (style > BigStyles || a[0].ptr == &m_World.m_Scripts.m_VM.m_Invalid)
                 return false;
+            // SLUS-21590 0x3DA844..0x3DA878 passes the GXT result to the
+            // title queue even on a miss. The lookup at 0x3FA310 returns
+            // an empty string in that case. Preserve the style and duration.
+            const bool absent = it == m_Messages.end();
+            if (absent && (!m_World.IsVcs() || d.operation != scm::eOperation::PrintBig || key.empty()))
+                return false;
+            const std::string empty;
+            const auto& text = absent ? empty : it->second;
+            const auto& plain = absent ? empty : m_GameText.at(key);
             unsigned duration = unsigned(a[a.size() - 2].AsInt());
             // SLUS 0x3AF648 and 0x3B0630 override these three style durations.
             if (m_World.IsVcs() && (style < 2 || style == 6))
@@ -379,27 +423,30 @@ namespace stories
             std::optional<int> number;
             if (a.size() >= 4)
                 number = a[1].AsInt();
-            const int secondNumber = a.size() == 5 ? a[2].AsInt() : -1;
+            const int secondNumber = a.size() >= 5 ? a[2].AsInt() : -1;
+            const int thirdNumber = a.size() == 6 ? a[3].AsInt() : -1;
             if (d.operation == scm::eOperation::PrintBigQ)
             {
                 // The standalone eighth channel shares the last native queue.
                 reinterpret_cast<void(__cdecl*)(const char*, unsigned, int)>(sa::addr::AddBigMessageQ)(
-                    RetainText(it->second), duration, std::min(style, BigStyles - 1));
+                    RetainText(text), duration, std::min(style, BigStyles - 1));
             }
             else if (style == BigStyles)
-                m_ExtraMessage = tExtraMessage{t.m_nOwnerId, it->second, duration, number, secondNumber};
+                m_ExtraMessage = tExtraMessage{t.m_nOwnerId, text, duration, number, secondNumber, thirdNumber};
             else
             {
                 // Both Stories GXT banks use the uncoloured generic failure label.
                 // Preserve the localized wording and use SA's CFont red token.
-                const bool failure = it->first == "M_FAIL";
+                const bool failure = !absent && key == "M_FAIL";
                 if (failure)
                     m_FailureTitleOwner = t.m_nOwnerId;
-                ShowBigMessage(style, failure ? "~r~" + m_GameText.at(it->first) : it->second, duration, number,
-                               secondNumber);
+                ShowBigMessage(style, failure ? "~r~" + plain : text, duration, number, secondNumber, thirdNumber);
             }
-            m_World.m_Scripts.m_Log << "MESSAGE " << it->first << " " << m_GameText.at(it->first) << "\n"
-                                    << std::flush;
+            if (absent)
+                m_World.m_Scripts.m_Log << "GXT empty title key=" << key << " style=" << style
+                                        << " duration=" << duration << "\n" << std::flush;
+            else
+                m_World.m_Scripts.m_Log << "MESSAGE " << key << " " << plain << "\n" << std::flush;
             break;
         }
         case scm::eOperation::GetLengthOfTextEntry:
@@ -794,6 +841,16 @@ namespace stories
             break;
         }
         case scm::eOperation::PlayMissionAudio:
+            if (m_World.IsLcs())
+            {
+                if (h < 1 || h > 4)
+                    return false;
+                // LCS PlayLoadedMissionAudio only arms a loaded, stopped slot.
+                // A repeated request must not rescale or requeue live PCM.
+                const auto slot = m_Slots.find(h);
+                if (slot == m_Slots.end() || !slot->second.m_Device || slot->second.m_bPlayed)
+                    break;
+            }
             if (!m_Names.contains(h))
                 return false;
             if (m_RetainedSlots.contains(h) && m_Slots[h].Done())

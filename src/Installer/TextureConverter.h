@@ -5,6 +5,8 @@ namespace stories::install
     Bytes Raster(View data, size_t header, unsigned expected, unsigned height = 0);
     inline constexpr unsigned SplashCount = 12;
     Bytes GameTextMetrics(View game);
+    inline constexpr char LibertyWeaponHud[] = ".install/source/weapon-hud-v1.txd";
+    Bytes ConvertLibertyWeaponHud(CISOReader& disc);
     Bytes Splash(CISOReader& disc, unsigned index = 0);
     void Append(Bytes& out, View part);
     void Number(Bytes& out, u32 value, unsigned length = 4);

@@ -150,6 +150,36 @@ namespace stories::save
         return dir / ((game == eStory::VCS ? "GTAVCSsf" : "GTALCSsf") + std::to_string(slot) + ".b");
     }
 
+    fs::path LoadPath(const fs::path& local, const fs::path& lab, int slot, eStory game)
+    {
+        auto own = Path(local, slot, game);
+        Safe(own);
+        if (fs::exists(own))
+            return own;
+        // Additional Play windows can read their title's primary progress.
+        // Neither the save nor delete transaction ever calls this resolver.
+        const auto primary = lab / (game == eStory::VCS ? "vcs-play" : "lcs-play");
+        for (const auto& root : {primary, lab})
+        {
+            const auto dir = root / "userfiles";
+            if (local == dir)
+                continue;
+            auto regular = [](const fs::path& path)
+            {
+                const auto attr = GetFileAttributesW(path.c_str());
+                return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) &&
+                       !(attr & FILE_ATTRIBUTE_REPARSE_POINT);
+            };
+            if (!regular(root) || !regular(dir))
+                continue;
+            auto candidate = Path(dir, slot, game);
+            Safe(candidate);
+            if (fs::exists(candidate))
+                return candidate;
+        }
+        return own;
+    }
+
     void Safe(const fs::path& p)
     {
         auto attr = GetFileAttributesW(p.c_str());
@@ -178,7 +208,41 @@ namespace stories::save
     // Optional title-specific blocks precede the SCM variable count. Each versioned
     // tag exceeds every valid count, so existing saves remain unambiguous.
     static constexpr u32 FerryBlock = 0x31595246;
+    static constexpr u32 ImportBlock = 0x31504D49; // IMP1
+    static constexpr u32 LibertyActivityBlock = 0x3141434C; // LCA1
     static constexpr u32 ActivityBlock = 0x31544341; // ACT1
+
+    static constexpr u32 MapBlipBlock = 0x31504C42; // BLP1
+
+    static void SerialiseBlips(C_PcSave& file, CScriptMarkers::tMapBlips& blips)
+    {
+        for (auto& group : blips.groups)
+        {
+            const auto count = file.GetLength(group.size(), CScriptMarkers::tMapBlips::Capacity);
+            if (file.reading)
+                group.resize(count);
+            for (auto& point : group)
+                file.SerialiseFields(point[0], point[1]);
+        }
+    }
+
+    static void SerialiseLibertyActivities(C_PcSave& file, CPedSaveStructure& p)
+    {
+        auto& a = p.activities;
+        auto& l = a.liberty;
+        file.SerialiseFields(p.maxHealth, p.maxArmour, a.livesSaved, a.criminalsCaught, a.firesExtinguished,
+                             a.ambulance, a.vigilante, a.fire, a.facePlant);
+        Require(p.maxHealth && p.maxArmour, "Invalid LCS player limits");
+        file.SerialiseFields(l.cars, l.bikes, l.carMoney, l.bikeMoney, l.trashMoney, l.guardianPasses, l.justice,
+                             l.slashMoney, l.slashKills, l.pizzas, l.noodles, l.tourists, l.tourMoney, l.scrapyard,
+                             l.mayhem, l.scooter, l.wichita, l.trainLeft, l.faggio, l.triad, l.slashLevel, l.air);
+        for (size_t i = 0; i < l.guardian.size(); ++i)
+            file.SerialiseFields(l.guardian[i], l.banditLaps[i], l.banditPositions[i]);
+        for (size_t i = 0; i < l.street.size(); ++i)
+            file.SerialiseFields(l.street[i].time, l.street[i].lap, l.streetPositions[i]);
+        for (auto& course : l.dirt)
+            file.SerialiseFields(course.time, course.lap);
+    }
 
     static void SerialiseActivities(C_PcSave& file, CPedSaveStructure& player)
     {
@@ -233,10 +297,29 @@ namespace stories::save
             out.SerialiseFields(marker);
             SerialiseActivities(out, player);
         }
+        if (vm.m_Image.Profile().story == eStory::VCS && player.mapBlips != CScriptMarkers::tMapBlips{})
+        {
+            u32 marker = MapBlipBlock;
+            out.SerialiseFields(marker);
+            SerialiseBlips(out, player.mapBlips);
+        }
         if (vm.m_Image.Profile().story == eStory::LCS && player.ferryEnabled)
         {
             u32 marker = FerryBlock;
             out.SerialiseFields(marker, player.ferryClock);
+        }
+        if (vm.m_Image.Profile().story == eStory::LCS && player.collectedImports)
+        {
+            Require(player.collectedImports <= 0xffff, "Invalid LCS import slots");
+            u32 marker = ImportBlock;
+            out.SerialiseFields(marker, player.collectedImports);
+        }
+        if (vm.m_Image.Profile().story == eStory::LCS &&
+            (player.maxHealth != 100 || player.maxArmour != 100 || player.activities != tActivityStats{}))
+        {
+            u32 marker = LibertyActivityBlock;
+            out.SerialiseFields(marker);
+            SerialiseLibertyActivities(out, player);
         }
         out.SerialiseScripts(vm);
         length = u32(out.pos - sizeOffset - sizeof length);
@@ -276,6 +359,33 @@ namespace stories::save
                 s.SerialiseFields(marker, p.ferryClock);
                 Require(p.ferryClock < 0x40000, "Invalid ferry clock");
                 p.ferryEnabled = true;
+            }
+        }
+        if (s.bytes.size() - s.pos >= sizeof(u32))
+        {
+            u32 marker;
+            std::memcpy(&marker, s.bytes.data() + s.pos, sizeof(marker));
+            if (marker == ImportBlock)
+            {
+                Require(profile.story == eStory::LCS, "LCS imports in another title");
+                s.SerialiseFields(marker, p.collectedImports);
+                Require(p.collectedImports <= 0xffff, "Invalid LCS import slots");
+            }
+            else if (marker == MapBlipBlock)
+            {
+                Require(profile.story == eStory::VCS, "VCS map blips in another title");
+                s.SerialiseFields(marker);
+                SerialiseBlips(s, p.mapBlips);
+            }
+        }
+        if (profile.story == eStory::LCS && s.bytes.size() - s.pos >= sizeof(u32))
+        {
+            u32 marker;
+            std::memcpy(&marker, s.bytes.data() + s.pos, sizeof(marker));
+            if (marker == LibertyActivityBlock)
+            {
+                s.SerialiseFields(marker);
+                SerialiseLibertyActivities(s, p);
             }
         }
         Require(profile.story == eStory::LCS || p.station <= 9, "invalid VCS station");

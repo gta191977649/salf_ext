@@ -64,7 +64,9 @@ namespace stories
         std::array<std::array<u8, 4>, 10> m_Colours{};
         std::array<std::array<int, 4>, 10> m_SavedGangs{};
         std::array<u8, 10> m_SavedCops{};
-        bool m_bBound = false, m_bSavedPlane = false;
+        bool m_bBound = false;
+        void BindGangs();
+        bool ApplyGangWeapons(int gang, int first, int second, bool liberty);
         std::map<std::string, std::string> m_AreaLabels;
         const char* m_pAreaLabel = nullptr;
         std::vector<std::pair<CVector, CVector>> m_Crossings;
@@ -87,6 +89,7 @@ namespace stories
             m_nLevel = Level(p);
         }
         bool InZone(const std::string& label, CVector position) const;
+        std::vector<unsigned> PoliceReport(CVector position) const;
         int Level() const
         {
             return m_nLevel;

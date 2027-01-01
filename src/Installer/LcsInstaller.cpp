@@ -1,4 +1,5 @@
 #include "Installer/LcsInstaller.h"
+#include "Installer/BuildingConverter.h"
 #include "Installer/DiscConversion.h"
 #include "Installer/RuntimeFiles.h"
 #include "Installer/VehicleConverter.h"
@@ -25,9 +26,12 @@ namespace stories::install
             const bool runtime12 = digest == "76e029af5988aa4c003fe3f1b6e7717bd4d6e4da7ae50875b79663f04487dfb4";
             const bool runtime13 = digest == "d07666a5236861e24f64a8def5672e05df392fe8db14e3f2c5557a91858e0c5b";
             const bool runtime14 = digest == "85c8e3f62a9fa5abc6f3aceab5b75d25c8e93f7be105539b7cfe345765399551";
-            const bool current = digest == "2629f579408f0b4bff9a832bc101c314920255eeee0035b6ae3dca73e50bf656";
-            Require(current || (allowPrevious && (runtime11 || runtime12 || runtime13 || runtime14)),
-                    "LCS inventory does not match this converter");
+            const bool runtime15 = digest == "2629f579408f0b4bff9a832bc101c314920255eeee0035b6ae3dca73e50bf656";
+            const bool runtime16 = digest == "0438d606fd5b935f415502f37ffc23a5f8d41d148025fa48f54d60d7232c2cec";
+            const bool current = digest == "a4e9363a20f6022c2af13bea749f39f3cc49439845a4c5d0209dbf58a663ddb4";
+            Require(current || (allowPrevious &&
+                                (runtime11 || runtime12 || runtime13 || runtime14 || runtime15 || runtime16)),
+                    "LCS inventory does not match this converter: " + digest);
             std::istringstream input(std::string(bytes.begin(), bytes.end()));
             std::string line;
             Require(std::getline(input, line) && line == LcsRevision, "Outdated LCS installation");
@@ -36,8 +40,8 @@ namespace stories::install
             const std::set<std::string> groups{
                 "tables", "models2", "world", "animation", "textures", "audio",
                 runtime11 ? "runtime11" : runtime12 ? "runtime12" : runtime13 ? "runtime13" :
-                    runtime14 ? "runtime14" : "runtime15",
-                current ? "host9" : "host8", "pcm", "particles", "radar"};
+                    runtime14 ? "runtime14" : runtime15 ? "runtime15" : runtime16 ? "runtime16" : "runtime17",
+                current ? "host11" : runtime16 ? "host10" : runtime15 ? "host9" : "host8", "pcm", "particles", "radar"};
             while (std::getline(input, line))
             {
                 std::istringstream row(line);
@@ -253,6 +257,13 @@ namespace stories::install
         task.m_Total = 100;
         task.m_Done = 0;
         task.Report("Reading the Liberty City Stories disc");
+        {
+            const auto pairs = ExtractLibertyLods(disc);
+            std::ofstream output(decoder / "lod-pairs.txt", std::ios::binary);
+            output.write(reinterpret_cast<const char*>(pairs.data()), pairs.size());
+            output.close();
+            Require(output.good() && !pairs.empty(), "Cannot prepare LCS sector LODs");
+        }
         auto args = L"\"" + tool.wstring() + L"\" --lcs-assets \"" + source.wstring() + L"\" \"" +
                     decoder.wstring() + L"\"";
         RunDiscWorker(tool, decoder, args,

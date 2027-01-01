@@ -1,10 +1,13 @@
 #include "Core/GameResources.h"
+#include "Core/Vector.h"
+#include "Audio/SoundEffects.h"
 #include "Platform/SA/GameAudio.h"
 #include "Platform/SA/VehicleAudio.h"
 #include "Platform/SA/Host.h"
 #include "Platform/SA/Addresses.h"
 #include "Installer/SoundBank.h"
 #include "Installer/Installer.h"
+#include "Installer/PackageLocator.h"
 #include "Streaming/ModelInfo.h"
 
 namespace stories
@@ -18,7 +21,10 @@ namespace stories
         };
         // CAEStaticChannel retains the PCM address after SetAudioBuffer.
         // Keep the immutable US bank alive across restart and title switches.
-        std::array<Bytes, 2> banks;
+        std::array<Bytes, 2> banks, surfaceBanks;
+        install::tSoundBank surfaces{};
+        tCollisionSounds collision{};
+        install::tWeaponReports reports{};
 
         // CAEStaticChannel accepts signed 16-bit loop points. Halve both the
         // sample rate and frame count for long loops, preserving onset and period.
@@ -51,7 +57,10 @@ namespace stories
             }
             memcpy(bank.data(), &header, sizeof(header));
         }
+        // Both banks outlive physical channels during a title transition.
+        install::tPlayerVoices playerVoices[2];
         const Bytes* pcm = nullptr;
+        const CModelInfo* audioOwner = nullptr;
         bool liberty = false;
         install::tSoundBank sounds{};
         std::map<int, tVehicleAudio> vehicles;
@@ -82,6 +91,35 @@ namespace stories
         bool trace = false;
         using SetAudioBuffer = bool(__thiscall*)(void*, const u8*, u32, int, int, int, int);
         SetAudioBuffer original = nullptr;
+        using Service = void(__thiscall*)(void*);
+        Service selectAmbience = nullptr, ambientGunfire = nullptr;
+        using WeatherCheck = int16_t(__thiscall*)(void*, int16_t, void*);
+        WeatherCheck weatherCheck = nullptr;
+
+        int16_t __fastcall CheckWeatherLoop(void* manager, void*, int16_t event, void* entity)
+        {
+            // CAEWeatherAudioEntity starts a second SA city bed and two
+            // wind loops independently of the ambient track manager.
+            if (host::selected || host::lcsSelected)
+                return 1;
+            return weatherCheck(manager, event, entity);
+        }
+
+        void __fastcall UpdateAmbience(void* manager, void*)
+        {
+            if (!host::selected && !host::lcsSelected)
+                return selectAmbience(manager);
+            // Keep Service running so pending stops drain on a title switch.
+            const int status = static_cast<const int*>(manager)[2];
+            if (unsigned(status) < 4)
+                reinterpret_cast<Service>(0x4D6D60)(manager);
+        }
+
+        void __fastcall AmbientGunfire(void* entity, void*)
+        {
+            if (!host::selected && !host::lcsSelected)
+                ambientGunfire(entity);
+        }
 
         template <class T> T Read(const u8* p, unsigned offset)
         {
@@ -114,7 +152,9 @@ namespace stories
             return nullptr;
         }
 
-        tSample WeaponSample(const u8* audio, int id)
+        constexpr int SkipShotLayer = -2;
+
+        tSample WeaponSample(const u8* audio, int id, u8* sound)
         {
             // Shared SA shot layers are disambiguated by the firing ped's
             // active weapon (CAEPedWeaponAudioEntity::AddAudioEvent).
@@ -123,29 +163,52 @@ namespace stories
                 ped[PedActiveWeaponSlot] >= 13)
                 return {};
             const auto type = Read<int>(ped, PedWeapons + ped[PedActiveWeaponSlot] * WeaponSize);
-            if (Read<int>(ped, PedWeaponModel) < CModelBindings::ExtendedStart)
-                return {}; // An unmodified SA weapon retains its original shot.
-            // CPed::AddWeaponModel stores the actual model at 0x5E5F59.
-            // VCS weapons 34 and 37 use SA's rifle action but their own
-            // model (361) and M60 pair in the SLUS event switch.
-            if (type == 31 && (id == 3 || id == 4) && Read<int>(ped, PedWeaponModel) == active->GetModelId(361))
-                return {196 + (id == 4)};
-            // SLUS-21590 event 0x37. Only substitute the matching main
-            // samples. Preserve SA positional, tail and dry-fire layers.
-            struct tShot
+            if (type < 22 || type > 34)
+                return {};
+            const auto actor = reinterpret_cast<int(__cdecl*)(const void*)>(GetPedReference)(ped);
+            const auto binding = active->m_Elements.Source({eElement::Weapon, actor, ped[PedActiveWeaponSlot]}, type);
+            const int model = Read<int>(ped, PedWeaponModel);
+            if (!binding && model < CModelBindings::ExtendedStart)
+                return {};
+            // Prefer the live element, including a holstered drive-by. The
+            // model disambiguates M60 and M4 on an unbound pickup.
+            int source = binding ? *binding : active->WeaponSource(actor, type, ped[PedActiveWeaponSlot]);
+            if (source < 0 && type == 31)
+                source = model == active->WeaponVisual(liberty ? 32 : 34) ? (liberty ? 32 : 34) : (liberty ? 26 : 28);
+            const unsigned row = unsigned(source - (liberty ? 16 : 18));
+            if (row >= reports.size() || !reports[row].rate)
+                return {};
+            // US SA PlayGunSounds supplies the layer roles. Source IDs and
+            // pitches come from the title's PS2 weapon dispatch.
+            const auto& report = reports[row];
+            switch (id)
             {
-                int weapon, left, right, sample;
-            };
-            static constexpr tShot shots[] = {{22, 6, 7, 91},    {24, 6, 7, 233},   {25, 21, 22, 263},
-                                              {26, 21, 22, 263}, {27, 21, 22, 263}, {28, 0, 1, 285},
-                                              {29, 17, 18, 213}, {30, 3, 4, 249},   {31, 3, 4, 249},
-                                              {32, 0, 1, 273},   {33, 26, 27, 261}, {34, 26, 27, 261}};
-            for (const auto& shot : shots)
-                if (shot.weapon == type && (id == shot.left || id == shot.right))
-                    return {shot.sample + (id == shot.right)};
-            if (type == 23 && id == 24)
-                return {273};
-            return {};
+            case 2:
+                if (row == 6)
+                    return {report.left + 2}; // TEC tail
+                return row == 7 ? tSample{report.left - 1} : tSample{SkipShotLayer};
+            case 5:
+                return row == 10 || row == 11 ? tSample{report.left + 2} : tSample{SkipShotLayer};
+            case 23:
+                return row == 4 || (!liberty && (row == 3 || row == 5)) ? tSample{report.left + 2}
+                                                                         : tSample{SkipShotLayer};
+            case 8: case 29: case 30: case 33: case 52: case 53:
+            case 73: case 74: case 76: case 77:
+                // Do not mix SA trigger, bass and unmatched echo over a full
+                // PS2 attack. Standalone dry fire has a separate call site.
+                return {SkipShotLayer};
+            }
+            const bool right = id == 1 || id == 4 || id == 7 || id == 18 || id == 22 || id == 25 || id == 27;
+            const int index = report.left + int(right);
+            if (unsigned(index) >= sounds.count)
+                return {};
+            // All stereo and positional layers in this dispatch share one
+            // offset. Leave the game's random stream untouched.
+            const u32 seed = (*reinterpret_cast<const u32*>(TimeInMilliseconds) + u32(actor)) * 2654435761u;
+            const int shift = int((seed >> 8) % (2u * report.spread + 1)) - report.spread;
+            const float speed = float(report.rate + shift) / sounds.entries[index].rate;
+            memcpy(sound + 0x1c, &speed, sizeof(speed));
+            return {index};
         }
 
         // The weapon slot can change between a fire event and the next
@@ -161,6 +224,158 @@ namespace stories
         std::array<tShotVoice, 300> shots{};
         using RequestSound = u8*(__thiscall*)(void*, u8*);
         RequestSound request = nullptr;
+        using PositionSound = void(__thiscall*)(u8*, CVector);
+        PositionSound positionSound = nullptr;
+
+        // SA US 0x506EB0 passes damage intensity divided by contact mass
+        // and often passes 1 for relative speed. Stories uses the impulse
+        // and the larger of squared linear and angular speed differences.
+        struct tContact
+        {
+            float impulse, speedSquared;
+            unsigned surface, vehicleSurface;
+            int carFamily, carVolume;
+        };
+        const tContact* contact = nullptr;
+
+        float Squared(CVector v)
+        {
+            return v.x * v.x + v.y * v.y + v.z * v.z;
+        }
+
+        float ContactMass(const u8* body, CVector point, const CVector* normal)
+        {
+            const float mass = Read<float>(body, PhysicalMass), turn = Read<float>(body, PhysicalTurnMass);
+            const auto matrix = Read<const u8*>(body, PlaceableMatrix);
+            if (!matrix || !normal || turn <= 0.f || mass <= 0.f)
+                return mass;
+            const auto centre = Read<CVector>(body, 0xA4);
+            const auto arm = point - Read<CVector>(matrix, MatrixPosition) - Read<CVector>(matrix, 0) * centre.x -
+                             Read<CVector>(matrix, 16) * centre.y - Read<CVector>(matrix, MatrixUp) * centre.z;
+            const auto n = *normal;
+            const CVector torque{arm.y * n.z - arm.z * n.y, arm.z * n.x - arm.x * n.z, arm.x * n.y - arm.y * n.x};
+            return 1.f / (Squared(torque) / turn + 1.f / mass);
+        }
+
+        void __fastcall ReportContact(void* entity, void*, const u8* a, const u8* b, u8 sa, u8 sb,
+                                      const CVector& point, const CVector* normal, float force, float velocity,
+                                      bool once, bool loop)
+        {
+            using Report = void(__thiscall*)(void*, const u8*, const u8*, u8, u8, const CVector&, const CVector*,
+                                             float, float, bool, bool);
+            const auto type = [](const u8* p) { return p ? p[EntityTypeOffset] & 7 : 0; };
+            const auto physical = [&](const u8* p) { return type(p) >= 2 && type(p) <= 4; };
+            const auto previous = contact;
+            contact = nullptr;
+            tContact current{};
+            if (active && host::booted && (liberty ? host::lcsSelected : host::selected) && surfaces.count &&
+                (type(a) == 2 || type(b) == 2))
+            {
+                const auto difference = [&](unsigned offset)
+                {
+                    const auto speed = [&](const u8* p) { return physical(p) ? Read<CVector>(p, offset) : CVector{}; };
+                    return Squared(speed(a) - speed(b));
+                };
+                current.speedSquared = std::max(difference(MoveSpeedOffset), difference(TurnSpeedOffset));
+                current.surface = type(a) == 2 ? sb : sa;
+                current.vehicleSurface = type(a) == 2 ? sa : sb;
+                current.impulse = force * ContactMass(physical(a) ? a : b, point, normal);
+                current.carFamily = CSoundEffects::VehicleImpact(current.impulse, current.surface == 62, current.carVolume);
+                contact = &current;
+                // A grazing contact can have no audible impact to put in
+                // the host's collision list. Start its loop independently.
+                if (!once && !current.carVolume && current.speedSquared > 0.0016f && current.surface != 62)
+                    loop = true;
+            }
+            reinterpret_cast<Report>(0x4DBA10)(entity, a, b, sa, sb, point, normal, force, velocity, once, loop);
+            contact = previous;
+        }
+
+        float CollisionVolume(int volume)
+        {
+            // Keep SA's AE_GENERAL_COLLISION mix bus and scale the linear PS2 levels relative to a full impact.
+            return (*reinterpret_cast<const int8_t**>(0xBD00F8))[116] + 20.f * std::log10(volume / 40.f);
+        }
+
+        bool SetScrape(u8* sound, bool starting)
+        {
+            const auto scrape = CSoundEffects::Scrape(liberty, contact->surface, contact->speedSquared, starting);
+            if (!scrape.volume || (!starting && Read<int16_t>(sound, 2) != scrape.sound))
+                return false;
+            const int index = CSoundEffects::Resolve(liberty, 2, scrape.sound, collision);
+            if (unsigned(index) >= sounds.count)
+                return false;
+            const float speed = float(scrape.frequency) / sounds.entries[index].rate;
+            const float volume = CollisionVolume(scrape.volume);
+            const int16_t id = int16_t(scrape.sound);
+            memcpy(sound + 2, &id, sizeof(id));
+            memcpy(sound + 0x14, &volume, sizeof(volume));
+            memcpy(sound + 0x1C, &speed, sizeof(speed));
+            if (trace && reported.insert(300000 + 10 * id + starting + 2 * (contact->speedSquared >= .09f)).second)
+                host::LogLine("SFX scrape title=%s start=%d surface=%u sample=%d hz=%d volume=%d",
+                              liberty ? "LCS" : "VCS", starting, contact->surface, index, scrape.frequency, scrape.volume);
+            return true;
+        }
+
+        void __fastcall PositionScrape(u8* sound, void*, CVector point)
+        {
+            positionSound(sound, point);
+            // StopSound preserves the completion callback which releases
+            // the pair before a new material starts on the next report.
+            if (contact && !SetScrape(sound, false))
+            {
+                if (trace && reported.insert(303000 + Read<int16_t>(sound, 2)).second)
+                    host::LogLine("SFX scrape stop title=%s sound=%d speed2=%g", liberty ? "LCS" : "VCS",
+                                  Read<int16_t>(sound, 2), contact->speedSquared);
+                reinterpret_cast<Service>(0x4EF1C0)(sound);
+            }
+        }
+
+        u8* __fastcall RequestContact(void* manager, void*, u8* sound)
+        {
+            if (!contact || Read<int16_t>(sound, 0) != 2)
+                return request(manager, sound);
+            int16_t id = Read<int16_t>(sound, 2);
+            if (id >= 4)
+            {
+                // SA's percentage start skips the transient in Stories PCM.
+                // Choose the car family before the virtual clock is assigned.
+                // SA can substitute rubber for the underside of a car on
+                // a building. Keep genuine wheelbase and tyre hits distinct.
+                const bool underside = id == 60 && contact->vehicleSurface == 63 &&
+                                       contact->surface != 60 && contact->surface != 67;
+                int volume = -1;
+                if ((id >= 20 && id <= 28) || underside)
+                {
+                    const int family = contact->carFamily;
+                    volume = contact->carVolume;
+                    id = int16_t(family + (id - 20) % (family == 20 ? 5 : 4));
+                    memcpy(sound + 2, &id, sizeof(id));
+                }
+                else if (id == 34)
+                    volume = int(40.f * std::clamp((contact->impulse - 10.f) / 50.f, 0.f, 1.f));
+                if (volume)
+                {
+                    if (volume > 0)
+                    {
+                        const float level = CollisionVolume(volume);
+                        memcpy(sound + 0x14, &level, sizeof(level));
+                    }
+                    const float variance = 1.f / 16.f;
+                    memcpy(sound + 0x20, &variance, sizeof(variance));
+                    sound[0x56] &= ~0x20;
+                    sound[0x5C] = sound[0x5D] = 0;
+                    if (trace && volume > 0 && reported.insert(301000 + id).second)
+                        host::LogLine("SFX impact title=%s impulse=%.2f sound=%d volume=%d",
+                                      liberty ? "LCS" : "VCS", contact->impulse, id, volume);
+                    return request(manager, sound);
+                }
+            }
+            else if (SetScrape(sound, true))
+                return request(manager, sound);
+            reinterpret_cast<Service>(0x4EF1A0)(sound);
+            return nullptr;
+        }
 
         size_t VoiceIndex(const u8* voice)
         {
@@ -170,15 +385,22 @@ namespace stories
 
         u8* __fastcall RequestShot(void* manager, void*, u8* sound)
         {
-            auto voice = request(manager, sound);
-            if (!active || !host::selected || !host::booted || !voice)
-                return voice;
-            const auto index = VoiceIndex(voice);
-            const auto owner = Read<const u8*>(voice, 4);
-            const auto id = Read<int16_t>(voice, 2);
-            if (index < shots.size() && owner && Read<int16_t>(voice, 0) == 5)
+            if (!active || !(liberty ? host::lcsSelected : host::selected) || !host::booted ||
+                Read<int16_t>(sound, 0) != 5)
+                return request(manager, sound);
+            const auto owner = Read<const u8*>(sound, 4);
+            const auto id = Read<int16_t>(sound, 2);
+            const auto sample = owner ? WeaponSample(owner, id, sound) : tSample{};
+            if (sample.index == SkipShotLayer)
             {
-                const auto sample = WeaponSample(owner, id);
+                // Match RequestNewSound's cleanup of the stack CAESound.
+                reinterpret_cast<void(__thiscall*)(u8*)>(0x4EF1A0)(sound);
+                return nullptr;
+            }
+            auto voice = request(manager, sound);
+            const auto index = VoiceIndex(voice);
+            if (index < shots.size())
+            {
                 shots[index] = {owner, id, Read<float>(voice, 0x1C), sample};
                 if (trace)
                     host::LogLine("SFX queued voice=%u layer=%d sample=%d speed=%g", unsigned(index), id,
@@ -187,27 +409,54 @@ namespace stories
             return voice;
         }
 
-        tSample Replacement(void* channel, int id, int slot)
+        int FeetBank()
         {
-            auto voice = PlayingSound(channel, id, slot);
-            auto audio = voice ? Read<const u8*>(voice, 4) : nullptr;
-            if (!audio)
-                return {};
-            if (const int sample = CVehicleAudio::Sample(voice); sample >= 0)
-                return {sample};
-            if (slot == 5)
+            // The player bank is streamed into slot 30 on a surface change.
+            auto hardware = reinterpret_cast<u8*>(0xB5F8B8);
+            using Loaded = bool(__thiscall*)(void*, int, int);
+            for (int bank = 1; bank <= 6; ++bank)
+                if (reinterpret_cast<Loaded>(0x4D88C0)(hardware, bank, 30))
+                    return bank;
+            return 0;
+        }
+
+        tSample SharedEffect(const u8* voice, int id, int slot)
+        {
+            if (slot == 5 && voice)
             {
-                if (liberty)
-                    return {};
-                auto i = VoiceIndex(voice);
+                const auto i = VoiceIndex(voice);
                 if (i < shots.size())
                 {
                     const auto& shot = shots[i];
-                    if (shot.entity == audio && shot.id == id && shot.speed == Read<float>(voice, 0x1C))
+                    if (shot.sample.index >= 0 && shot.entity == Read<const u8*>(voice, 4) &&
+                        shot.id == id && shot.speed == Read<float>(voice, 0x1C))
                         return shot.sample;
                 }
+            }
+            // The same variant must be used for the virtual clock and physical buffer.
+            const auto seed = slot == 2 && voice ? unsigned(VoiceIndex(voice)) : 0u;
+            const auto index = CSoundEffects::Resolve(liberty, slot, id, collision, slot == 30 ? FeetBank() : 0, seed);
+            if (index >= CSoundEffects::SurfaceBase && !surfaces.count)
+            {
+                if (slot == 30)
+                    return {(liberty ? 177 : 157) + id % 5};
+                if (slot == 32)
+                    return {liberty ? 286 : 267};
                 return {};
             }
+            return {index};
+        }
+
+        tSample VehicleEffect(const u8* voice, int id, int slot)
+        {
+            if (!voice || slot < 7 || (slot > 19 && slot != 40))
+                return {};
+            // Engine carriers use the same ID as one of the bike skid loops.
+            if (const int sample = CVehicleAudio::Sample(voice); sample >= 0)
+                return {sample};
+            const auto audio = Read<const u8*>(voice, 4);
+            if (!audio)
+                return {};
             const auto car = Read<const u8*>(audio, 4);
             if (!car || uintptr_t(car) + 0x138 != uintptr_t(audio))
                 return {};
@@ -241,10 +490,6 @@ namespace stories
                                   liberty ? "LCS" : "VCS", source, opening ? "open" : "close", v.door, index);
                     return {index};
                 }
-                if (id == 0 || id == 1 || id == 24 || id == 25)
-                    return {liberty ? 279 : 260};
-                if (id >= 6 && id <= 9)
-                    return {liberty ? 195 : 175};
                 if (Read<int>(car, VehicleSubType) == 4)
                 {
                     if (id == 16 || id == 17)
@@ -329,57 +574,232 @@ namespace stories
             return {};
         }
 
+        install::ePlayerVoice PlayerVoice(int context)
+        {
+            using enum install::ePlayerVoice;
+            // US CAEPedSpeechAudioEntity global contexts, before voice-specific remapping.
+            if (context == 15)
+                return Busted;
+            if (context == 38 || context == 44)
+                return Chased;
+            if (context == 29 || context == 34 || context == 36 || (context >= 66 && context <= 68))
+                return Crash;
+            if (context == 89)
+                return Fight;
+            if (context >= 118 && context <= 120)
+                return Jacked;
+            if (context >= 121 && context <= 124)
+                return Jacking;
+            if (context == 172)
+                return Cash;
+            if (context == 176)
+                return PullGun;
+            if (context >= 182 && context <= 187)
+                return Shoot;
+            if ((context >= 341 && context <= 343) || context == 357)
+                return Death;
+            if (context == 346)
+                return Fire;
+            // Only LCS has separate player ground and low-impact groups.
+            // VCS 0x1C2D08 selects the shared male impact pool.
+            if (context == 358)
+                return liberty ? Ground : Impact;
+            if (context == 344 || context == 347 || context == 348)
+                return Impact;
+            if (context == 345 || context == 349 || context == 350 || context == 354 || context == 355)
+                return liberty ? Effort : Impact;
+            return Count;
+        }
+
+        struct tSpeech
+        {
+            const install::tVoiceSample* line = nullptr;
+            int context = -1;
+            bool player = false;
+        };
+
+        tSpeech Speech(const u8* voice)
+        {
+            using enum install::ePlayerVoice;
+            const auto entity = voice ? Read<const u8*>(voice, 4) : nullptr;
+            const auto ped = entity ? Read<const u8*>(entity, 4) : nullptr;
+            // CPed::m_pedSpeech precedes m_weaponAudio by 0x100. Exclude
+            // scripted speech entities and non-ped owners sharing slots 20-25.
+            if (!ped || uintptr_t(ped) + PedWeaponAudio - 0x100 != uintptr_t(entity))
+                return {};
+            const bool player = ped == *reinterpret_cast<const u8* const*>(PlayerPed);
+            const int context = Read<int16_t>(entity, 0xB0); // US 0x4E6899
+            const bool female = Read<int16_t>(entity, 0x96) != 0; // US 0x4E5982
+            auto group = player ? PlayerVoice(context) : Count;
+            if (!player)
+            {
+                if (context >= 341 && context <= 343)
+                    group = female ? FemaleDeath : Death;
+                if (context == 344 || context == 345 || context == 348)
+                    group = female ? FemaleImpact : liberty ? MaleImpact : Impact;
+                if (context == 346)
+                    group = female ? FemaleFire : MaleFire;
+                if (context == 347)
+                    group = female ? FemalePanic : MalePanic;
+            }
+            if (group == Count)
+                return {nullptr, context, player};
+            const auto& lines = playerVoices[liberty][unsigned(group)];
+            // SA streams one line per slot. Use the speech entity's selected
+            // line and bank, which stay stable through virtualisation.
+            const auto variant = Read<uint16_t>(entity, 0xA4) + Read<uint16_t>(entity, 0xA6) + VoiceIndex(voice);
+            return {lines.empty() ? nullptr : &lines[variant % lines.size()], context, player};
+        }
+
         bool __fastcall SetBuffer(void* channel, void*, const u8* bytes, u32 size, int id, int slot, int loop,
                                   int rate)
         {
             if (!active || !pcm || !(liberty ? host::lcsSelected : host::selected) || !host::booted)
                 return original(channel, bytes, size, id, slot, loop, rate);
-            auto sample = Replacement(channel, int16_t(id), int16_t(slot));
-            if (unsigned(sample.index) >= sounds.count)
+            if (int16_t(slot) >= 20 && int16_t(slot) <= 25)
             {
-                if (trace && int16_t(slot) == 5 && reported.insert(-1 - int16_t(id)).second)
-                    host::LogLine("SFX SA weapon layer=%d", int16_t(id));
+                const auto [line, context, player] = Speech(PlayingSound(channel, int16_t(id), int16_t(slot)));
+                if (line)
+                {
+                    const bool ok = original(channel, reinterpret_cast<const u8*>(line->pcm.data()),
+                                             u32(line->pcm.size() * sizeof(short)), id, slot, -1, line->rate);
+                    if (reported.insert((player ? 10000 : 30000) + context).second)
+                        host::LogLine("SFX speech title=%s context=%d record=%u rate=%d ok=%d player=%d",
+                                      liberty ? "LCS" : "VCS", context, line->record, line->rate, ok, player);
+                    if (ok)
+                        return true;
+                }
+                if (player)
+                {
+                    // Finish unmatched CJ-only requests without letting SA play
+                    // the donor recording or leaving the speech slot occupied.
+                    static constexpr u8 silence[2048]{};
+                    if (reported.insert(20000 + context).second)
+                        host::LogLine("SFX suppressed player context=%d", context);
+                    return original(channel, silence, sizeof(silence), id, slot, -1, rate);
+                }
+            }
+            const auto bankSlot = int16_t(slot), soundId = int16_t(id);
+            const auto voice = PlayingSound(channel, soundId, bankSlot);
+            auto sample = VehicleEffect(voice, soundId, bankSlot);
+            const bool shared = sample.index < 0;
+            if (shared)
+                sample = SharedEffect(voice, soundId, bankSlot);
+            const bool auxiliary = sample.index >= CSoundEffects::SurfaceBase;
+            const auto& header = auxiliary ? surfaces : sounds;
+            const auto& buffer = auxiliary ? surfaceBanks[liberty] : *pcm;
+            const auto index = unsigned(sample.index - (auxiliary ? CSoundEffects::SurfaceBase : 0));
+            if (index >= header.count)
+            {
+                if (trace && reported.insert(-1 - int(u32(uint16_t(bankSlot)) * 65536u + uint16_t(soundId))).second)
+                    host::LogLine("SFX unmapped title=%s slot=%d sound=%d event=%d loop=%d",
+                                  liberty ? "LCS" : "VCS", bankSlot, soundId, voice ? Read<int>(voice, 12) : -1, loop);
                 return original(channel, bytes, size, id, slot, loop, rate);
             }
-            const auto& entry = sounds.entries[sample.index];
-            // The bank stores int32 loop points. SA narrows to int16 only at
-            // submission. An unused long RC loop must not reject the whole bank.
-            if (entry.loop > INT16_MAX)
-            {
-                if (reported.insert(sample.index).second)
-                    host::LogLine("SFX loop exceeds channel range sample=%d loop=%d", sample.index, entry.loop);
-                return original(channel, bytes, size, id, slot, loop, rate);
-            }
-            const auto end = unsigned(sample.index + 1) < sounds.count ? sounds.entries[sample.index + 1].offset
-                                                                       : u32(pcm->size() - sizeof(sounds));
+            const auto& entry = header.entries[index];
+            const auto end = index + 1 < header.count ? header.entries[index + 1].offset
+                                                       : u32(buffer.size() - sizeof(header));
             const auto frequency = sample.rate ? sample.rate : entry.rate;
-            const bool ok = original(channel, pcm->data() + sizeof(sounds) + entry.offset, end - entry.offset, id,
-                                     slot, entry.loop, frequency);
-            if (!ok || reported.insert(sample.index).second)
+            // A VAG can contain a loop marker even for a one-shot event.
+            const int start = shared && loop < 0 ? -1 : entry.loop;
+            if (start > INT16_MAX)
+            {
+                host::LogLine("SFX loop exceeds channel range sample=%d loop=%d", sample.index, start);
+                return original(channel, bytes, size, id, slot, loop, rate);
+            }
+            const bool ok = original(channel, buffer.data() + sizeof(header) + entry.offset, end - entry.offset, id,
+                                     slot, start, frequency);
+            if (trace && bankSlot == 2 && voice && Read<uintptr_t>(voice, 4) == AudioEngine + 0x4BC &&
+                reported.insert(302000 + soundId).second)
+                host::LogLine("SFX contact channel title=%s sound=%d sample=%d hz=%.0f loop=%d ok=%d",
+                              liberty ? "LCS" : "VCS", soundId, sample.index, frequency * Read<float>(voice, 0x1C),
+                              start, ok);
+            const int key = !trace ? sample.index : !shared ? 200000 + sample.index : 100000 + bankSlot * 1000 + soundId;
+            if (!ok || reported.insert(key).second)
                 host::LogLine("SFX PS2 slot=%d sound=%d sample=%d rate=%d bytes=%u loop=%d ok=%d title=%s",
-                              int16_t(slot), int16_t(id), sample.index, frequency, end - entry.offset, entry.loop,
+                              bankSlot, soundId, sample.index, frequency, end - entry.offset, start,
                               int(ok), liberty ? "LCS" : "VCS");
             return ok || original(channel, bytes, size, id, slot, loop, rate);
         }
     } // namespace
 
+    void CGameAudio::ServiceTimes(int16_t* lengths, int16_t* loops)
+    {
+        if (!active || !pcm || !(liberty ? host::lcsSelected : host::selected) || !host::booted)
+            return;
+        // CAESoundManager::Service (SA US 0x4F0117). Its virtual clock
+        // advances before a physical channel requests the decoded buffer.
+        for (unsigned i = 0; i < shots.size(); ++i)
+        {
+            const auto voice = reinterpret_cast<const u8*>(0xB62CB4 + 0x74 * i);
+            if (!Read<uint16_t>(voice, 0x58) || Read<int16_t>(voice, 0x68))
+                continue;
+            const auto slot = Read<int16_t>(voice, 0), id = Read<int16_t>(voice, 2);
+            if (slot >= 20 && slot <= 25)
+            {
+                if (const auto* line = Speech(voice).line)
+                {
+                    lengths[i] = int16_t(std::min<size_t>(32767, line->pcm.size() * 1000 / line->rate));
+                    loops[i] = -1;
+                }
+                continue;
+            }
+            if (slot == 17 || (slot == 19 && id == 1 && (Read<u32>(voice, 12) >> 24) == 0x63))
+                continue; // Vehicle profiles own horn rates and engine timing.
+            const auto sample = SharedEffect(voice, id, slot);
+            const bool auxiliary = sample.index >= CSoundEffects::SurfaceBase;
+            const auto& header = auxiliary ? surfaces : sounds;
+            const unsigned index = sample.index - (auxiliary ? CSoundEffects::SurfaceBase : 0);
+            if (index >= header.count)
+                continue;
+            const auto& entry = header.entries[index];
+            const auto& buffer = auxiliary ? surfaceBanks[liberty] : *pcm;
+            const auto end = index + 1 < header.count ? header.entries[index + 1].offset
+                                                       : u32(buffer.size() - sizeof(header));
+            const auto ms = [&](u32 frames) { return int16_t(std::min<uint64_t>(32767, uint64_t(frames) * 1000 / entry.rate)); };
+            lengths[i] = ms((end - entry.offset) / 2);
+            loops[i] = entry.loop >= 0 && CSoundEffects::Repeats(slot, id) ? ms(entry.loop) : -1;
+        }
+    }
+
     void CGameAudio::Install()
     {
         Require(host::Matches(VehicleAudioIndex, "\x2d\x90\x01\x00\x00"), "Unsupported SA vehicle audio index");
         host::Branch(VehicleAudioIndex, uintptr_t(&VehicleAudioLookup), 0xE8);
-        // Left/right frontend and positional layers in PlayGunSounds.
-        static constexpr uintptr_t sites[] = {0x5040FE, 0x504175, 0x50420D, 0x5042A5};
+        // Trigger, bass, stereo main pair and tails in PlayGunSounds.
+        static constexpr uintptr_t sites[] = {0x503E82, 0x503F16, 0x5040FE, 0x504175,
+                                              0x50420D, 0x5042A5, 0x5043D8, 0x50445C};
         for (auto site : sites)
             request = reinterpret_cast<RequestSound>(host::OriginalCall(site, 0x4EFB10));
         for (auto site : sites)
             host::Branch(site, uintptr_t(&RequestShot), 0xE8);
+        Require(host::Matches(ReportCollision + 6, "\xE9\x55\x4B\xFD\xFF"), "Unsupported SA collision audio");
+        for (auto site : {0x4DB3DB, 0x4DB75E})
+        {
+            host::OriginalCall(site, SoundRequest);
+            host::Branch(site, uintptr_t(&RequestContact), 0xE8);
+        }
+        positionSound = reinterpret_cast<PositionSound>(host::OriginalCall(0x4DA816, 0x4EF880));
+        host::Branch(0x4DA816, uintptr_t(&PositionScrape), 0xE8);
+        host::Branch(ReportCollision + 6, uintptr_t(&ReportContact), 0xE9);
         original = reinterpret_cast<SetAudioBuffer>(host::OriginalCall(0x4D8749, 0x4F0C40));
         host::Branch(0x4D8749, uintptr_t(&SetBuffer), 0xE8);
+        selectAmbience = reinterpret_cast<Service>(host::OriginalCall(0x4D76EF, 0x4D6E60));
+        ambientGunfire = reinterpret_cast<Service>(host::OriginalCall(0x50781E, 0x4DF210));
+        host::Branch(0x4D76EF, uintptr_t(&UpdateAmbience), 0xE8);
+        host::Branch(0x50781E, uintptr_t(&AmbientGunfire), 0xE8);
+        for (auto site : {0x50539E, 0x505482, 0x505509})
+        {
+            weatherCheck = reinterpret_cast<WeatherCheck>(host::OriginalCall(site, 0x4EF570));
+            host::Branch(site, uintptr_t(&CheckWeatherLoop), 0xE8);
+        }
         CVehicleAudio::Install();
     }
     void CGameAudio::Open(const CModelInfo& models, std::ostream& log)
     {
         CVehicleAudio::Close();
+        // Even a partial open can publish chassis mappings before the PCM bank is available.
+        audioOwner = &models;
         liberty = models.m_Elements.Game() == eStory::LCS;
         active = nullptr;
         pcm = nullptr;
@@ -389,17 +809,18 @@ namespace stories
         reported.clear();
         const auto& manifest = CGameResources::Active().m_Manifest;
         const auto root = manifest.m_Root;
+        const auto& slots = CGameResources::Active().m_Bindings.m_VehicleSlots;
+        for (const auto& [source, binding] : slots)
+        {
+            const auto [slot, donor] = binding;
+            Require(models.GetModelId(source) == slot && size_t(slot) < audioBases.size() && !audioBases[slot],
+                    "Invalid Stories vehicle audio slot");
+            const auto chassis = eChassis(models.m_Vehicles.at(slot).chassis);
+            audioBases[slot] = uint16_t(chassis == eChassis::JetSki ? 473 : donor);
+        }
         if (liberty)
         {
-            const auto& vehicles = CGameResources::Active().m_Bindings.m_LibertyVehicles;
-            for (const auto& [source, binding] : vehicles)
-            {
-                const auto [slot, donor] = binding;
-                Require(models.GetModelId(source) == slot && size_t(slot) < audioBases.size(),
-                        "Invalid LCS vehicle audio slot");
-                audioBases[slot] = uint16_t(donor);
-            }
-            log << "LCS vehicle audio bases=" << vehicles.size() << "\n";
+            log << "LCS vehicle audio bases=" << slots.size() << "\n";
             if (!fs::is_regular_file(root / install::LibertyEngines) ||
                 !fs::is_regular_file(root / install::VehicleAudio))
             {
@@ -407,6 +828,28 @@ namespace stories
                 return;
             }
         }
+        auto& voices = playerVoices[liberty];
+        if (voices.front().empty())
+        {
+            try
+            {
+                if (fs::is_regular_file(root / install::PlayerVoiceBank))
+                    voices = install::ReadPlayerVoiceBank(install::SmallFile(root / install::PlayerVoiceBank), liberty);
+                else if (const auto iso = install::CPackageLocator::Disc(root, manifest.m_Story); !iso.empty())
+                {
+                    install::CISOReader disc(iso, manifest.m_Story);
+                    voices = install::ConvertPlayerVoices(disc, liberty);
+                }
+            }
+            catch (const std::exception& e)
+            {
+                log << "SFX player voice unavailable " << e.what() << "\n";
+            }
+        }
+        unsigned records = 0;
+        for (const auto& group : voices)
+            records += group.size();
+        log << "SFX player bank=" << (liberty ? "LCS" : "VCS") << " records=" << records << "\n";
         auto& storage = banks[liberty ? 1 : 0];
         if (storage.empty())
         {
@@ -428,27 +871,42 @@ namespace stories
             FitChannelLoops(bank, sounds);
             storage = std::move(bank);
         }
+        auto& extra = surfaceBanks[liberty];
+        if (extra.empty())
+        {
+            if (fs::is_regular_file(root / install::SurfaceBank))
+                extra = install::SmallFile(root / install::SurfaceBank);
+            else if (const auto iso = install::CPackageLocator::Disc(root, manifest.m_Story); !iso.empty())
+            {
+                install::CISOReader source(iso, manifest.m_Story);
+                extra = install::ConvertSurfaceBank(source, liberty);
+            }
+        }
+        surfaces = {};
+        collision = {};
+        reports = {};
+        if (!extra.empty())
+        {
+            Require(extra.size() > sizeof(surfaces) + sizeof(collision) + sizeof(reports), "Missing surface audio");
+            memcpy(&surfaces, extra.data(), sizeof(surfaces));
+            memcpy(&collision, extra.data() + sizeof(surfaces), sizeof(collision));
+            memcpy(&reports, extra.data() + sizeof(surfaces) + sizeof(collision), sizeof(reports));
+            Require(surfaces.entries[0].offset == sizeof(collision) + sizeof(reports), "Bad sound profile size");
+            Require(surfaces.count == (liberty ? 36u : 35u), "Incorrect Stories surface bank");
+            for (unsigned i = 0; i < surfaces.count; ++i)
+            {
+                const auto& e = surfaces.entries[i];
+                const auto end = i + 1 == surfaces.count ? extra.size() - sizeof(surfaces)
+                                                         : surfaces.entries[i + 1].offset;
+                Require(e.rate && e.loop == -1 && !(e.offset % 2) && e.offset < end &&
+                            end <= extra.size() - sizeof(surfaces), "Invalid Stories surface entry");
+            }
+        }
+        log << "SFX menu and surface samples=" << surfaces.count << "\n";
         pcm = &storage;
         memcpy(&sounds, storage.data(), sizeof(sounds));
-        if (const auto bases = manifest.Find("VEHICLE_BASES"); !liberty && bases)
-        {
-            std::ifstream file(bases->absolute);
-            int source, native;
-            std::string kind;
-            unsigned count = 0;
-            while (file >> source >> native >> kind)
-            {
-                if (kind != "vehicle")
-                    continue;
-                const auto slot = models.GetModelId(source);
-                Require(slot >= CModelBindings::ExtendedStart && size_t(slot) < audioBases.size() &&
-                            !audioBases[slot] && native >= 400 && native <= 611, "Invalid vehicle audio base");
-                const auto chassis = eChassis(models.m_Vehicles.at(slot).chassis);
-                audioBases[slot] = uint16_t(chassis == eChassis::JetSki ? 473 : native);
-                ++count;
-            }
-            Require(file.eof() && count == models.m_Vehicles.size(), "Incomplete SA vehicle audio bases");
-        }
+        Require(liberty || slots.empty() || slots.size() == models.m_Vehicles.size(),
+                "Incomplete SA vehicle audio bases");
         std::ifstream input(liberty ? root / install::VehicleAudio : ResourcePath("VEHICLE_AUDIO"));
         std::ifstream doors(root / install::DoorProfiles);
         const bool hasDoors = doors.is_open();
@@ -488,11 +946,8 @@ namespace stories
         log << "Vehicle door profiles=" << (hasDoors ? vehicles.size() : 0) << "\n";
         if (liberty)
         {
-            trace = false;
-            active = &models;
             log << "LCS SFX PS2 samples=" << sounds.count << " vehicles=" << vehicles.size()
                 << " nearBanks=" << mapped << "\n";
-            return;
         }
         // PlayGunSounds returns after requesting a cold bank (0x503D48).
         // Queue SA's shared weapon layers before the first shot.
@@ -501,16 +956,30 @@ namespace stories
         using Load = void(__thiscall*)(void*, int, int);
         if (Read<void*>(hardware, 0xD98) && !reinterpret_cast<Loaded>(0x4D88C0)(hardware, 143, 5))
             reinterpret_cast<Load>(0x4D88A0)(hardware, 143, 5);
-        trace = CFileMgr::HasArgument(" -stories-smoke");
+        trace = CFileMgr::HasArgument(" -stories-smoke") || GetEnvironmentVariableA("STORIES_SFX_AUDIT", nullptr, 0);
         active = &models;
-        log << "SFX PS2 samples=" << sounds.count << " vehicles=" << vehicles.size() << "\n";
+        if (!liberty)
+            log << "SFX PS2 samples=" << sounds.count << " vehicles=" << vehicles.size() << "\n";
     }
+    void CGameAudio::ReleaseBanks()
+    {
+        // Only after CAudioEngine::Shutdown has stopped the last native PCM reader.
+        pcm = nullptr;
+        for (auto& bank : banks)
+            Bytes().swap(bank);
+        for (auto& bank : surfaceBanks)
+            Bytes().swap(bank);
+    }
+
     void CGameAudio::Close(const CModelInfo& models)
     {
-        if (active == &models)
+        if (audioOwner == &models)
         {
             CVehicleAudio::Close();
             audioBases.fill(0);
+            shots.fill({});
+            reported.clear();
+            audioOwner = nullptr;
             active = nullptr;
             pcm = nullptr;
             vehicles.clear();

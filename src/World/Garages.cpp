@@ -1,4 +1,5 @@
 #include "World/Garages.h"
+#include "World/World.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
 
@@ -44,9 +45,15 @@ namespace stories
 
         int LcsHostType(int type)
         {
-            // SA uses script-controlled doors for the collection and crusher garages.
-            if (type == 8 || type == 13 || type == 19)
+            // The collection garage uses SA's native target vehicle delivery.
+            if (type == 8)
+                return 1;
+            if (type == 13 || type == 19)
                 return 19;
+            // LCS GARAGE_MISSION_KEEPCAR_REMAINCLOSED matches SA
+            // CLOSE_WITH_CAR_DONT_OPEN_AGAIN, including door state 5.
+            if (type == 21)
+                return 21;
             if ((type >= 1 && type <= 5) || (type >= 15 && type <= 18) || (type >= 24 && type <= 32))
                 return type;
             return -1;
@@ -117,6 +124,29 @@ namespace stories
         }
     }
 
+    std::optional<CVector> CGarages::FindResprayBay(CVector nearPoint, float range) const
+    {
+        std::optional<CVector> result;
+        for (const auto& slot : m_Slots)
+        {
+            if (slot.sourceType != 5 || slot.native < 0 || slot.native >= Count())
+                continue;
+            const auto& g = *Native(slot.native);
+            if (g.type != 5)
+                continue;
+            // SA keeps normalised local axes and separate lengths for rotated bays.
+            const CVector centre{g.x + .5f * (g.ax * g.width + g.bx * g.depth),
+                                 g.y + .5f * (g.ay * g.width + g.by * g.depth), g.z};
+            const float distance = (centre - nearPoint).GetLength();
+            if (distance < range)
+            {
+                range = distance;
+                result = centre;
+            }
+        }
+        return result;
+    }
+
     float CGarages::CrusherDropHeight(float x, float y, float hook) const
     {
         for (const auto& slot : m_Slots)
@@ -141,6 +171,64 @@ namespace stories
             if (slot.sourceType == 13 && inside(short(slot.native), vehicle))
                 return true;
         return false;
+    }
+
+    void CGarages::ProcessImports(CWorld& world, bool onMission)
+    {
+        for (auto& slot : m_Slots)
+        {
+            if (slot.sourceType != 8 || slot.native >= Count())
+                continue;
+            auto* g = Native(slot.native);
+            if (g->type != 1 || std::memcmp(g->name, "VCSG", 4))
+                continue;
+            // SA clears the target reference when removing the delivered vehicle.
+            // Only CLOSED_DROPPED_CAR confirms that the handover succeeded.
+            if (g->door == 5 && slot.pendingImport)
+            {
+                m_nCollectedImports |= std::exchange(slot.pendingImport, 0u);
+                world.m_Scripts.m_Log << "GARAGE imports=" << m_nCollectedImports << std::endl;
+            }
+            if (!g->target)
+                slot.pendingImport = 0;
+            if (g->door == 2)
+                continue;
+            if (onMission || !world.m_Player.m_bSpawned || !world.IsPedValid(world.m_Player.m_nActor))
+            {
+                if (slot.pendingImport)
+                    ClearTarget(g);
+                slot.pendingImport = 0;
+                continue;
+            }
+            const int ped = world.m_Player.m_nActor;
+            const auto pos = world.GetPosition(ped);
+            const float dx = pos.x - g->x - .5f * (g->ax * g->width + g->bx * g->depth);
+            const float dy = pos.y - g->y - .5f * (g->ay * g->width + g->by * g->depth);
+            if (std::abs(dx) > 40.f || std::abs(dy) > 40.f)
+            {
+                if (slot.pendingImport)
+                    ClearTarget(g);
+                slot.pendingImport = 0;
+                continue;
+            }
+            // Keep the submitted vehicle registered while the player walks out.
+            auto& engine = world.m_ScriptEngine;
+            if (!engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+                continue;
+            engine.ExecuteCommand(sa::COMMAND_STORE_CAR_CHAR_IS_IN_NO_SAVE, ped, sa::tScriptOutput{0});
+            const int car = engine.GetResult();
+            if (!world.IsVehicleValid(car))
+                continue;
+            auto* vehicle = reinterpret_cast<void*(__cdecl*)(int)>(GetVehicle)(car);
+            if (vehicle == g->target)
+                continue;
+            engine.ExecuteCommand(sa::COMMAND_GET_CAR_MODEL, car, sa::tScriptOutput{0});
+            const int source = world.m_ModelInfo.VehicleSource(car, engine.GetResult());
+            ClearTarget(g);
+            slot.pendingImport = tImportGarage::ModelBit(source) & ~m_nCollectedImports;
+            if (slot.pendingImport)
+                reinterpret_cast<void(__cdecl*)(short, void*)>(SetMissionGarageTarget)(short(slot.native), vehicle);
+        }
     }
 
     void CGarages::RestoreDefinitions(scm::CScriptVM& live, u32 index, std::ostream& log)
@@ -253,7 +341,7 @@ namespace stories
         log << "SAVE garages rebuilt=" << count << " script=" << script.m_Name << "\n" << std::flush;
     }
 
-    bool CGarages::ProcessCommand(scm::CRunningScript& t, const scm::tScriptCommand& d, std::ostream& log)
+    bool CGarages::ProcessCommand(scm::CRunningScript& t, const scm::tScriptCommand& d, std::ostream& log, bool liberty)
     {
         auto& a = d.args;
         const bool lcs = d.operation == scm::eOperation::SetGarage;
@@ -297,13 +385,22 @@ namespace stories
             return false;
         switch (d.operation)
         {
+        case scm::eOperation::HasImportGarageSlotBeenFilled:
+        {
+            const auto bit = tImportGarage::SlotBit(a.at(1).AsInt());
+            if (!liberty || slot.sourceType != 8 || !bit)
+                return false;
+            t.UpdateCompareFlag((m_nCollectedImports & bit) != 0, d.neg);
+            return true;
+        }
         case scm::eOperation::ChangeGarageType:
         {
-            const int type = LcsHostType(a.at(1).AsInt());
+            const int type = a.at(1).AsInt() == 0 ? 0 : LcsHostType(a[1].AsInt());
             if (type < 0)
                 return false;
             ClearTarget(g);
             reinterpret_cast<void(__cdecl*)(short, u8)>(ChangeGarageType)(short(slot.native), u8(type));
+            slot.pendingImport = 0;
             slot.sourceType = a[1].AsInt();
             return g->type == type;
         }
@@ -327,7 +424,8 @@ namespace stories
         {
             const int handle = a.at(1).AsInt();
             auto* car = handle < 0 ? nullptr : reinterpret_cast<void*(__cdecl*)(int)>(GetVehicle)(handle);
-            if (!car && handle >= 0)
+            // LCS also passes a null pool reference to clear a delivery target.
+            if (!car && handle >= 0 && !(liberty && handle == 0))
                 return false;
             ClearTarget(g);
             reinterpret_cast<void(__cdecl*)(short, void*)>(SetMissionGarageTarget)(short(slot.native), car);

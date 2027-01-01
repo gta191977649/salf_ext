@@ -7,9 +7,12 @@ namespace stories
         std::map<int, uint64_t> m_Owners;
 
     public:
+        std::function<void(int, uint64_t, bool)> m_Observe;
         void Register(int handle, uint64_t owner)
         {
             m_Owners.insert_or_assign(handle, owner);
+            if (m_Observe)
+                m_Observe(handle, owner, true);
         }
         bool Contains(int handle) const
         {
@@ -17,7 +20,11 @@ namespace stories
         }
         bool Remove(int handle)
         {
-            return m_Owners.erase(handle) != 0;
+            if (!m_Owners.erase(handle))
+                return false;
+            if (m_Observe)
+                m_Observe(handle, 0, false);
+            return true;
         }
         std::vector<int> Release(uint64_t owner)
         {
@@ -30,6 +37,8 @@ namespace stories
                     continue;
                 }
                 removed.push_back(it->first);
+                if (m_Observe)
+                    m_Observe(it->first, owner, false);
                 it = m_Owners.erase(it);
             }
             return removed;

@@ -3,7 +3,7 @@
 #include "Platform/SA/Host.h"
 #include "Core/FileMgr.h"
 #include <cstddef>
-#include <cstdio>
+#include <fstream>
 
 namespace stories::salf
 {
@@ -22,33 +22,18 @@ namespace stories::salf
         const tApi* api;
         int(__cdecl* getTrails)();
         void(__thiscall* cleanup)(void*);
-        constexpr char configPath[] = VCS_LAB_ROOT "\\scripts\\SALF.ini";
-        bool yCbCrCorrection = false;
-        constexpr char graphicsPath[] = VCS_LAB_ROOT "\\scripts\\SALF.STORIES.ini";
-        constexpr char stagingPath[] = VCS_LAB_ROOT "\\scripts\\SALF.STORIES.ini.tmp";
+        std::string GraphicsPath()
+        {
+            if (CFileMgr::MultiInstance)
+                return std::string(CFileMgr::Profile) + "\\SASR.ini";
+            return std::string(CFileMgr::Lab) + "\\scripts\\SASR.ini";
+        }
         CGraphicsSettings liberty(eStory::LCS), vice(eStory::VCS);
         bool dirty = false;
-
-        int(__cdecl* displaySetting)(bool);
-
-        void PreserveYCbCrCorrection()
-        {
-            if (!displaySetting || displaySetting(false) >= 0)
-                return;
-            if (auto* file = std::fopen(configPath, "a"))
-            {
-                std::fprintf(file,
-                             "\n; Vice City Stories\n; PS2 Color Correction (0 = off, 1 = on).\n"
-                             "VCS.YCbCrCorrection                = %d\n",
-                             int(yCbCrCorrection));
-                std::fclose(file);
-            }
-        }
 
         void __fastcall AfterSave(void* config, void*)
         {
             cleanup(config);
-            PreserveYCbCrCorrection();
             SaveGraphics();
         }
     } // namespace
@@ -71,13 +56,16 @@ namespace stories::salf
     {
         if (!dirty)
             return;
+        const auto graphicsPath = GraphicsPath();
+        const auto stagingPath = graphicsPath + ".tmp";
         std::ofstream file(stagingPath);
+        file << "; San Andreas Stories Runtime\n";
         liberty.Write(file);
         vice.Write(file);
         file.close();
-        if (!file || !MoveFileExA(stagingPath, graphicsPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!file || !MoveFileExA(stagingPath.c_str(), graphicsPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         {
-            host::LogLine("GRAPHICS failed to save %s", graphicsPath);
+            host::LogLine("GRAPHICS failed to save %s", graphicsPath.c_str());
             return;
         }
         dirty = false;
@@ -93,7 +81,9 @@ namespace stories::salf
             !(*exported)->currentGame || !(*exported)->setSetting)
             return false;
         api = *exported;
-        std::ifstream profiles(graphicsPath);
+        std::ifstream profiles(GraphicsPath());
+        if (!profiles && CFileMgr::MultiInstance)
+            profiles.open(std::string(CFileMgr::Lab) + "\\scripts\\SASR.ini");
         liberty.Read(profiles);
         profiles.clear();
         profiles.seekg(0);
@@ -101,18 +91,11 @@ namespace stories::salf
         host::LogLine("GRAPHICS LCS=%s VCS=%s", liberty.Value(eGraphicsRow::Style),
                       vice.Value(eGraphicsRow::Style));
         getTrails = reinterpret_cast<decltype(getTrails)>(base + offset::GetTrails);
-        if (auto display = GetModuleHandleA("VCSDisplay.asi"))
-            displaySetting =
-                reinterpret_cast<decltype(displaySetting)>(GetProcAddress(display, "VcsDisplaySetting"));
-        const int setting = displaySetting ? displaySetting(true) : -1;
-        yCbCrCorrection = setting == 1;
-        host::LogLine("DISPLAY VCS.YCbCrCorrection=%d source=%d", yCbCrCorrection, setting);
-        // SALF serializes only its own keys on startup and when the settings page closes.
+        // Flush SASR profiles when SALF saves its own settings.
         if (host::DirectsTo(base + offset::SaveConfigCleanupCall, base + offset::ConfigCleanup))
         {
             cleanup = reinterpret_cast<decltype(cleanup)>(base + offset::ConfigCleanup);
             host::Branch(base + offset::SaveConfigCleanupCall, uintptr_t(&AfterSave), 0xe8);
-            PreserveYCbCrCorrection();
         }
         return true;
     }

@@ -10,6 +10,10 @@ namespace stories
         auto xyz = [&](int i) { return CVector{F(i), F(i + 1), F(i + 2)}; };
         switch (d.operation)
         {
+        case scm::eOperation::SetCameraZoom:
+            // SA 0x48161D selects the follow-ped or vehicle script zoom by active mode.
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CAMERA_ZOOM, h);
+            break;
         case scm::eOperation::HasPhotographBeenTaken:
         case scm::eOperation::SetPhotographHasNotBeenTaken:
         {
@@ -117,13 +121,23 @@ namespace stories
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_NEAR_CLIP, F(0));
             break;
         case scm::eOperation::SetInterpolationParameters:
+            if (IsLcs())
+            {
+                // LCS 0465 supplies the percentage spent stopping the previous
+                // camera and the total transition time, including entity shots.
+                const float stop = F(0);
+                reinterpret_cast<void(__thiscall*)(void*, float, float, unsigned)>(
+                    sa::addr::SetParametersForScriptInterpolation)(reinterpret_cast<void*>(sa::addr::TheCamera),
+                                                                  stop, 100.f - stop, I(1));
+                break;
+            }
             m_Camera.m_nBlend = I(1);
             break;
         case scm::eOperation::SetFixedCameraPosition:
             m_Camera.m_Eye = xyz(0);
             // 00B9 can be followed by a moving entity target as well as
             // 00BA. SA needs the new fixed source before it takes control.
-            if (HasExplicitHeight(m_Camera.m_Eye))
+            if (IsLcs() || HasExplicitHeight(m_Camera.m_Eye))
             {
                 const auto up = xyz(3);
                 reinterpret_cast<void(__thiscall*)(void*, const CVector&, const CVector&)>(
@@ -135,6 +149,15 @@ namespace stories
                                               F(5));
             break;
         case scm::eOperation::PointCameraAtPoint:
+            if (IsLcs())
+            {
+                // Let the host blend from the actual active camera. Repeated
+                // jump cuts lose the previous entity shot and its up vector.
+                m_Camera.CancelPan();
+                m_Camera.m_Current = {m_Camera.m_Eye, xyz(0)};
+                m_ScriptEngine.ExecuteCommand(sa::COMMAND_POINT_CAMERA_AT_POINT, F(0), F(1), F(2), I(3));
+                break;
+            }
             m_Scripts.m_Log << "SHOT at " << m_Scripts.m_VM.m_nClock << " eye=" << m_Camera.m_Eye.x << ","
                             << m_Camera.m_Eye.y << "," << m_Camera.m_Eye.z << " blend=" << m_Camera.m_nBlend
                             << "\n"

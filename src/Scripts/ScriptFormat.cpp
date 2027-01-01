@@ -40,12 +40,14 @@ namespace stories::scm
         case eOperation::UnknownCommand6141:
         case eOperation::VcsBuildWorldGeometry:
         case eOperation::Nop:
+        case eOperation::LibertyReleaseCommand1476:
         case eOperation::UnknownTimerCommand2151:
         case eOperation::MessageWait:
         case eOperation::Wait:
         case eOperation::Assign:
         case eOperation::AddInteger:
         case eOperation::Logic:
+        case eOperation::SquareRoot:
         case eOperation::Sine:
         case eOperation::Cosine:
         case eOperation::SubtractInteger:

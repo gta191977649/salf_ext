@@ -33,6 +33,7 @@ namespace stories
         void Force(int id, bool now);
         void Process(int hour, float seconds);
         void UpdatePalette(float seconds);
+        bool OverridesSky() const;
         Row Sample(int hour, float fraction, float underwater = 0.f, const CTimeCycle* source = nullptr,
                    float transition = -1.f) const;
     };

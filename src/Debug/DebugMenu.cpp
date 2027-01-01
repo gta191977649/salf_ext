@@ -12,8 +12,12 @@ namespace stories::debug
         // input, handles, opcode rows and messages belong to one running VM.
         struct tDebugSettings
         {
-            bool feed = CFileMgr::HasArgument(" -stories-debug");
-            bool showFps = feed;
+            bool showFps = CFileMgr::HasArgument(" -stories-debug");
+            // Direct Stories launches can bypass the debug launcher. Only seed
+            // the preference once so that "feed off" survives a title switch.
+            bool feed = showFps || CFileMgr::HasArgument(" -stories-auto") ||
+                        CFileMgr::HasArgument(" -stories-lcs-story") || CFileMgr::HasArgument(" -stories-lcs-test") ||
+                        CFileMgr::HasArgument(" -stories-console-test");
             CFrameCounter fps;
         };
 
@@ -127,52 +131,6 @@ namespace stories::debug
         return int(id & 0x7fff);
     }
 
-    // These handlers commit their allocated handle to the last output argument.
-    // Commands without an observable allocation (e.g. random parking) are excluded.
-    static bool CreatesElement(scm::eOperation operation)
-    {
-        using enum scm::eOperation;
-        switch (operation)
-        {
-        case CreatePlayer:
-        case VcsCreatePlayer:
-        case CreateChar:
-        case CreateCharAsPassenger:
-        case CreateCharInsideCar:
-        case CreateRandomChar:
-        case CreateRandomCharAsDriver:
-        case CreateCar:
-        case CreateCarGenerator:
-        case CreateObject:
-        case CreateObjectNoOffset:
-        case VcsCreateObject:
-        case VcsCreateObjectNoOffset:
-        case CreatePickup:
-        case CreatePickupWithAmmo:
-        case VcsCreatePickup:
-        case VcsCreatePickupWithAmmo:
-        case CreateMoneyPickup:
-        case StartScriptFire:
-        case StartCarFire:
-        case StartCharFire:
-        case AddSphere:
-        case AddSphere0172:
-        case AddBlipForPickup:
-        case AddBlipForCoordOld:
-        case AddBlipForCar:
-        case AddBlipForChar:
-        case AddBlipForObject:
-        case AddBlipForCoord:
-        case AddShortRangeSpriteBlipForContactPoint:
-        case AddSpriteBlipForContactPoint:
-        case AddSpriteBlipForCoord:
-        case AddShortRangeSpriteBlipForCoord:
-            return true;
-        default:
-            return false;
-        }
-    }
-
     void CDebugMenu::Record(const scm::CRunningScript& t, const scm::tScriptCommand& d, scm::eOpcodeStatus status,
                             scm::eScriptSeverity severity)
     {
@@ -195,18 +153,7 @@ namespace stories::debug
         row.thread = t.m_Name;
         row.mission = t.m_nMissionId;
         row.neg = d.neg;
-        if (status == scm::eOpcodeStatus::Host && CreatesElement(d.operation) &&
-            !d.args.empty() && d.args.back().ptr)
-        {
-            const auto name = m_Names.find(d.op);
-            char text[256];
-            snprintf(text, sizeof(text), "%04X %s  %s @%06X", unsigned(d.op),
-                     name != m_Names.end() ? name->second.c_str() : "?", t.m_Name.c_str(), unsigned(d.pc));
-            if (d.args.back().ptr->AsInt() == -1)
-                CDebugLog::Warning(std::string("CREATE FAILED ") + text);
-            else
-                CDebugLog::Created(text);
-        }
+        m_Feed.Observe(d.operation, m_Debugger);
         if (status >= scm::eOpcodeStatus::Missing ||
             (!m_bConsole && (int(d.op) == m_nWatchOp || int(status) == m_nWatchStatus)))
             QueueOpcode(t, d, status, severity);
@@ -259,6 +206,7 @@ namespace stories::debug
 
     void CDebugMenu::SwitchTab(bool opcodes)
     {
+        m_bShowDebugger = false;
         m_bShowOpcodes = opcodes;
         m_bSelectTab = true;
     }
@@ -494,10 +442,10 @@ namespace stories::debug
         return std::exchange(m_bSkipRequested, false);
     }
 
-    void CDebugMenu::Update(unsigned dt)
+    void CDebugMenu::Update(unsigned)
     {
         auto& world = *m_pWorld;
-        m_Trainer.Update(*this, dt);
+        m_Trainer.Update(*this);
         m_bHasPosition = (Settings().showFps || m_bConsole || m_bQuick) && world.m_Player.m_bSpawned &&
                          world.IsPedValid(world.m_Player.m_nActor);
         if (m_bHasPosition)
@@ -779,7 +727,7 @@ namespace stories::debug
                 display.fps = {};
                 Notify(display.showFps ? "FPS on" : "FPS off");
             }, csys::Arg<csys::String>("mode"));
-        sys.RegisterCommand("feed", "Show or hide live warnings, errors and created elements (on/off)",
+        sys.RegisterCommand("feed", "Show or hide live warnings, errors and SCM events (on/off)",
             [this](const csys::String& value)
             {
                 if (value.m_String != "on" && value.m_String != "off")
@@ -886,6 +834,22 @@ namespace stories::debug
                 Watch(op, -1);
             },
             csys::Arg<csys::String>("code"));
+        sys.RegisterCommand(
+            "trace", "Open SCM Debugger at a feed event (trace 123)",
+            [this](const csys::String& value)
+            {
+                uint64_t id = 0;
+                const auto& s = value.m_String;
+                auto result = std::from_chars(s.data(), s.data() + s.size(), id);
+                if (!id || result.ec != std::errc{} || result.ptr != s.data() + s.size())
+                    return Say("Usage: trace <event number>");
+                if (auto* event = m_Feed.FindEvent(id))
+                    m_Debugger.Select(*event);
+                else
+                    m_Debugger.Select(id);
+                m_Debugger.Open();
+            },
+            csys::Arg<csys::String>("event"));
         sys.RegisterCommand("threads", "List active SCM threads",
                             [this]()
                             {
@@ -948,7 +912,7 @@ namespace stories::debug
 
     void CDebugMenu::Mouse()
     {
-        if (!m_bConsole || *reinterpret_cast<bool*>(sa::addr::MenuActive))
+        if ((!m_bConsole && !m_bQuick) || *reinterpret_cast<bool*>(sa::addr::MenuActive))
             return;
         auto a = reinterpret_cast<unsigned char*>(sa::addr::NewMouseControllerState);
         m_fMx += *reinterpret_cast<float*>(a + 12);
@@ -961,7 +925,7 @@ namespace stories::debug
 
     void CDebugMenu::Inputs(ImGuiIO& io)
     {
-        io.MouseDrawCursor = m_bConsole;
+        io.MouseDrawCursor = m_bConsole || m_bQuick;
         m_fMx = std::clamp(m_fMx, 0.f, io.DisplaySize.x - 1);
         m_fMy = std::clamp(m_fMy, 0.f, io.DisplaySize.y - 1);
         io.AddMousePosEvent(m_fMx, m_fMy);
@@ -1034,6 +998,14 @@ namespace stories::debug
 
     bool CDebugMenu::ProcessKey(unsigned k)
     {
+        if (m_Debugger.m_Run == CScriptDebugger::eRun::Held &&
+            (k == VK_F5 || k == VK_F10 || k == VK_ESCAPE || k == VK_F9))
+        {
+            m_Debugger.Resume(k == VK_F9 ? CScriptDebugger::eRun::Step : CScriptDebugger::eRun::Live);
+            if (k == VK_F10)
+                m_bConsole = false;
+            return true;
+        }
         if (k == VK_F10)
         {
             CloseQuick();
@@ -1056,6 +1028,8 @@ namespace stories::debug
         {
             m_Feed.Live();
             m_bQuick = m_bIgnoreT = m_bFocusQuick = true;
+            m_bLmb = m_bRmb = false;
+            m_fScroll = 0.f;
             m_Events.clear();
             return true;
         }
@@ -1127,20 +1101,53 @@ namespace stories::debug
     // cannot proceed without a player. Only the window and the diagnostic UI remain active.
     [[noreturn]] void CDebugMenu::InspectFailure()
     {
+        InspectLoop(true);
+        std::terminate();
+    }
+
+    void CDebugMenu::InspectStop()
+    {
+        // Keep the VM's real C++ stack and the scheduler cursor intact. Never re-enter Idle.
+        struct tPause
+        {
+            CCutsceneMgr& scene;
+            bool paused;
+            ~tPause()
+            {
+                scene.Synchronise(paused);
+                reinterpret_cast<void(__cdecl*)()>(sa::addr::ResumeAllSounds)();
+                reinterpret_cast<void(__cdecl*)()>(sa::addr::ResumeTimer)();
+            }
+        };
+        reinterpret_cast<void(__cdecl*)()>(sa::addr::SuspendTimer)();
+        auto& scene = m_pWorld->m_CutsceneMgr;
+        tPause pause{scene, scene.m_bPaused};
+        scene.Synchronise(true);
+        InspectLoop(false);
+        m_Events.clear();
+        m_bLmb = m_bRmb = false;
+    }
+
+    void CDebugMenu::InspectLoop(bool fatal)
+    {
         reinterpret_cast<void(__cdecl*)()>(sa::addr::PauseAllSounds)();
         auto dev = *reinterpret_cast<IDirect3DDevice9**>(sa::addr::D3DDevice);
         IDirect3DSurface9 *base = nullptr, *target = nullptr;
         D3DDEVICE_CREATION_PARAMETERS creation{};
         D3DSURFACE_DESC desc{};
+        IDirect3DSurface9* saved = nullptr;
+        D3DVIEWPORT9 viewport{};
         if (dev)
         {
+            dev->GetRenderTarget(0, &saved);
+            dev->GetViewport(&viewport);
             dev->GetCreationParameters(&creation);
             if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &target)))
             {
                 target->GetDesc(&desc);
                 dev->SetRenderTarget(0, target);
-                if (SUCCEEDED(dev->CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE,
-                                                      0, FALSE, &base, nullptr)) &&
+                if (SUCCEEDED(dev->CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0,
+                                                      FALSE, &base, nullptr)) &&
                     FAILED(dev->StretchRect(target, nullptr, base, nullptr, D3DTEXF_NONE)))
                 {
                     base->Release();
@@ -1152,19 +1159,28 @@ namespace stories::debug
         if (m_pLogger)
             *m_pLogger << "FROZEN debugger " << desc.Width << "x" << desc.Height << "\n" << std::flush;
         bool presented = false;
-        for (;;)
+        unsigned failures = 0;
+        while (fatal || m_Debugger.m_Run == CScriptDebugger::eRun::Held)
         {
             MSG msg{};
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
             {
                 if (msg.message == WM_QUIT || msg.message == WM_CLOSE ||
                     (msg.message == WM_SYSKEYDOWN && msg.wParam == VK_F4))
+                {
+                    if (!fatal)
+                    {
+                        m_Debugger.Resume(CScriptDebugger::eRun::Live);
+                        PostQuitMessage(0);
+                        break;
+                    }
                     m_bExitRequested = true;
+                }
                 else if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN || msg.message == WM_KEYUP)
                 {
                     if (msg.message != WM_KEYUP && !(msg.lParam & (1 << 30)))
                     {
-                        if (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE)
+                        if (fatal && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE))
                             m_bPopupShown = true;
                         ProcessKey(unsigned(msg.wParam));
                     }
@@ -1188,6 +1204,13 @@ namespace stories::debug
                     base->Release();
                 ExitProcess(1);
             }
+            if (!fatal && ++failures > 60)
+            {
+                m_Debugger.Resume(CScriptDebugger::eRun::Live);
+                if (m_pLogger)
+                    *m_pLogger << "Debugger resumed after display loss\n";
+                break;
+            }
             if (dev && desc.Width && dev->TestCooperativeLevel() == D3D_OK &&
                 SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &target)))
             {
@@ -1207,7 +1230,12 @@ namespace stories::debug
                     m_bRmb = GetKeyState(VK_RBUTTON) < 0;
                 }
                 DrawFrame(dev, this);
-                if (SUCCEEDED(dev->Present(nullptr, nullptr, nullptr, nullptr)) && !presented)
+                if (!fatal && m_Debugger.m_OnPausedDraw)
+                    m_Debugger.m_OnPausedDraw();
+                const bool shown = SUCCEEDED(dev->Present(nullptr, nullptr, nullptr, nullptr));
+                if (shown)
+                    failures = 0;
+                if (shown && !presented)
                 {
                     if (m_pLogger)
                         *m_pLogger << "FROZEN presented popup=" << m_bPopupShown << "\n" << std::flush;
@@ -1216,12 +1244,29 @@ namespace stories::debug
             }
             MsgWaitForMultipleObjects(0, nullptr, FALSE, 32, QS_ALLINPUT);
         }
+        if (base)
+        {
+            // A step can enter the debugger again before RenderWare draws another frame.
+            if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &target)))
+            {
+                dev->StretchRect(base, nullptr, target, nullptr, D3DTEXF_NONE);
+                target->Release();
+            }
+            base->Release();
+        }
+        if (saved)
+        {
+            dev->SetRenderTarget(0, saved);
+            saved->Release();
+            dev->SetViewport(&viewport);
+        }
     }
 
     void CDebugMenu::CloseQuick()
     {
         if (m_bQuick)
             m_Feed.Live();
+        m_FeedTargets.clear();
         m_bQuick = m_bIgnoreT = m_bLockText = false;
         m_bCancel = m_bSubmit = m_bFocusQuick = false;
         m_Events.clear();
@@ -1234,7 +1279,7 @@ namespace stories::debug
 
     void CDebugMenu::FlushFeed(uint64_t now)
     {
-        m_Feed.Expire(now);
+        m_Feed.FlushEvents(now, m_bFeed, m_Names);
         CDebugLog::Drain(m_Feed, now, m_bFeed);
         for (const auto& [site, count] : m_Pending)
         {
@@ -1261,16 +1306,17 @@ namespace stories::debug
     {
         const float font = ImGui::GetFontSize(), step = std::ceil(font * 1.24f);
         const float left = std::round(width * .018f), bottom = std::round(height * .55f);
-        const float span = std::min(width * .56f, 39.f * font);
+        const float inputWidth = std::min(width * .56f, 39.f * font);
+        const float span = std::min(width * .84f, 36.f * font);
         if (m_bQuick)
         {
             ImGui::SetNextWindowPos({left, bottom + step * .25f});
-            ImGui::SetNextWindowSize({span, ImGui::GetFrameHeight()});
+            ImGui::SetNextWindowSize({inputWidth, ImGui::GetFrameHeight()});
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
             ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {0, 0});
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
             const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
-                               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoMouseInputs;
+                               ImGuiWindowFlags_NoMove;
             if (ImGui::Begin("##SCMQuick", nullptr, flags))
             {
                 if (m_bFocusQuick)
@@ -1278,7 +1324,8 @@ namespace stories::debug
                     ImGui::SetKeyboardFocusHere();
                     m_bFocusQuick = false;
                 }
-                m_Ui->QuickInput();
+                if (m_Ui->QuickInput())
+                    m_bSubmit = true;
                 if (m_bCancel || m_bSubmit)
                 {
                     if (m_bSubmit && !m_Ui->m_QuickBuffer.empty())
@@ -1312,6 +1359,17 @@ namespace stories::debug
         const float top = bottom - float(m_Feed.Rows()) * step;
         draw->PushClipRect({left - 4.f, top - 2.f}, {left + span + 4.f, bottom + 2.f}, true);
         const float outline = std::max(1.f, std::round(font / 16.f));
+        // Click the snapshot that was actually on screen, even if this frame
+        // refreshed a counter, inserted a new line or advanced scrollback.
+        std::shared_ptr<const CScriptDebugger::tEvent> selectedEvent;
+        if (m_bQuick && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            for (const auto& target : m_FeedTargets)
+                if (ImGui::IsMouseHoveringRect(target.min, target.max, false))
+                {
+                    selectedEvent = target.event;
+                    break;
+                }
+        m_FeedTargets.clear();
         const size_t first = size_t(std::max(0.f, end - float(m_Feed.Rows())));
         for (size_t i = first; i < lines.size() && float(i) < end; ++i)
         {
@@ -1326,13 +1384,35 @@ namespace stories::debug
             std::string suffix;
             if (line.count > 1)
                 suffix = " (x" + std::to_string(line.count) + ")";
-            const float room = span - ImGui::CalcTextSize(suffix.c_str()).x;
             auto text = line.text;
+            if (line.event)
+            {
+                const auto split = text.find("  ");
+                if (split != std::string::npos)
+                {
+                    suffix += text.substr(split);
+                    text.resize(split);
+                }
+                if (m_bQuick)
+                {
+                    const float hitWidth = std::min(span, ImGui::CalcTextSize((text + suffix).c_str()).x + font);
+                    const ImVec2 min{left, std::max(top, y)}, max{left + hitWidth, std::min(bottom, y + step)};
+                    m_FeedTargets.push_back({min, max, line.event});
+                    if (ImGui::IsMouseHoveringRect(min, max, false))
+                    {
+                        draw->AddRectFilled(min, max, IM_COL32(40, 92, 142, 200));
+                        const auto& site = line.event->site;
+                        ImGui::SetTooltip("Open in F10   |   %04X @%06X   |   trace %llu", site.op, site.pc, site.id);
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    }
+                }
+            }
+            const float room = (line.event ? span : inputWidth) - ImGui::CalcTextSize(suffix.c_str()).x;
             if (ImGui::CalcTextSize(text.c_str()).x > room)
             {
                 const char* end = nullptr;
-                ImGui::GetFont()->CalcTextSizeA(font, std::max(1.f, room - ImGui::CalcTextSize("...").x),
-                                                0.f, text.c_str(), nullptr, &end);
+                ImGui::GetFont()->CalcTextSizeA(font, std::max(1.f, room - ImGui::CalcTextSize("...").x), 0.f,
+                                                text.c_str(), nullptr, &end);
                 text.resize(size_t(end - text.c_str()));
                 text += "...";
             }
@@ -1343,6 +1423,11 @@ namespace stories::debug
             draw->AddText({left, y}, color, text.c_str());
         }
         draw->PopClipRect();
+        if (selectedEvent)
+        {
+            m_Debugger.Select(*selectedEvent);
+            m_Debugger.Open();
+        }
     }
 
     void CDebugMenu::Draw(IDirect3DDevice9* dev)
@@ -1393,6 +1478,10 @@ namespace stories::debug
             {
                 io.ClearInputKeys();
                 io.ClearEventsQueue();
+                // Place the quick cursor next to the event list, even on first use
+                // before the F10 window has ever been opened.
+                m_fMx = w * .24f;
+                m_fMy = h * .55f + m_fUiScale * 10.f;
             }
             Inputs(io);
             ImGui_ImplDX9_NewFrame();
@@ -1409,8 +1498,11 @@ namespace stories::debug
                 ImGui::SetNextWindowSize({w * .94f, h * .82f});
                 ImGui::SetNextWindowPos({std::min(w * .03f, 18.f * m_fUiScale), h * .14f});
             }
+            if (m_Debugger.m_Run == CScriptDebugger::eRun::Held)
+                ImGui::SetNextWindowCollapsed(false);
             if (m_bConsole)
-                m_Ui->Tabs(m_bShowOpcodes, m_bSelectTab, [this]() { Table(); });
+                m_Ui->Tabs(m_bShowOpcodes, m_bShowDebugger, m_bSelectTab, [this]() { Table(); },
+                           [this]() { m_Debugger.Draw(); });
             else
                 DrawFeed(w, h, now);
             if (!m_Assertion.empty())

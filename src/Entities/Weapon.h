@@ -15,8 +15,8 @@ namespace stories
         static int ToNative(int weapon);
         static int FromLiberty(int weapon);
         static int ToLiberty(int type);
-        static int DamageType(int weapon);
+        static int DamageType(int weapon, bool liberty = false);
         static int ToScript(int type, int model = -1);
-        static int Resolve(sa::CScriptEngine& sa, int w);
+        static int Resolve(sa::CScriptEngine& sa, const CModelInfo& models, int w);
     };
 } // namespace stories
