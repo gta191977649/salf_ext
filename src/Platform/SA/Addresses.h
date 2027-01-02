@@ -3,7 +3,13 @@
 // US 1.0 x86. Host.cpp verifies the executable before enabling the adapters.
 namespace stories::sa::addr
 {
-    inline constexpr std::uintptr_t ScenePathRequest = 0x44DE51, RequestModel = 0x4087E0;
+    // HOODLUM retains entry thunks, but these two hooks target instructions inside relocated functions.
+    inline bool hoodlum = false;
+    inline std::uintptr_t ScenePathRequest()
+    {
+        return hoodlum ? 0x15656E1 : 0x44DE51;
+    }
+    inline constexpr std::uintptr_t RequestModel = 0x4087E0;
     inline constexpr unsigned PathModelFirst = 0xFC92;
     inline constexpr std::uintptr_t DriveTo = 0x41CE30, DriveAccurate = 0x41D0E0, DriveStraight = 0x41CFB0;
     inline constexpr std::uintptr_t JoinRoadSystem = 0x42F5A0;

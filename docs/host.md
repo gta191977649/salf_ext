@@ -2,6 +2,12 @@
 
 The development launcher checks the game, SALF, and plugin versions before starting `D:\dev\salf_ext\build\sandbox\SASR.exe`. Keep development builds under `build\sandbox` and out of other game installations and multiplayer clients.
 
+## Supported executables
+
+The player runtime checks the executable and SALF hashes in [installation.md](installation.md) before selecting any version-specific addresses. The default development launcher uses Compact. With SALF 1.1.0, HOODLUM uses the same callable entry points, but the CdStream wait section and the path request call are inside relocated functions. Test both the model count and path base at startup. The first launch of an unmodified HOODLUM executable requires SALF's Large Address Aware restart before running the gameplay checks.
+
+For a release check, use a clean integrated sandbox with the bundled loader and no Stories content. Verify a missing-disc prompt, then test both title installations from US PS2 images. Check the five-title save selector and the shared DEBUG MODE setting after switching titles. A successful installation or menu test does not establish mission completion.
+
 ## Native SA startup with and without SALF
 
 Run the two host checks separately from the project root. Both use the same `build\SASR.asi`. The checks do not install either Stories title.
@@ -14,14 +20,14 @@ python -B -m tools.Build.sandbox --verify
 
 | Host test | Directory under `build\sandbox` | Expected model slots | First path resource ID | New Game screen |
 | --- | --- | ---: | ---: | --- |
-| `Standalone` | `standalone` | 20000 | 25511 | Disabled after the SALF 1.0.0 warning |
+| `Standalone` | `standalone` | 20000 | 25511 | Disabled after the missing SALF warning |
 | `SALF` | `integrated` | 32000 | 64658 | 7, game selection |
 
 The source is the local SA test installation. The standalone copy omits SALF, its extra games, Mod Loader and all mission packs. The integrated copy adds the verified SALF build and its III and VC data. Each host has its own window identity, `userfiles` and `host.log`. Allow about 13 GB for both copies. Use `-NoLaunch` to stage and check the files only.
 
 For a live test, the launcher temporarily supplies the sandbox DXVK wrapper and WindowedMode on a private desktop. These helpers avoid exclusive fullscreen and are removed after the test. The integrated probe uses the native New Game action, selects SA and requests a normal exit after 60 gameplay frames with a player, pack 0 and no active Stories resources. It checks the current process log for the host layout at attachment, frontend and first world frame, the private save prefix and normal shutdown.
 
-The standalone negative control reads and dismisses the actual missing SALF dialog, checks that it names SALF 1.0.0 and confirms SASR did not install its game hooks. The launcher then ends only the verified test process. SALF supplies the engine limits and restart dispatcher. For the integrated test require `HOST SALF 1.0.0 models=32000 paths=64658 ready=1` and five New Game entries. See [installation.md](installation.md) for the required builds.
+The standalone negative control reads and dismisses the actual missing SALF dialog, checks that it lists the supported versions and confirms SASR did not install its game hooks. The launcher then ends only the verified test process. SALF supplies the engine limits and restart dispatcher. For the integrated test require `HOST SALF <version> models=32000 paths=64658 ready=1` with the tested SALF version (1.0.0 or 1.1.0) and five New Game entries. See [installation.md](installation.md) for the required builds.
 
 This assisted check does not verify exclusive fullscreen, Stories installation, world switching or mission completion. Run `ninja package` to build and verify `build/release/SASR-Full.zip`.
 

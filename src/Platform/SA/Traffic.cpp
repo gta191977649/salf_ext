@@ -414,7 +414,7 @@ namespace stories::sa
         Require(At<u8>(PedTableOperand() - 1) == 0xbe, "unsupported SA pedestrian rotation");
         const auto load = host::Matches(LoadPathStream, "\xe9\x5b\xcd\x11\x01") ? 0x156F750 : LoadPathStream;
         const auto unload = host::Matches(UnloadPathArea, "\xe9\xbb\x6e\x11\x01") ? 0x1563FB0 : UnloadPathArea;
-        Require(!ms_pOwner && host::DirectsTo(addr::ScenePathRequest, RequestModel) &&
+        Require(!ms_pOwner && host::DirectsTo(addr::ScenePathRequest(), RequestModel) &&
                     host::SupportsExtendedModels() &&
                     host::Matches(load, "\x53\x8b\x5c\x24\x08") &&
                     host::Matches(unload, "\x53\x56\x57\x8b\x7c\x24\x10"),
@@ -644,7 +644,7 @@ namespace stories::sa
         if (m_nDefaultPed >= 0)
             host::Branch(AddOccupantCall, uintptr_t(&AddOccupant), 0xe8);
         host::Branch(RotatePedCall, uintptr_t(&PickReplacementPed), 0xe8);
-        host::Branch(addr::ScenePathRequest, uintptr_t(&RequestScenePath), 0xe8);
+        host::Branch(addr::ScenePathRequest(), uintptr_t(&RequestScenePath), 0xe8);
         host::Branch(UpdatePopCycleCall, uintptr_t(&UpdatePopCycle), 0xe8);
         Suspend();
         SyncClosures(graph, false);
@@ -868,8 +868,8 @@ namespace stories::sa
                 host::Branch(RotatePedCall, previousPedPick, 0xe8);
             if (host::DirectsTo(UpdatePopCycleCall, uintptr_t(&UpdatePopCycle)))
                 host::Branch(UpdatePopCycleCall, previousCycle, 0xe8);
-            if (host::DirectsTo(addr::ScenePathRequest, uintptr_t(&RequestScenePath)))
-                host::Branch(addr::ScenePathRequest, RequestModel, 0xe8);
+            if (host::DirectsTo(addr::ScenePathRequest(), uintptr_t(&RequestScenePath)))
+                host::Branch(addr::ScenePathRequest(), RequestModel, 0xe8);
             if (!GetModuleHandleA("SALF.asi"))
             {
                 for (auto site : LaneWidthSites)

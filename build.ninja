@@ -1509,7 +1509,9 @@ build all: phony stories modloader scm
 rule package_player
   command = python -B -m tools.Build.package_player $options
   description = Assemble and verify the SASR player archive
-build build/release/SASR-Full.zip: package_player all SASR.ini docs/installation.md tools/Build/package_player.py
+build build/release/SASR-Full.zip: package_player all SASR.ini docs/installation.md docs/START-HERE.txt $
+    build/package-inputs/SALF-1.1.0.zip build/package-inputs/winmm.dll build/package-inputs/Ultimate-ASI-Loader.txt $
+    tools/Build/package_player.py
 build package: phony build/release/SASR-Full.zip
 build build/release/SASR-runtime.zip: package_player stories modloader SASR.ini docs/runtime-update.md tools/Build/package_player.py
   options = --runtime-only

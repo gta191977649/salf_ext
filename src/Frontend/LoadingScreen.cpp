@@ -472,7 +472,7 @@ namespace stories::host::setup
         }
         if (!m_bDiagnostic && !m_bAudit && !SupportsExtendedModels())
         {
-            Update("Stories requires SALF 1.0.0. Check your installation and restart the game.", 0);
+            Update("Stories requires SALF 1.0.0 or 1.1.0. Check your installation and restart the game.", 0);
             m_Phase = Error;
             return;
         }

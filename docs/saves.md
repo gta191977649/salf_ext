@@ -13,7 +13,7 @@ Manual multi-instance windows resolve each Load Game slot in order from their ow
 - VCS uses `build\sandbox\userfiles\GTAVCSsf1.b` through `GTAVCSsf8.b`. LCS uses `GTALCSsf1.b` through `GTALCSsf8.b` in the same directory. SA, III and VC keep their original files.
 - SASR retains the `SALF.STORIES/1` file signature for compatibility. The header identifies the game, US release, full script SHA-256 and payload length. The payload includes source weapon IDs, ammunition, clip counts and persistent variables. The final SHA-256 covers the header and payload. Loading rejects other titles, legacy `SALF.VCS` files, mismatched script digests and malformed data.
 - The writer creates a temporary file in the same directory, flushes it, reads it back, and verifies it before replacement. It refuses to overwrite or delete invalid saves, hard links, and reparse points. Back up a corrupt file before moving it out of the slot directory.
-- The sandbox requires SALF 1.0.0 with `SavePages = 1`. The native menu draws slots, dates, cursor, confirmations, and results. The extension supplies Stories slot state, mission names, and dates while drawing, then restores the original buffers.
+- The sandbox requires SALF 1.0.0 or 1.1.0 with `SavePages = 1`. The native menu draws slots, dates, cursor, confirmations, and results. The extension supplies Stories slot state, mission names, and dates while drawing, then restores the original buffers.
 
 ### VCS activity records
 

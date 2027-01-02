@@ -1,5 +1,6 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SALF/Offsets.h"
 #include "Platform/SA/CrashReport.h"
 #include "Platform/SA/Radio.h"
 #include "Platform/SA/PlayerRules.h"
@@ -86,10 +87,10 @@ namespace stories::host
 
     unsigned FirstPathModel()
     {
-        if (!Matches(sa::addr::ScenePathRequest - 15, "\x8d\xbd"))
+        if (!Matches(sa::addr::ScenePathRequest() - 15, "\x8d\xbd"))
             return 0;
         unsigned model;
-        memcpy(&model, reinterpret_cast<void*>(sa::addr::ScenePathRequest - 13), 4);
+        memcpy(&model, reinterpret_cast<void*>(sa::addr::ScenePathRequest() - 13), 4);
         return model;
     }
 
@@ -110,8 +111,8 @@ namespace stories::host
         snprintf(text, sizeof(text),
                  "San Andreas Stories Runtime (SASR) is an SCM runtime that extends San Andreas Legacy Framework "
                  "(SALF) to run Liberty City Stories and Vice City Stories.\n\n"
-                 "%s\n\nSupported version: SALF 1.0.0\n"
-                 "Install SALF 1.0.0 and make sure scripts\\SALF.asi loads before scripts\\SASR.asi. "
+                 "%s\n\nSupported version: SALF 1.0.0 or 1.1.0\n"
+                 "Install SALF 1.0.0 or 1.1.0 and make sure scripts\\SALF.asi loads before scripts\\SASR.asi. "
                  "Then restart the game.",
                  static_cast<const char*>(context));
         MessageBoxA(nullptr, text, "SASR - Stories unavailable", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
@@ -121,7 +122,7 @@ namespace stories::host
 
     static bool RequireSalf(const char* root)
     {
-        // The SALF hook offsets are specific to the verified 1.0.0 build.
+        // The SALF hook offsets are specific to each verified build.
         char expected[MAX_PATH], loaded[MAX_PATH];
         snprintf(expected, sizeof(expected), "%s\\scripts\\SALF.asi", root);
         const auto module = GetModuleHandleA("SALF.asi");
@@ -132,8 +133,10 @@ namespace stories::host
         {
             try
             {
-                if (Hash256(install::SmallFile(expected)) !=
-                    "41fb85518cf8ad4e24974015d9cab1308cb6ab6d1109e098b1e414e408012c9f")
+                const auto hash = Hash256(install::SmallFile(expected));
+                salf::offset::use110 = hash == "6b92c2256a2a62eb5c35c2e1ff327f989d13c1048e7cb53535cb49879fc20e06";
+                if (!salf::offset::use110 &&
+                    hash != "41fb85518cf8ad4e24974015d9cab1308cb6ab6d1109e098b1e414e408012c9f")
                     reason = "This build of SALF is not supported.";
             }
             catch (const std::exception&)
@@ -146,6 +149,8 @@ namespace stories::host
             const auto n = module ? GetModuleFileNameA(module, loaded, MAX_PATH) : 0;
             if (!n || n >= MAX_PATH || lstrcmpiA(loaded, expected) || !GetProcAddress(module, "SalfApiExport"))
                 reason = "SALF was found but its API is unavailable.";
+            else if (sa::addr::hoodlum && !salf::offset::use110)
+                reason = "The HOODLUM 1.0 US executable requires SALF 1.1.0.";
             else if (Fastman())
                 reason = "Disable fastman92 Limit Adjuster. SALF already provides the required engine limits.";
         }
@@ -162,10 +167,11 @@ namespace stories::host
     {
         const auto slots = ModelSlots(), paths = FirstPathModel();
         storiesReady = slots == 32000 && paths == sa::addr::PathModelFirst && !Fastman();
-        LogLine("HOST SALF 1.0.0 models=%u paths=%u ready=%d", slots, paths, storiesReady);
+        LogLine("HOST SALF %s models=%u paths=%u ready=%d", salf::offset::use110 ? "1.1.0" : "1.0.0", slots,
+                paths, storiesReady);
         if (!storiesReady)
             MessageBoxA(nullptr,
-                        "SASR requires the engine limits provided by SALF 1.0.0.\n\n"
+                        "SASR requires the engine limits provided by SALF.\n\n"
                         "Disable other limit adjusters, check your SALF installation and restart the game.",
                         "SASR - Stories unavailable", MB_OK | MB_ICONWARNING | MB_TASKMODAL);
     }
@@ -249,7 +255,7 @@ namespace stories::host
                !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
     }
 
-    // File fingerprint for the supported US 1.0 Compact build. Also check the live call sites.
+    // HOODLUM needs the address translation introduced in SALF 1.1.0.
     bool SupportedGame()
     {
         auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
@@ -260,27 +266,38 @@ namespace stories::host
         if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
             nt->FileHeader.TimeDateStamp != 0x427101ca || nt->OptionalHeader.AddressOfEntryPoint != 0x424570)
             return false;
-        if (nt->OptionalHeader.SizeOfImage != 0x8B1000)
+        sa::addr::hoodlum = nt->OptionalHeader.SizeOfImage == 0x1177000;
+        if (!sa::addr::hoodlum && nt->OptionalHeader.SizeOfImage != 0x8B1000)
             return false;
         HANDLE f = CreateFileA(exe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (f == INVALID_HANDLE_VALUE)
             return false;
-        uint32_t h = 2166136261u;
-        DWORD total = 0;
-        if (PlainFile(f) && GetFileSize(f, nullptr) == 5190656)
+        const DWORD size = sa::addr::hoodlum ? 14383616 : 5190656;
+        if (!PlainFile(f) || GetFileSize(f, nullptr) != size)
         {
-            unsigned char buf[8192];
-            DWORD n;
-            while (ReadFile(f, buf, sizeof(buf), &n, nullptr) && n)
-            {
-                total += n;
-                for (DWORD i = 0; i < n; ++i)
-                    h = (h ^ buf[i]) * 16777619u;
-            }
+            CloseHandle(f);
+            return false;
         }
+        Bytes data(size);
+        DWORD total = 0;
+        const bool read = ReadFile(f, data.data(), size, &total, nullptr) && total == size;
         CloseHandle(f);
-        return total == 5190656 && h == 0x588b4373u;
+        if (!read)
+            return false;
+        try
+        {
+            const auto hash = Hash256(data);
+            if (!sa::addr::hoodlum)
+                return hash == "7aa540973455921444362ee9934cf33828c537bb81fc296e7693f41cdb6fde8f";
+            // Original US 1.0 HOODLUM and the same image with Large Address Aware enabled.
+            return hash == "a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26" ||
+                   hash == "f01a00ce950fa40ca1ed59df0e789848c6edcf6405456274965885d0929343ac";
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
     }
 
     bool DirectsTo(uintptr_t site, uintptr_t target)
@@ -1130,7 +1147,7 @@ namespace stories::host
         snprintf(expected, MAX_PATH, "%s\\scripts\\SASR.asi", root);
         if (!n || n >= MAX_PATH || lstrcmpiA(plugin, expected))
             return false;
-        if (!RequireSalf(root) || !SupportedGame())
+        if (!SupportedGame() || !RequireSalf(root))
             return false;
         snprintf(logs, MAX_PATH, "%s\\SASR", root);
         CreateDirectoryA(logs, nullptr);
@@ -1192,8 +1209,9 @@ namespace stories::host
         n = GetModuleFileNameA(self, path, MAX_PATH);
         if (!n || n >= MAX_PATH || lstrcmpiA(path, asi))
             Stop("wrong plugin path");
-        if (!SupportedGame())
+        if (!playerHost && !SupportedGame())
             Stop("unexpected executable");
+        LogLine("HOST US 1.0 %s", sa::addr::hoodlum ? "HOODLUM" : "Compact");
         if (hostTest)
             LogHostLayout("attach");
         if (!playerHost)

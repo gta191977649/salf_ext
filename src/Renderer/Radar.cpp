@@ -2,6 +2,7 @@
 #include "Renderer/Radar.h"
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SALF/Offsets.h"
 
 namespace stories
 {
@@ -14,7 +15,7 @@ namespace stories
         using Draw = void(__cdecl*)();
         using Legend = void(__cdecl*)(int, int, int);
         using Print = void(__cdecl*)(float, float, const char*);
-        Draw menuBlips;
+        Draw menuBlips, hudBlips;
         Legend menuLegend;
         Print menuPrint;
 
@@ -59,7 +60,7 @@ namespace stories
 
         void __cdecl DrawHudBlips()
         {
-            DrawMapBlips(reinterpret_cast<Draw>(DrawBlips));
+            DrawMapBlips(hudBlips);
         }
 
         void __cdecl DrawMapLegend(int x, int y, int slot)
@@ -128,11 +129,15 @@ namespace stories
         using namespace sa::addr;
         int32_t delta;
         memcpy(&delta, reinterpret_cast<void*>(HudBlipsJump + 1), sizeof(delta));
-        if (*reinterpret_cast<u8*>(HudBlipsJump) != 0xe9 || HudBlipsJump + 5 + delta != DrawBlips)
+        const auto target = HudBlipsJump + 5 + delta;
+        const auto salfBase = reinterpret_cast<uintptr_t>(GetModuleHandleA("SALF.asi"));
+        if (*reinterpret_cast<u8*>(HudBlipsJump) != 0xe9 ||
+            (target != DrawBlips && (!salf::offset::use110 || target != salfBase + salf::offset::HudBlips110)))
         {
             host::LogLine("RADAR incompatible draw sites");
             return;
         }
+        hudBlips = reinterpret_cast<Draw>(target);
         // SALF wraps all three menu calls. Chain the verified targets for other titles.
         menuBlips = reinterpret_cast<Draw>(host::OriginalCall(MenuBlipsCall, DrawBlips));
         menuLegend = reinterpret_cast<Legend>(host::OriginalCall(LegendCall, DrawLegend));

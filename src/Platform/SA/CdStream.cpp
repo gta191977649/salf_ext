@@ -57,7 +57,7 @@ namespace stories::host
     void SyncStreamQueue()
     {
         BindStreamSection(
-            0x40647D,
+            sa::addr::hoodlum ? 0x156CD9D : 0x40647D,
             "\x8b\x46\x04\x85\xc0\x74\x10\xc6\x46\x0d\x01\x8b\x56\x14\x6a\xff\x52\xff\x15\x88\x80\x85\x00",
             uintptr_t(&WaitForRead));
         BindStreamSection(

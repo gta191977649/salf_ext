@@ -14,7 +14,11 @@ namespace stories::host
         const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleA("SALF.asi"));
         if (!base || !DirectsTo(base + GetTitleManagerCall, base + GetTitleManager) ||
             !DirectsTo(base + RequestNewGameCall, base + RequestNewGame) ||
-            !Matches(base + ReadWorldReload, "\x8a\x9e\xa6\0\0\0"))
+            !Matches(base + ReadWorldReload, "\x8a\x9e"))
+            return nullptr;
+        std::uint32_t displacement;
+        std::memcpy(&displacement, reinterpret_cast<const void*>(base + ReadWorldReload + 2), sizeof(displacement));
+        if (displacement != ReloadWorld)
             return nullptr;
         return reinterpret_cast<BYTE*(__cdecl*)()>(base + GetTitleManager)();
     }

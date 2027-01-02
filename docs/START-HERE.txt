@@ -1,0 +1,21 @@
+San Andreas Stories Runtime - Dev Build (Alpha)
+
+Bugs, crashes and incomplete missions are possible. Back up your saves.
+
+1. Start with a writable, clean GTA San Andreas 1.0 US installation
+   (Compact or HOODLUM). HOODLUM requires SALF 1.1.0. If SALF asks to enable
+   Large Address Aware, back up gta_sa.exe before accepting the restart.
+   Extract the entire Full ZIP beside gta_sa.exe. It includes SALF 1.1.0 by
+   _AG, SASR and the x86 Ultimate ASI Loader by ThirteenAG (winmm.dll).
+   If you already have an ASI loader, use only one. Check docs\installation.md
+   before merging with an existing modded installation.
+2. Launch gta_sa.exe and choose a Stories title under New Game.
+3. Browse to your own US PS2 ISO for that title and acknowledge the prompt.
+   Wait for installation to finish. Keep the ISO for future repairs.
+
+Supported US PS2 versions
+  Liberty City Stories v1.01 (SLUS-21423)
+  Vice City Stories    v1.00 (SLUS-21590)
+
+See docs\installation.md for hashes, settings and troubleshooting.
+The original SALF instructions are in docs\SALF\readme.txt.

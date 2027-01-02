@@ -18,7 +18,7 @@ ninja
 ninja headers
 ```
 
-Ninja writes the shared runtime `SASR.asi`, `vcs.modloader.dll` and the developer tool `scm.exe` to `build\`. Run `ninja package` to create `build\release\SASR-Full.zip`. The player archive contains no executable or Python runtime.
+Ninja writes the shared runtime `SASR.asi`, `vcs.modloader.dll` and the developer tool `scm.exe` to `build\`. For a Full build, put the original SALF-1.1.0.zip, the tested x86 Ultimate ASI Loader as winmm.dll, and its MIT license as Ultimate-ASI-Loader.txt under `build\package-inputs\`. Run `ninja package` to create `build\release\SASR-Full.zip`. The player archive includes SALF 1.1.0 and the loader. Supply your own game executable and original discs.
 
 SASR stores the [graphics settings](docs/post-effects.md) for both games in `scripts\SASR.ini`. SALF keeps its own settings in `scripts\SALF.ini`.
 

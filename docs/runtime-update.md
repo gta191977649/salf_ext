@@ -4,7 +4,7 @@ The runtime and full packages use the same native ASI. Both support new installa
 
 ## Supported host
 
-Use GTA San Andreas 1.0 US Compact (5,190,656 bytes) with SALF 1.0.0 on 64-bit Windows. The x86 ASI loader must load `scripts\SALF.asi` before `scripts\SASR.asi`.
+Use GTA San Andreas 1.0 US Compact (5,190,656 bytes) with SALF 1.0.0 or 1.1.0 on 64-bit Windows. US 1.0 HOODLUM (14,383,616 bytes, Large Address Aware) requires SALF 1.1.0. The x86 ASI loader must load `scripts\SALF.asi` before `scripts\SASR.asi`.
 
 ## Update
 
