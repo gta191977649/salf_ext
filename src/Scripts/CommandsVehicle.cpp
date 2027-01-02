@@ -2,6 +2,33 @@
 #include "World/World.h"
 namespace stories
 {
+    // SA can finish a helicopter exit with an intact door still rotated.
+    // Directly creating a seated ped bypasses the normal entry/close task.
+    static void CloseBoardedHeliDoor(int vehicle, int actor)
+    {
+        using namespace sa::addr;
+        auto* car = reinterpret_cast<u8*(__cdecl*)(int)>(GetVehicle)(vehicle);
+        if (!car || *reinterpret_cast<const int*>(car + VehicleSubType) != 3)
+            return;
+        auto* ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+        if (!ped)
+            return;
+        // Driver, front passenger, rear left, rear right. SA eCarNodes
+        // and eDoors have different indices. Leave damaged doors alone.
+        constexpr int nodes[] = {10, 8, 11, 9};
+        for (int seat = 0; seat < 4; ++seat)
+        {
+            if (*reinterpret_cast<u8**>(car + VehicleDriver + seat * sizeof(void*)) != ped)
+                continue;
+            const int door = 2 + seat;
+            if (car[AutomobileDoorStatus + door] == 0 &&
+                reinterpret_cast<float(__thiscall*)(u8*, int)>(AutomobileDoorRatio)(car, door) > 0.f)
+                reinterpret_cast<void(__thiscall*)(u8*, void*, int, int, float, bool)>(AutomobileOpenDoor)(
+                    car, nullptr, nodes[seat], door, 0.f, false);
+            return;
+        }
+    }
+
     bool CWorld::ProcessVehicleCommands(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
         auto& a = d.args;
@@ -40,6 +67,8 @@ namespace stories
             m_Peds.m_Peds.Register(id, t.m_nOwnerId);
             m_Peds.m_State[id].scriptType = I(1);
             m_ModelInfo.m_Elements.Bind({eElement::Ped, id}, I(2), model);
+            if (IsLcs())
+                CloseBoardedHeliDoor(h, id);
             a[i].Set(id);
         };
         switch (d.operation)
@@ -967,10 +996,7 @@ namespace stories
             {
                 if (seat == -1)
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_DRIVER_OF_CAR, h, sa::tScriptOutput{0});
-                else
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, h, seat,
-                                                  sa::tScriptOutput{0});
-                const int ped = m_ScriptEngine.GetResult();
+                const int ped = seat == -1 ? m_ScriptEngine.GetResult() : CVehicle::GetPassenger(h, seat);
                 if (ped > 0 && m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_CHAR_EXIST, ped))
                     m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_LEAVE_ANY_CAR, ped);
             }

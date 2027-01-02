@@ -19,7 +19,9 @@ namespace stories::host::probe
     void TraceWheels(int handle, unsigned ms);
     void TestTrails(unsigned frame);
     bool SampleMissionDisplay(tMissionDisplay& display);
+    bool MessageInput(unsigned frames, bool disclaimer);
     void TestTitleSwitch(bool pause);
+    void TestHost(bool inGame);
     extern bool enabled, nativeReference;
     extern unsigned requested;
     void Capture(IDirect3DSurface9*, IDirect3DDevice9*);

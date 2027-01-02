@@ -77,14 +77,24 @@ namespace stories
 
     bool CCoronas::Begin(unsigned texture, bool depthTest, void* raster, bool alphaBlend)
     {
-        const auto engine = *reinterpret_cast<const uintptr_t*>(sa::addr::RwEngineInstance);
         if (!raster)
         {
             const auto tex = reinterpret_cast<void* const* const*>(sa::addr::CoronaTextures)[texture];
             if (tex)
                 raster = *tex;
         }
-        if (!engine || !raster)
+        return raster && Bind(raster, depthTest, alphaBlend);
+    }
+
+    bool CCoronas::BeginLines()
+    {
+        return Bind(nullptr, false, false);
+    }
+
+    bool CCoronas::Bind(void* raster, bool depthTest, bool alphaBlend)
+    {
+        const auto engine = *reinterpret_cast<const uintptr_t*>(sa::addr::RwEngineInstance);
+        if (!engine)
             return false;
         const auto get = *reinterpret_cast<const GetStateFn*>(engine + 0x24);
         const auto set = *reinterpret_cast<const SetStateFn*>(engine + 0x20);

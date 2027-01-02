@@ -1,28 +1,31 @@
 #include "Installer/WaterConverter.h"
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <iomanip>
 
 namespace stories::install
 {
-    Bytes ConvertWater(View game)
+    Bytes ConvertWater(View game, eStory story)
     {
         // g3DTZ CWaterLevel stores coarse cells followed by an X-major fine grid.
-        constexpr int side = 128, scale = 32, originX = -2448, originY = -2048;
+        const bool liberty = story == eStory::LCS;
+        constexpr int side = 128, scale = 32, originY = -2048;
+        const int originX = liberty ? -2048 : -2448;
         constexpr unsigned gridOffset = 12 + 64 * 64;
-        const auto water = Word(game, 0xa8);
+        const auto water = Word(game, liberty ? 0xa4 : 0xa8);
         Require(water && water <= game.size() && game.size() - water >= gridOffset + side * side,
                 "Invalid water table");
         const auto count = Word(game, water), elevations = Word(game, water + 4),
                    rectangles = Word(game, water + 8);
-        Require(count > 0 && count <= 48 && elevations && elevations <= game.size() - 48 * 4 && rectangles &&
-                    rectangles <= game.size() - 48 * 16,
-                "Invalid VCS water levels");
+        Require(count > 0 && count <= 48 && elevations && elevations <= game.size() - 48 * 4 &&
+                    (liberty || (rectangles && rectangles <= game.size() - 48 * 16)),
+                "Invalid water levels");
         std::array<float, 48> heights{};
         for (u32 i = 0; i < count; ++i)
         {
             heights[i] = std::bit_cast<float>(Word(game, elevations + 4 * i));
-            Require(std::isfinite(heights[i]), "Non-finite VCS water height");
+            Require(std::isfinite(heights[i]), "Non-finite water height");
         }
         auto grid = game.subspan(water + gridOffset, side * side);
         std::array<bool, side * side> used{};
@@ -41,16 +44,33 @@ namespace stories::install
         out << "processed\r\n" << std::fixed << std::setprecision(8);
         auto quad = [&](int x, int y, int right, int top, float z)
         {
+            std::string level;
+            if (liberty)
+            {
+                char text[64];
+                const auto result = std::to_chars(text, text + sizeof(text), double(z), std::chars_format::fixed);
+                Require(result.ec == std::errc(), "Invalid LCS water height");
+                level.assign(text, result.ptr);
+                if (level.find('.') == std::string::npos)
+                    level += ".0";
+            }
             for (int cy : {y, top})
                 for (int cx : {x, right})
-                    out << cx << ' ' << cy << ' ' << z << " 0 0 0 0 ";
+                {
+                    out << cx << ' ' << cy << ' ';
+                    if (liberty)
+                        out << level;
+                    else
+                        out << z;
+                    out << " 0 0 0 0 ";
+                }
             out << "1\r\n";
         };
         // Extend only the connected ocean to the SA world boundary.
-        if (ocean)
+        if (ocean && !liberty)
         {
             const auto z = heights[grid[0]];
-            constexpr int endX = originX + scale * side, endY = originY + scale * side;
+            const int endX = originX + scale * side, endY = originY + scale * side;
             quad(-3000, -3000, originX, 3000, z);
             quad(endX, -3000, 3000, 3000, z);
             quad(originX, -3000, endX, originY, z);
@@ -63,7 +83,11 @@ namespace stories::install
                 if (used[index] || grid[index] & 128)
                     continue;
                 auto matches = [&](int i, int j)
-                { return !used[i * side + j] && grid[i * side + j] == grid[index]; };
+                {
+                    const auto cell = grid[i * side + j];
+                    return !used[i * side + j] && (cell == grid[index] || (liberty && cell < count &&
+                                                                           heights[cell] == heights[grid[index]]));
+                };
                 int top = y + 1, right = x + 1;
                 while (top < side && matches(x, top))
                     ++top;

@@ -1,6 +1,6 @@
 # VCS installation from a PS2 disc image
 
-This design describes the intended player experience and acceptance criteria. The [current development build](architecture.md#development-environment) still requires external converters for part of the asset pack. See [installed assets](pc-assets.md) for the current sandbox procedure.
+This design describes the intended player experience and acceptance criteria. The [native installer](iso-conversion.md) runs in the ASI. See [installed assets](pc-assets.md) for the current sandbox procedure.
 
 ## Player directory layout
 

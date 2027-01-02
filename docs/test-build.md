@@ -197,6 +197,17 @@ The two PCM banks can remain resident across switches while native audio channel
 buffers. Final shutdown releases them after the host audio engine returns. A valid heap and
 stable texture counts alone cannot rule out leaks or out-of-bounds access.
 
+After the heap-profiled LCS round trip and a zero exit code, run
+`python -B -m tools.Validation.check_memory`. Add `--drive` for a run in
+`build/sandbox/drive`. The checker validates the latest process, session and
+rail teardown order, native D3D cache clears and per-sample heap totals.
+The initialized slot count can grow as new formats appear. Every world shutdown
+must log zero remaining cached textures. Use at least four round trips for
+trend comparisons. For each title, `recurringBytes` excludes the cold sample
+and sums the smallest positive increase per allocation size across all remaining
+intervals. A size that shrinks or stays flat in any interval contributes zero.
+The metric describes allocation trends and cannot identify individual objects.
+
 ## Strict campaign test
 
 Start in the repository root with an idle sandbox. Refresh the pose bank after changing the converted animation groups. This step reads the verified US disc and replaces only the script animation member and its lookup table in the lab.
@@ -222,6 +233,8 @@ Write one ASCII command to `build/campaign.in` during a campaign test. Wait for 
 | `status` | Log mission threads, object health, characters, leaders, tasks, seats, vehicle positions, headings and fork travel. |
 | `hold`, `continue` | Pause or resume automatic travel to contacts and friendly characters. Script coordinate markers remain active. |
 | `shots script` | Keep scripted camera cuts and actor tasks running while skipping only motion-captured cutscenes. Sample the same telemetry as `shots on`. |
+| `skipframe N` | Request the normal automatic campaign skip at the first motion-capture frame at or after N. The default is 180. Check the released frame in the log. |
+| `inspect threads` | Log the active scripts, instruction pointers, wake times and suspension state without changing the VM. |
 | `shots on`, `shots off` | Suspend or resume automatic scene skips during campaign testing. While enabled, log camera and actor positions, gesture weights and playback times, and capture up to 12 delayed frames of scripted shots. |
 | `travel <x> <y> <z>`, `approach <ped>` | Move the player or their vehicle to a point or near a character. |
 | `ground <x> <y> <z>` | Probe loaded collision at a point without moving. |

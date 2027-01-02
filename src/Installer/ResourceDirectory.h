@@ -24,9 +24,12 @@ namespace stories::install
         CISOReader& m_Disc;
         tDiscExtent m_Image;
         std::vector<tResourceEntry> m_Entries;
+        eStory m_Story;
+        void ReadLibertyDirectory();
+        Bytes VerifyLiberty(const std::function<void()>& poll) const;
 
     public:
-        explicit CResourceDirectory(CISOReader& disc);
+        explicit CResourceDirectory(CISOReader& disc, eStory story);
         const std::vector<tResourceEntry>& Entries() const;
         Bytes Read(const tResourceEntry& entry) const;
         Bytes Verify(const std::function<void()>& poll) const;

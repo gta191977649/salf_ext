@@ -45,6 +45,7 @@ namespace stories
             std::string animation;
             unsigned endTick = 0;
             int handle = 0;
+            bool keysCurrent = false;
             std::vector<Pose> transforms;
         };
         struct Cue

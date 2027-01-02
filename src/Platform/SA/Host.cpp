@@ -1,5 +1,6 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SA/CrashReport.h"
 #include "Platform/SA/Radio.h"
 #include "Platform/SA/PlayerRules.h"
 #include "Core/GameResources.h"
@@ -26,6 +27,8 @@ namespace stories::host
     static const char* windowClass = "SASR Lab";
     static const wchar_t* privateCaption = nullptr;
     static const char* instanceName = nullptr;
+    static bool hostTest = false;
+    static bool playerHost = false;
     static const char* const& profile = CFileMgr::Profile;
     static char gallery[MAX_PATH], tracks[MAX_PATH];
     constexpr uintptr_t gameUser = 0xC92368, gameGallery = 0xC92268, gameTracks = 0xC92168;
@@ -57,25 +60,121 @@ namespace stories::host
         return ReadStream(data, 22, sa::addr::ReadTxd);
     }
 
+    namespace
+    {
+        bool storiesReady = false;
+
+        HMODULE Fastman()
+        {
+            auto module = GetModuleHandleA("$fastman92limitAdjuster.asi");
+            return module ? module : GetModuleHandleA("fastman92limitAdjuster.asi");
+        }
+
+        unsigned ModelSlots()
+        {
+            using namespace sa::addr;
+            if (!Matches(ModelTableInit, "\x53\x56\x57\x33\xc0\xb9") ||
+                !Matches(ModelTableInitOperand - 1, "\xbf") || !Matches(ModelTableInitOperand + 4, "\xf3\xab") ||
+                memcmp(reinterpret_cast<void*>(ModelTableInitOperand), reinterpret_cast<void*>(ModelTableOperand),
+                       4))
+                return 0;
+            unsigned count;
+            memcpy(&count, reinterpret_cast<void*>(ModelTableInit + 6), 4);
+            return count;
+        }
+    } // namespace
+
+    unsigned FirstPathModel()
+    {
+        if (!Matches(sa::addr::ScenePathRequest - 15, "\x8d\xbd"))
+            return 0;
+        unsigned model;
+        memcpy(&model, reinterpret_cast<void*>(sa::addr::ScenePathRequest - 13), 4);
+        return model;
+    }
+
     bool SupportsExtendedModels()
     {
-        using namespace sa::addr;
-        // CModelInfo::Initialise clears 32000 pointers with rep stosd.
-        if (!Matches(ModelTableInit, "\x53\x56\x57\x33\xc0\xb9\x00\x7d\x00\x00\xbf") ||
-            !Matches(ModelTableInitOperand + 4, "\xf3\xab") || !Matches(ModelTableInstruction, "\x8b\x14\x8d"))
-            return false;
-        uintptr_t init, live;
-        memcpy(&init, reinterpret_cast<void*>(ModelTableInitOperand), sizeof(init));
-        memcpy(&live, reinterpret_cast<void*>(ModelTableOperand), sizeof(live));
-        return live && init == live;
+        return storiesReady;
+    }
+
+    static void LogHostLayout(const char* stage)
+    {
+        LogLine("HOST TEST layout stage=%s SALF=%d models=%u paths=%u", stage,
+                GetModuleHandleA("SALF.asi") != nullptr, ModelSlots(), FirstPathModel());
+    }
+
+    static DWORD WINAPI ShowDependencyWarning(void* context)
+    {
+        char text[768];
+        snprintf(text, sizeof(text),
+                 "San Andreas Stories Runtime (SASR) is an SCM runtime that extends San Andreas Legacy Framework "
+                 "(SALF) to run Liberty City Stories and Vice City Stories.\n\n"
+                 "%s\n\nSupported version: SALF 1.0.0\n"
+                 "Install SALF 1.0.0 and make sure scripts\\SALF.asi loads before scripts\\SASR.asi. "
+                 "Then restart the game.",
+                 static_cast<const char*>(context));
+        MessageBoxA(nullptr, text, "SASR - Stories unavailable", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        LogLine("HOST dependency warning dismissed");
+        return 0;
+    }
+
+    static bool RequireSalf(const char* root)
+    {
+        // The SALF hook offsets are specific to the verified 1.0.0 build.
+        char expected[MAX_PATH], loaded[MAX_PATH];
+        snprintf(expected, sizeof(expected), "%s\\scripts\\SALF.asi", root);
+        const auto module = GetModuleHandleA("SALF.asi");
+        const char* reason = nullptr;
+        if (GetFileAttributesA(expected) == INVALID_FILE_ATTRIBUTES)
+            reason = "SALF was not found in the scripts folder.";
+        else
+        {
+            try
+            {
+                if (Hash256(install::SmallFile(expected)) !=
+                    "41fb85518cf8ad4e24974015d9cab1308cb6ab6d1109e098b1e414e408012c9f")
+                    reason = "This build of SALF is not supported.";
+            }
+            catch (const std::exception&)
+            {
+                reason = "SASR could not read scripts\\SALF.asi.";
+            }
+        }
+        if (!reason)
+        {
+            const auto n = module ? GetModuleFileNameA(module, loaded, MAX_PATH) : 0;
+            if (!n || n >= MAX_PATH || lstrcmpiA(loaded, expected) || !GetProcAddress(module, "SalfApiExport"))
+                reason = "SALF was found but its API is unavailable.";
+            else if (Fastman())
+                reason = "Disable fastman92 Limit Adjuster. SALF already provides the required engine limits.";
+        }
+        if (!reason)
+            return true;
+        LogLine("HOST warning %s", reason);
+        // Attach runs under the loader lock. Display the dialog on a worker after returning.
+        if (!QueueUserWorkItem(ShowDependencyWarning, const_cast<char*>(reason), WT_EXECUTEDEFAULT))
+            LogLine("HOST cannot queue dependency warning error=%lu", GetLastError());
+        return false;
+    }
+
+    static void CheckHost()
+    {
+        const auto slots = ModelSlots(), paths = FirstPathModel();
+        storiesReady = slots == 32000 && paths == sa::addr::PathModelFirst && !Fastman();
+        LogLine("HOST SALF 1.0.0 models=%u paths=%u ready=%d", slots, paths, storiesReady);
+        if (!storiesReady)
+            MessageBoxA(nullptr,
+                        "SASR requires the engine limits provided by SALF 1.0.0.\n\n"
+                        "Disable other limit adjusters, check your SALF installation and restart the game.",
+                        "SASR - Stories unavailable", MB_OK | MB_ICONWARNING | MB_TASKMODAL);
     }
 
     u8* ModelInfo(int saModel)
     {
         using namespace sa::addr;
         if (saModel < 0 || saModel >= CModelBindings::ReservedStart ||
-            (saModel >= CModelBindings::ExtendedStart && !SupportsExtendedModels()) ||
-            !Matches(ModelTableInstruction, "\x8b\x14\x8d"))
+            (saModel >= CModelBindings::ExtendedStart && !SupportsExtendedModels()) || !ModelSlots())
             return nullptr;
         u8** table;
         std::memcpy(&table, reinterpret_cast<void*>(ModelTableOperand), sizeof(table));
@@ -133,8 +232,7 @@ namespace stories::host
         LogLine("HOST FAIL %s", why);
         if (file != INVALID_HANDLE_VALUE)
             FlushFileBuffers(file);
-        TerminateProcess(GetCurrentProcess(), 0x56534301);
-        __builtin_trap();
+        crash::Stop(why);
     }
 
     bool RegularDirectory(const char* path)
@@ -151,8 +249,8 @@ namespace stories::host
                !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
     }
 
-    // File fingerprint for this lab build. Also check the actual in-memory call sites.
-    bool Compact()
+    // File fingerprint for the supported US 1.0 Compact build. Also check the live call sites.
+    bool SupportedGame()
     {
         auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
         if (uintptr_t(base) != 0x400000)
@@ -160,8 +258,9 @@ namespace stories::host
         auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
         auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
         if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
-            nt->FileHeader.TimeDateStamp != 0x427101ca || nt->OptionalHeader.SizeOfImage != 0x8b1000 ||
-            nt->OptionalHeader.AddressOfEntryPoint != 0x424570)
+            nt->FileHeader.TimeDateStamp != 0x427101ca || nt->OptionalHeader.AddressOfEntryPoint != 0x424570)
+            return false;
+        if (nt->OptionalHeader.SizeOfImage != 0x8B1000)
             return false;
         HANDLE f = CreateFileA(exe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -222,7 +321,7 @@ namespace stories::host
     }
 
     // Only the process's initial, single-threaded ASI loading phase installs these.
-    static void WriteCode(uintptr_t site, const BYTE* code, size_t length)
+    void WriteCode(uintptr_t site, const BYTE* code, size_t length)
     {
         auto* dst = reinterpret_cast<void*>(site);
         DWORD old, ignored;
@@ -312,7 +411,7 @@ namespace stories::host
 
     // CWorld::Process caches the next moving node before running control.
     // An earlier update can destroy that entity. Its final CPlaceable vtable
-    // contains only a destructor — slot 0x28 is unrelated read-only data.
+    // contains only a destructor â€” slot 0x28 is unrelated read-only data.
     extern "C" __attribute__((used)) bool __cdecl StoriesExpiredEntity()
     {
         if (!selected && !lcsSelected)
@@ -549,6 +648,7 @@ namespace stories::host
         const unsigned frameNo = *reinterpret_cast<volatile unsigned*>(0xB7CB4C);
         if (!samples)
         {
+            crash::Arm();
             firstThread = tid;
             HWND w = nullptr;
             EnumThreadWindows(tid, FindGameWindow, reinterpret_cast<LPARAM>(&w));
@@ -566,12 +666,19 @@ namespace stories::host
             Stop("Idle thread changed");
         if (probe::enabled)
             sa::CPlayerRules::Test();
+        if (hostTest)
+        {
+            if (!samples)
+                LogHostLayout("world");
+            probe::TestHost(true);
+        }
         if (probe::enabled && !booted && !setup::menu[0x5c])
             probe::TestTitleSwitch(true);
         if (++samples <= 3 || samples % 120 == 0)
         {
             const char* prefix = reinterpret_cast<const char*>(savePrefix);
-            if (*prefix && (_strnicmp(prefix, profile, strlen(profile)) || prefix[strlen(profile)] != '\\'))
+            if (!playerHost && *prefix &&
+                (_strnicmp(prefix, profile, strlen(profile)) || prefix[strlen(profile)] != '\\'))
                 Stop("save prefix outside sandbox");
             HMODULE salf = GetModuleHandleA("SALF.asi");
             LogLine("IDLE sample=%lu thread=%lu frame=%u ms=%u SALF=%d api=%d save=%.255s", samples, tid, frameNo,
@@ -590,7 +697,15 @@ namespace stories::host
     {
         int result = reinterpret_cast<int(__cdecl*)(int, void*)>(0x619b60)(event, data);
         static unsigned frames;
-        ++frames;
+        if (++frames == 1)
+            CheckHost();
+        if (hostTest && *reinterpret_cast<int*>(sa::addr::GameState) == 7)
+        {
+            if (frames == 1)
+                LogHostLayout("frontend");
+            probe::TestHost(false);
+            return result;
+        }
         if (strstr(GetCommandLineA(), " -stories-trails-test"))
         {
             probe::TestTrails(frames);
@@ -659,8 +774,13 @@ namespace stories::host
                             stack[2]);
                 }
             }
-            if (c->Eip == 0x534134 && c->Esi)
-                LogLine("FAULT missing COL for model=%u", *reinterpret_cast<unsigned short*>(c->Esi + 0x22));
+            const auto tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+            if (c->Esp >= uintptr_t(tib->StackLimit) && c->Esp <= uintptr_t(tib->StackBase) - 32)
+            {
+                auto stack = reinterpret_cast<const DWORD*>(c->Esp);
+                LogLine("FAULT stack %lx %lx %lx %lx %lx %lx %lx %lx", stack[0], stack[1], stack[2], stack[3],
+                        stack[4], stack[5], stack[6], stack[7]);
+            }
             LogLine("FAULT ip=%08lx memory=%08lx eax=%lx ebx=%lx ecx=%lx edx=%lx esi=%lx edi=%lx state=%d", c->Eip,
                     e->ExceptionRecord->ExceptionInformation[1], c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi,
                     *reinterpret_cast<int*>(sa::addr::GameState));
@@ -678,7 +798,8 @@ namespace stories::host
         using namespace sa::addr;
         constexpr uintptr_t FindGarageDoors = 0x449FF0;
         const auto garage = *reinterpret_cast<u8**>(camera + 0x81C);
-        if (!camera[0x26] || !camera[0x4E] || !garage || garage[0x4C] != 5 || std::memcmp(garage + 0x44, "VCSG", 4))
+        if (!camera[0x26] || !camera[0x4E] || !garage || garage[0x4C] != 5 ||
+            std::memcmp(garage + 0x44, "VCSG", 4))
             return;
         auto& eye = *reinterpret_cast<CVector*>(FixedSource);
         auto& active = *reinterpret_cast<CVector*>(CamFixedSource + offset);
@@ -694,7 +815,8 @@ namespace stories::host
         reinterpret_cast<void(__thiscall*)(void*, u8**, u8**)>(FindGarageDoors)(garage, &first, &second);
         if (!first && !second)
             return;
-        auto closedPosition = [](const u8* door) {
+        auto closedPosition = [](const u8* door)
+        {
             auto base = *reinterpret_cast<const u8* const*>(door + ObjectDummy);
             if (!base)
                 base = door;
@@ -713,16 +835,15 @@ namespace stories::host
         const auto d = entrance - centre;
         const float u = d.x * a.x + d.y * a.y, v = d.x * b.x + d.y * b.y;
         const float distance = std::hypot(eye.x - entrance.x, eye.y - entrance.y);
-        if (!(g[8] > 0 && g[9] > 0 && distance > 0) ||
-            (std::abs(u) < g[8] * .25f && std::abs(v) < g[9] * .25f))
+        if (!(g[8] > 0 && g[9] > 0 && distance > 0) || (std::abs(u) < g[8] * .25f && std::abs(v) < g[9] * .25f))
             return;
-        const auto outward = std::abs(u) * g[9] > std::abs(v) * g[8] ? a * std::copysign(1.f, u)
-                                                                     : b * std::copysign(1.f, v);
+        const auto outward =
+            std::abs(u) * g[9] > std::abs(v) * g[8] ? a * std::copysign(1.f, u) : b * std::copysign(1.f, v);
         auto position = entrance + outward * distance;
         position.z = eye.z;
         if (CFileMgr::HasArgument(" -stories-probe"))
-            LogLine("GARAGE camera old=%.2f,%.2f door=%.2f,%.2f eye=%.2f,%.2f,%.2f",
-                    eye.x, eye.y, entrance.x, entrance.y, position.x, position.y, position.z);
+            LogLine("GARAGE camera old=%.2f,%.2f door=%.2f,%.2f eye=%.2f,%.2f,%.2f", eye.x, eye.y, entrance.x,
+                    entrance.y, position.x, position.y, position.z);
         previous = garage;
         active = eye = last = position;
     }
@@ -759,10 +880,11 @@ namespace stories::host
                     if (shot.m_bTrackY && std::abs(delta.y) < 2.f)
                         eye.y += delta.y;
                     if (testReverse)
-                        LogLine("REVERSE pos=%.5f,%.5f eye=%.5f,%.5f delta=%.5f,%.5f follow=%d%d pedal=%g,%g gear=%d",
-                                pos.x, pos.y, eye.x, eye.y, delta.x, delta.y, shot.m_bTrackX, shot.m_bTrackY,
-                                *reinterpret_cast<const float*>(car + VehiclePedals),
-                                *reinterpret_cast<const float*>(car + VehiclePedals + 4), car[0x4B4]);
+                        LogLine(
+                            "REVERSE pos=%.5f,%.5f eye=%.5f,%.5f delta=%.5f,%.5f follow=%d%d pedal=%g,%g gear=%d",
+                            pos.x, pos.y, eye.x, eye.y, delta.x, delta.y, shot.m_bTrackX, shot.m_bTrackY,
+                            *reinterpret_cast<const float*>(car + VehiclePedals),
+                            *reinterpret_cast<const float*>(car + VehiclePedals + 4), car[0x4B4]);
                 }
             }
         }
@@ -841,6 +963,7 @@ namespace stories::host
     }
     int __cdecl InitDeviceEvent(int event, void* data)
     {
+        crash::Arm();
         LogLine("DEVICE initialization monitors=%d resolution=%dx%d", GetSystemMetrics(SM_CMONITORS),
                 GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         auto status = reinterpret_cast<int(__cdecl*)(int, void*)>(0x619b60)(event, data);
@@ -865,14 +988,14 @@ namespace stories::host
             loading.Shutdown();
             // SA deletes the track table in CTrain::Shutdown. Restore borrowed nodes
             // while the vehicle pools, script engine, audio and RenderWare are still live.
-            UnmountStoryResources();
+            EndStorySession(eSessionEnd::Exit);
             LogLine("EXIT session released ms=%lu", GetTickCount() - start);
         }
 
         bool __cdecl OnGameShutdown()
         {
             if (booted)
-                CTxdStore::PrepareFxShutdown();
+                CTxdStore::PrepareShutdown();
             PrepareExit();
             const bool result = shutdownGame();
             LogLine("EXIT game shutdown returned");
@@ -911,7 +1034,7 @@ namespace stories::host
         static char name[29], build[MAX_PATH], user[MAX_PATH], regression[MAX_PATH];
         static wchar_t caption[29];
         const bool lcs = CFileMgr::HasArgument(" -stories-lcs-story");
-        for (unsigned slot = 1; ; ++slot)
+        for (unsigned slot = 1;; ++slot)
         {
             const bool probe = CFileMgr::HasArgument(" -stories-probe");
             snprintf(name, sizeof(name), "SASR %s %s %u", lcs ? "LCS" : "VCS", probe ? "Test" : "Play", slot);
@@ -975,67 +1098,118 @@ namespace stories::host
         LogLine("INSTANCE Mod Loader controller=%s", name);
     }
 
+    static void SelectLab(const char* root, const char* name, const wchar_t* caption)
+    {
+        static char executable[MAX_PATH], user[MAX_PATH], regression[MAX_PATH];
+        snprintf(executable, sizeof(executable), "%s\\SASR.exe", root);
+        exe = executable;
+        windowClass = name;
+        privateCaption = caption;
+        CFileMgr::Lab = CFileMgr::Build = root;
+        snprintf(user, sizeof(user), "%s\\userfiles", root);
+        snprintf(regression, sizeof(regression), "%s\\save-regression", root);
+        CFileMgr::Profile = user;
+        CFileMgr::Regression = regression;
+    }
+
+    static bool SelectPlayer(const char* path, HMODULE self)
+    {
+        const auto slash = strrchr(path, '\\');
+        if (!slash || lstrcmpiA(slash + 1, "gta_sa.exe") || slash - path > MAX_PATH - 64 ||
+            GetModuleHandleA("samp.dll") || GetModuleHandleA("core.dll") || GetModuleHandleA("mta.dll") ||
+            CFileMgr::HasArgument(" -stories-"))
+            return false;
+        static char image[MAX_PATH], root[MAX_PATH], logs[MAX_PATH];
+        strcpy(image, path);
+        memcpy(root, path, slash - path);
+        exe = image;
+        if (!RegularDirectory(root))
+            return false;
+        char plugin[MAX_PATH], expected[MAX_PATH];
+        const DWORD n = GetModuleFileNameA(self, plugin, MAX_PATH);
+        snprintf(expected, MAX_PATH, "%s\\scripts\\SASR.asi", root);
+        if (!n || n >= MAX_PATH || lstrcmpiA(plugin, expected))
+            return false;
+        if (!RequireSalf(root) || !SupportedGame())
+            return false;
+        snprintf(logs, MAX_PATH, "%s\\SASR", root);
+        CreateDirectoryA(logs, nullptr);
+        if (!RegularDirectory(logs))
+            return false;
+        CFileMgr::Lab = root;
+        CFileMgr::Build = logs;
+        // Let SA initialise its original user directory. Only the two Stories
+        // file prefixes and the verified mission pack files are ours.
+        CFileMgr::Profile = reinterpret_cast<const char*>(gameUser);
+        windowClass = "Grand theft auto San Andreas";
+        playerHost = true;
+        return true;
+    }
+
     void Attach(HMODULE self)
     {
         char path[MAX_PATH]{};
         DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
-        // The original LCS automation labs keep their fixed paths.
         // Never accept a directory from the command line or the environment.
-        if (n && n < MAX_PATH && !lstrcmpiA(path, TEST_ROOT "\\play\\SASR.exe"))
-        {
-            exe = TEST_ROOT "\\play\\SASR.exe";
-            windowClass = "SASR LCS Play";
-            privateCaption = L"SASR LCS Play";
-            CFileMgr::Lab = CFileMgr::Build = TEST_ROOT "\\play";
-            CFileMgr::Profile = TEST_ROOT "\\play\\userfiles";
-            CFileMgr::Regression = TEST_ROOT "\\play\\save-regression";
-        }
-        else if (n && n < MAX_PATH && !lstrcmpiA(path, TEST_ROOT "\\drive\\SASR.exe"))
-        {
-            exe = TEST_ROOT "\\drive\\SASR.exe";
-            windowClass = "SASR LCS Drive";
-            privateCaption = L"SASR LCS Drive";
-            CFileMgr::Lab = CFileMgr::Build = TEST_ROOT "\\drive";
-            CFileMgr::Profile = TEST_ROOT "\\drive\\userfiles";
-            CFileMgr::Regression = TEST_ROOT "\\drive\\save-regression";
-        }
-        if (!n || n >= MAX_PATH || lstrcmpiA(path, exe))
+        if (!n || n >= MAX_PATH)
             return;
+        if (!lstrcmpiA(path, TEST_ROOT "\\play\\SASR.exe"))
+            SelectLab(TEST_ROOT "\\play", "SASR LCS Play", L"SASR LCS Play");
+        else if (!lstrcmpiA(path, TEST_ROOT "\\drive\\SASR.exe"))
+            SelectLab(TEST_ROOT "\\drive", "SASR LCS Drive", L"SASR LCS Drive");
+        else if (!lstrcmpiA(path, TEST_ROOT "\\standalone\\SASR.exe"))
+            SelectLab(TEST_ROOT "\\standalone", "SASR Standalone", L"SASR Standalone");
+        else if (!lstrcmpiA(path, TEST_ROOT "\\integrated\\SASR.exe"))
+            SelectLab(TEST_ROOT "\\integrated", "SASR Integrated", L"SASR Integrated");
+        else if (lstrcmpiA(path, exe) && !SelectPlayer(path, self))
+            return;
+        hostTest = CFileMgr::HasArgument(" -stories-host-test");
         char scripts[MAX_PATH], asi[MAX_PATH], logPath[MAX_PATH];
         snprintf(scripts, MAX_PATH, "%s\\scripts", CFileMgr::Lab);
         snprintf(asi, MAX_PATH, "%s\\SASR.asi", scripts);
-        if (!RegularDirectory("D:\\dev") || !RegularDirectory("D:\\dev\\salf_ext") ||
-            !RegularDirectory("D:\\dev\\salf_ext\\build") || !RegularDirectory(TEST_ROOT) ||
-            !RegularDirectory(CFileMgr::Lab) || !RegularDirectory(scripts))
+        if (!RegularDirectory(CFileMgr::Lab) || !RegularDirectory(scripts))
+            return;
+        crash::Install(self, CFileMgr::HasArgument(" -stories-background-test"));
+        if (!playerHost && (!RegularDirectory("D:\\dev") || !RegularDirectory("D:\\dev\\salf_ext") ||
+                            !RegularDirectory("D:\\dev\\salf_ext\\build") || !RegularDirectory(TEST_ROOT)))
             Stop("sandbox directory");
         if (!lstrcmpiA(path, TEST_ROOT "\\SASR.exe"))
             SelectInstance();
-        snprintf(logPath, MAX_PATH, "%s\\host.log", CFileMgr::MultiInstance ? CFileMgr::Build : CFileMgr::Lab);
+        snprintf(logPath, MAX_PATH, "%s\\host.log",
+                 playerHost || CFileMgr::MultiInstance ? CFileMgr::Build : CFileMgr::Lab);
         snprintf(gallery, MAX_PATH, "%s\\Gallery", profile);
         snprintf(tracks, MAX_PATH, "%s\\User Tracks", profile);
-        file = CreateFileA(logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        file = CreateFileA(logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                           FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (!PlainFile(file))
         {
             file = INVALID_HANDLE_VALUE;
+            if (playerHost)
+                return;
             Stop("bad log");
         }
         LogLine("HOST attaching pid=%lu thread=%lu", GetCurrentProcessId(), GetCurrentThreadId());
         n = GetModuleFileNameA(self, path, MAX_PATH);
         if (!n || n >= MAX_PATH || lstrcmpiA(path, asi))
             Stop("wrong plugin path");
-        if (!Compact())
+        if (!SupportedGame())
             Stop("unexpected executable");
-        if (!RegularDirectory(profile))
-            Stop("create sandbox userfiles before launch");
-        CreateDirectoryA(gallery, nullptr);
-        CreateDirectoryA(tracks, nullptr);
-        if (!RegularDirectory(gallery) || !RegularDirectory(tracks))
-            Stop("bad profile directories");
+        if (hostTest)
+            LogHostLayout("attach");
+        if (!playerHost)
+        {
+            if (!RegularDirectory(profile))
+                Stop("create sandbox userfiles before launch");
+            CreateDirectoryA(gallery, nullptr);
+            CreateDirectoryA(tracks, nullptr);
+            if (!RegularDirectory(gallery) || !RegularDirectory(tracks))
+                Stop("bad profile directories");
+        }
         if (*reinterpret_cast<char*>(gameUser) || *reinterpret_cast<char*>(savePrefix))
             Stop("late load, user directory already initialized");
         constexpr uintptr_t opens[] = {0x7489A4, 0x57C676, 0x57C906};
-        if (!Matches(0x744FB0, "\x83\xec\x0c\x8d\x44\x24\x00\x50\x68\x19\x00\x02\x00") ||
+        if ((!Matches(0x744FB0, "\x83\xec\x0c\x8d\x44\x24\x00\x50\x68\x19\x00\x02\x00") &&
+             !Matches(0x744FB0, "\x83\xec\x0c\x8d\x44\x24\x00\x50\xe9\x4a\x18\xcc\xff")) ||
             !DirectsTo(0x538860, 0x744FB0) || !DirectsTo(0x747470, 0x744FB0) || !DirectsTo(0x747476, 0x619040) ||
             !DirectsTo(0x619075, 0x744FB0) ||
             !Matches(0x53E990, "\x8b\x15\x38\x70\xc1\x00\x52\xe8\x44\x6b\x1f\x00"))
@@ -1048,7 +1222,8 @@ namespace stories::host
         auto& appClass = *reinterpret_cast<const char**>(0x8d6224);
         if (!Matches(0x7468e0, "\xa1\x24\x62\x8d\x00") || strcmp(appClass, "Grand theft auto San Andreas"))
             Stop("unexpected application identity");
-        appClass = windowClass;
+        if (!playerHost)
+            appClass = windowClass;
         if (instanceName)
         {
             if (!DirectsTo(0x74872d, 0x7468e0))
@@ -1059,6 +1234,15 @@ namespace stories::host
         }
         if (CFileMgr::HasArgument(" -stories-background-test"))
             MuteTestAudio();
+        if (!playerHost)
+        {
+            SandboxUser();
+            Branch(0x744FB0, uintptr_t(&SandboxUser), 0xe9);
+            for (auto addr : opens)
+                Branch(addr, uintptr_t(&SettingsOpen), 0xe8);
+            if (!RequireSalf(CFileMgr::Lab))
+                return;
+        }
         PrivateStreamQueue();
         SyncStreamQueue();
         NativeDepth();
@@ -1088,8 +1272,8 @@ namespace stories::host
         MountPack();
         CTxdStore::Install();
         // Chain SALF's exit handler. These two WinMain calls are never used for restarts.
-        shutdownGame = reinterpret_cast<decltype(shutdownGame)>(
-            OriginalCall(sa::addr::ExitGameCall, sa::addr::GameShutdown));
+        shutdownGame =
+            reinterpret_cast<decltype(shutdownGame)>(OriginalCall(sa::addr::ExitGameCall, sa::addr::GameShutdown));
         shutdownAudio = reinterpret_cast<decltype(shutdownAudio)>(
             OriginalCall(sa::addr::ExitAudioCall, sa::addr::AudioShutdown));
         Branch(sa::addr::ExitGameCall, uintptr_t(&OnGameShutdown), 0xe8);
@@ -1109,7 +1293,7 @@ namespace stories::host
         InstallPedRender();
         CRadar::Install();
         probe::Install();
-        if (probe::enabled && DirectsTo(0x748847, 0x619b60))
+        if (DirectsTo(0x748847, 0x619b60))
             Branch(0x748847, uintptr_t(&InitDeviceEvent), 0xe8);
         // Preserve the original SALF/SA chain independently at both camera calls.
         initial = reinterpret_cast<Initial>(OriginalCall(sa::addr::InitialCameraCall, sa::addr::CameraProcess));
@@ -1118,10 +1302,6 @@ namespace stories::host
         Branch(sa::addr::GameCameraCall, uintptr_t(&ProcessGameCamera), 0xe8);
         Branch(sa::addr::InitialCameraCall, uintptr_t(&InitialCamera), 0xe8);
         Branch(sa::addr::RestartCameraCall, uintptr_t(&RestartCamera), 0xe8);
-        SandboxUser();
-        Branch(0x744FB0, uintptr_t(&SandboxUser), 0xe9);
-        for (auto addr : opens)
-            Branch(addr, uintptr_t(&SettingsOpen), 0xe8);
         Branch(0x53E997, uintptr_t(&Frame), 0xe8);
         if (DirectsTo(0x53bee6, 0x541dd0))
         {

@@ -293,10 +293,25 @@ namespace stories
             break;
         }
         case scm::eOperation::SetCharAnsweringMobile:
+        {
             if (!IsPedValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_USE_MOBILE_PHONE, h, int(I(1) != 0));
+            // SA 1.0 CTaskComplexUseMobilePhone creates its own weapon clump
+            // during PHONE_IN. AddWeaponModel does not stream its model.
+            const bool answer = I(1) != 0;
+            if (answer)
+            {
+                const int visual = m_ModelInfo.m_nMobilePhoneModel;
+                if (visual < 0)
+                    return false;
+                reinterpret_cast<void(__cdecl*)(int, int)>(sa::addr::RequestModel)(visual, 0);
+            }
+            CStreaming::CModelRequest phone(m_ScriptEngine, sa::addr::ModelCellphone, answer);
+            if (answer && !m_ScriptEngine.ExecuteCommand(sa::COMMAND_HAS_MODEL_LOADED, sa::addr::ModelCellphone))
+                return false;
+            m_ScriptEngine.ExecuteCommand(sa::COMMAND_TASK_USE_MOBILE_PHONE, h, int(answer));
             break;
+        }
         case scm::eOperation::UnknownCharCheckCommand8517:
             test(IsPedValid(h) && (m_Peds.m_State[h].pedFlags[2] & (1ull << 5)));
             break;
@@ -1265,9 +1280,7 @@ namespace stories
             const int car = m_ScriptEngine.GetResult();
             if (!m_ScriptEngine.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, car))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, car, 0,
-                                          sa::tScriptOutput{0});
-            if (m_ScriptEngine.GetResult() != h)
+            if (CVehicle::GetPassenger(car, 0) != h)
                 break;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_DRIVER_OF_CAR, car, sa::tScriptOutput{0});
             if (m_ScriptEngine.GetResult() < 0)
@@ -1277,9 +1290,7 @@ namespace stories
         case scm::eOperation::GetCharInCarPassengerSeat:
             if (!IsVehicleValid(h))
                 return false;
-            m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, h, I(1),
-                                          sa::tScriptOutput{0});
-            a[2].Set(m_ScriptEngine.GetResult());
+            a[2].Set(CVehicle::GetPassenger(h, I(1)));
             break;
         case scm::eOperation::MarkCharAsNoLongerNeeded:
         case scm::eOperation::RemoveCharElegantly:
@@ -1897,6 +1908,15 @@ namespace stories
                 m_Player.m_fAttachedPitchUp = mountedBike ? pitchUp * radians : 0.f;
                 m_Player.m_fAttachedPitchDown = mountedBike ? pitchDown * radians : 0.f;
                 m_Player.m_nAttachedWeaponMode = *reinterpret_cast<const uint16_t*>(sa::addr::PlayerWeaponMode);
+                m_Player.m_fInitialGunnerYaw.reset();
+                if (mountedBike && unsigned(I(5)) < 4)
+                {
+                    // Stories starts at zero yaw relative to the mount. SA mode 45
+                    // starts on the negative world X axis (US 1.0 0x5117BB).
+                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_GET_CAR_HEADING, I(1), sa::tScriptOutput{0});
+                    m_Player.m_fInitialGunnerYaw =
+                        (m_ScriptEngine.GetFloatResult(0) + 90.f * (I(5) - 1)) * radians;
+                }
             }
             m_Scripts.m_Log << "ATTACH " << h << (object ? " object=" : " vehicle=") << I(1) << " offset=" << F(2)
                             << "," << F(3) << "," << F(4) << " weapon=" << w << "\n"
@@ -1905,7 +1925,15 @@ namespace stories
         }
         case scm::eOperation::DetachCharFromCar:
             if (IsPedValid(h) && m_Peds.m_Attached.erase(h))
+            {
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_DETACH_CHAR_FROM_CAR, h);
+                if (h == m_Player.m_nActor)
+                {
+                    m_Player.m_fInitialGunnerYaw.reset();
+                    m_Player.m_nAttachedWeaponMode = 0;
+                    m_Player.m_fAttachedPitchUp = m_Player.m_fAttachedPitchDown = 0.f;
+                }
+            }
             break;
         case scm::eOperation::CharSetIdle:
         case scm::eOperation::SetCharObjNoObj:

@@ -2,6 +2,7 @@
 #include "Core/GameResources.h"
 #include "Frontend/LoadingScreen.h"
 #include "Core/Game.h"
+#include "SaveGame/GenericGameStorage.h"
 #include "Frontend/Frontend.h"
 #include "Installer/TextureConverter.h"
 #include "Installer/RuntimeFiles.h"
@@ -117,7 +118,7 @@ namespace stories::host::setup
         {
             // The worker can still inspect the mounted package and publish staging files.
             // Service sent window messages without dispatching queued input during rollback.
-            while (m_Phase == Working)
+            while (m_Phase == Working || m_Phase == Checking)
             {
                 MSG message{};
                 PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
@@ -128,10 +129,16 @@ namespace stories::host::setup
         Release();
         ReleaseSplashes();
         m_Changes.reset();
+        DiscardCandidate();
+        m_Phase = Idle;
+    }
+
+    void CLoadingScreen::DiscardCandidate()
+    {
         m_Image.reset();
         m_Candidate.reset();
         m_NextMods.clear();
-        m_Phase = Idle;
+        m_Source.clear();
     }
 
     void CLoadingScreen::Release()
@@ -245,8 +252,7 @@ namespace stories::host::setup
             [this] { return m_Cancel.load(); });
         if (!lcs)
             task.m_Host = m_Root.parent_path().parent_path();
-        if (!CFileMgr::MultiInstance && !fs::exists(m_Root / (lcs ? ".install/lcs.lst" : ".install/core.sha256")))
-            task.m_SourcePath = install::CPackageLocator::Disc(m_Root, m_Story);
+        task.m_SourcePath = m_Source;
         task.m_bConsent = consent;
         task.m_Background = [this, lcs](Bytes pixels)
         {
@@ -315,10 +321,10 @@ namespace stories::host::setup
                 if (m_Cancel)
                     throw install::Cancelled();
             },
-            consent, CFileMgr::MultiInstance);
+            consent, CFileMgr::MultiInstance, m_Source);
         m_Candidate = std::make_unique<CGameResources>(m_Root, m_Story);
         Require(!m_Candidate->m_Bindings.m_bExtended || SupportsExtendedModels(),
-                "This Stories package requires the SALF 32000-slot model table");
+                "This Stories package requires a compatible extended model table and path streaming range");
         auto& manifest = m_Candidate->m_Manifest;
         {
             Update("Loading Stories map and mods", 99);
@@ -350,17 +356,103 @@ namespace stories::host::setup
         }
     }
 
+    bool CLoadingScreen::Preflight()
+    {
+        using namespace install;
+        const bool lcs = m_Story == eStory::LCS;
+        const fs::path host = CFileMgr::Lab;
+        m_Root = CPackageLocator::Find(host, m_Story, true, true);
+        const auto cancelled = [this] { return m_Cancel.load(); };
+        bool ready = false;
+        if (!m_Root.empty())
+        {
+            ready = CanReuseInstallation();
+            if (!ready && lcs)
+            {
+                CGameInstaller check(m_Root, {}, cancelled);
+                ready = LcsReady(check);
+            }
+            else if (!ready)
+                ready = Ready(m_Root, cancelled);
+            ready = ready && CPackageLocator::Published(m_Root, m_Story, cancelled);
+            // Keep verified older installs playable until the original facial rigs are available.
+            if (ready && !lcs && !CFileMgr::MultiInstance && NeedsFaceUpgrade(m_Root) && m_Source.empty())
+                m_Source = CPackageLocator::Disc(m_Root, m_Story);
+        }
+        if (!ready && !CFileMgr::MultiInstance)
+        {
+            const auto status = CPackageLocator::CheckDisc(host, m_Story, m_Root, m_Source, cancelled);
+            if (status != eDiscStatus::Valid)
+            {
+                m_Message.Show(
+                    status == eDiscStatus::Invalid ? eStoriesMessage::Invalid : eStoriesMessage::Missing, lcs);
+                return false;
+            }
+        }
+        LogLine("STORIES checked title=%s installed=%d source=%d", lcs ? "LCS" : "VCS", int(ready),
+                int(!m_Source.empty()));
+        if (!m_bAcknowledged && !m_bAudit)
+        {
+            m_Message.Show(eStoriesMessage::Disclaimer, lcs);
+            return false;
+        }
+        return true;
+    }
+
+    bool CLoadingScreen::ProcessMessage()
+    {
+        if (m_aThread.joinable())
+            m_aThread.join();
+        if (m_Cancel)
+            return false;
+        const auto action = m_Message.Process();
+        if (action == eStoriesAction::None)
+            return true;
+        if (action == eStoriesAction::Back)
+        {
+            LogLine("STORIES back");
+            return false;
+        }
+        if (action == eStoriesAction::Browse)
+        {
+            auto path = m_Message.Browse();
+            if (path.empty())
+            {
+                LogLine("STORIES browse cancelled");
+                return true;
+            }
+            LogLine("STORIES browse selected");
+            m_Source = std::move(path);
+        }
+        else
+        {
+            m_bAcknowledged = true;
+            LogLine("STORIES acknowledged");
+        }
+        m_Phase = Idle;
+        Continue(action == eStoriesAction::Acknowledge);
+        return true;
+    }
+
     void CLoadingScreen::Begin(eStory story, bool consent)
     {
         if (m_Phase != Idle)
             return;
-        ReleaseSplashes();
-        const bool lcs = story == eStory::LCS;
         m_Story = story;
+        m_bRepair = consent;
+        Continue(false);
+    }
+
+    void CLoadingScreen::Continue(bool checked)
+    {
+        ReleaseSplashes();
+        const auto story = m_Story;
+        const bool consent = m_bRepair;
+        const bool lcs = story == eStory::LCS;
         m_Candidate.reset();
         m_bDiagnostic = lcs && CFileMgr::HasArgument(" -stories-lcs-test");
-        m_bAudit = lcs && CFileMgr::HasArgument(" -stories-lcs-install") &&
-                   !CFileMgr::HasArgument(" -stories-lcs-story");
+        m_bAudit =
+            lcs && CFileMgr::HasArgument(" -stories-lcs-install") && !CFileMgr::HasArgument(" -stories-lcs-story");
         if (!booted)
             debug::CDebugLog::Enable(debug::CDebugMenu::FeedEnabled());
         m_bHeld = true;
@@ -372,15 +464,20 @@ namespace stories::host::setup
         m_NextMods.clear();
         // The isolated verifier temporarily owns SA statistics. A real MPACK5 start
         // can use the same full world restart as MPACK4.
-        if ((m_bDiagnostic || m_bAudit) &&
-            (booted || *reinterpret_cast<int*>(sa::addr::GameState) != 7))
+        if ((m_bDiagnostic || m_bAudit) && (booted || *reinterpret_cast<int*>(sa::addr::GameState) != 7))
         {
             Update("Run the LCS diagnostic from the main menu", 0);
             m_Phase = Error;
             return;
         }
+        if (!m_bDiagnostic && !m_bAudit && !SupportsExtendedModels())
+        {
+            Update("Stories requires SALF 1.0.0. Check your installation and restart the game.", 0);
+            m_Phase = Error;
+            return;
+        }
         Update(lcs ? "Loading Liberty City Stories" : "Loading Vice City Stories", 0);
-        m_Phase = Working;
+        m_Phase = Checking;
         try
         {
             install::Folders choices;
@@ -390,15 +487,26 @@ namespace stories::host::setup
                         GetModuleHandleA("vcs.modloader.dll") != nullptr, unsigned(choices.size()));
             }
             m_aThread = std::thread(
-                [this, lcs, consent, choices = std::move(choices)]
+                [this, lcs, consent, checked, choices = std::move(choices)]
                 {
                     try
                     {
                         if (!m_bDiagnostic)
                         {
                             const auto start = GetTickCount64();
-                            m_Root = install::CPackageLocator::Find(CFileMgr::Lab, m_Story, CFileMgr::MultiInstance);
-                            const bool reuse = !consent && !m_bAudit && CanReuseInstallation();
+                            if (!checked && !Preflight())
+                            {
+                                m_Phase = m_Cancel ? Cancelled : Prompt;
+                                return;
+                            }
+                            if (m_Cancel)
+                                throw install::Cancelled{};
+                            m_Phase = Working;
+                            if (!CFileMgr::MultiInstance)
+                                install::Directories(m_Root.parent_path().parent_path(),
+                                                     fs::path("update") / m_Root.filename());
+                            const bool upgrade = !lcs && !m_Source.empty() && install::NeedsFaceUpgrade(m_Root);
+                            const bool reuse = !consent && !m_bAudit && !upgrade && CanReuseInstallation();
                             if (!reuse)
                             {
                                 if (booted && CGameResources::Current() &&
@@ -410,6 +518,8 @@ namespace stories::host::setup
                             if (m_Cancel)
                                 throw install::Cancelled{};
                             PrepareResources(choices, consent);
+                            if (!CGenericGameStorage::ms_PendingLoad.empty())
+                                CGenericGameStorage::Validate(CGenericGameStorage::ms_PendingLoad, m_Story);
                             LogLine("INSTALL ready title=%s reuse=%d ms=%llu", lcs ? "LCS" : "VCS", int(reuse),
                                     static_cast<unsigned long long>(GetTickCount64() - start));
                         }

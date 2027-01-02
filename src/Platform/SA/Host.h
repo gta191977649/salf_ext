@@ -19,6 +19,8 @@ namespace stories::host
     void* LoadDictionary(const fs::path& path);
     bool CheckModel(Bytes& dff, Bytes& txd);
     bool SupportsExtendedModels();
+    unsigned FirstPathModel();
+    void WriteCode(uintptr_t site, const BYTE* code, size_t length);
     u8* ModelInfo(int saModel);
     bool HasCollisionModel(int saModel);
     [[noreturn]] void Stop(const char*);
@@ -33,7 +35,13 @@ namespace stories::host
     void MountPack();
     bool RequestStoryWorld();
     void LeaveVcsWorld();
-    void UnmountStoryResources();
+    enum class eSessionEnd
+    {
+        Restart,
+        Switch,
+        Exit
+    };
+    void EndStorySession(eSessionEnd reason);
     void InstallPostEffects();
     void InstallEntityLights();
     void Attach(HMODULE);

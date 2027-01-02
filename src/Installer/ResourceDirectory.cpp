@@ -1,4 +1,5 @@
 #include "Installer/ResourceDirectory.h"
+#include "Core/Story.h"
 #include "Installer/Installer.h"
 
 namespace stories::install
@@ -7,8 +8,15 @@ namespace stories::install
     static constexpr const char* Kinds[] = {"mdl", "xtx", "col2", "anim", "extra"};
     static constexpr u32 Signatures[] = {0x6d646c, 0x746578, 0x636f6c32, 0x616e696d, 0x6d646c};
 
-    CResourceDirectory::CResourceDirectory(CISOReader& disc) : m_Disc(disc), m_Image(disc.Find("GTA3PS2.IMG"))
+    CResourceDirectory::CResourceDirectory(CISOReader& disc, eStory story)
+        : m_Disc(disc), m_Image(disc.Find(story == eStory::LCS ? "MODELS/GTA3PS2.IMG" : "GTA3PS2.IMG")),
+          m_Story(story)
     {
+        if (story == eStory::LCS)
+        {
+            ReadLibertyDirectory();
+            return;
+        }
         // g3DTZ CStreaming (VCS + PS2): 24-byte streaming records and a separate CDirectory.
         const auto game = disc.GameData();
         const auto stream = Word(game, 0x7c);
@@ -49,6 +57,73 @@ namespace stories::install
         }
     }
 
+    void CResourceDirectory::ReadLibertyDirectory()
+    {
+        // SLUS-21423 uses four contiguous fixed-size tables of 20-byte CStreamingInfo records.
+        const auto game = m_Disc.GameData();
+        constexpr unsigned sizes[]{4900, 1200, 15, 60};
+        auto at = Word(game, 0x7c) + 4;
+        const auto textures = Word(game, 96);
+        for (unsigned k = 0; k < std::size(sizes); ++k)
+        {
+            for (unsigned id = 0; id < sizes[k]; ++id, at += 20)
+            {
+                const auto sectors = Word(game, at + 16);
+                if (!sectors)
+                    continue;
+                std::string name;
+                if (eResourceType(k) == eResourceType::Texture)
+                {
+                    Require(id < Word(game, textures + 8), "Invalid LCS texture index");
+                    name = NameAt(game, Word(game, textures) + 28 * id + 8, 20);
+                }
+                m_Entries.push_back({eResourceType(k), id, Word(game, at + 12), sectors, name});
+            }
+        }
+        const auto directory = Word(game, at + 0xb8), table = Word(game, directory);
+        const auto capacity = Word(game, directory + 4), count = Word(game, directory + 8);
+        Require(count <= capacity && capacity <= 1000 && table <= game.size() - 32 * count,
+                "Bad LCS extra directory");
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const auto row = table + 32 * i;
+            m_Entries.push_back(
+                {eResourceType::Extra, i, Word(game, row), Word(game, row + 4), NameAt(game, row + 8, 24)});
+        }
+        // The extra directory can alias a complete model entry. Keep source table order for the receipt.
+        auto sorted = m_Entries;
+        std::stable_sort(sorted.begin(), sorted.end(),
+                         [](const auto& a, const auto& b) { return a.sector < b.sector; });
+        const tResourceEntry* previous = nullptr;
+        Size end = 0;
+        for (const auto& entry : sorted)
+        {
+            const bool alias = previous && previous->type == eResourceType::Model &&
+                               entry.type == eResourceType::Extra && previous->sector == entry.sector &&
+                               previous->sectors == entry.sectors;
+            Require((entry.sector == end || alias) && entry.sectors, "Bad LCS streaming extent");
+            end = Size(entry.sector) + entry.sectors;
+            previous = &entry;
+        }
+        Require(end * SectorSize == m_Image.size, "Incomplete LCS archive");
+    }
+
+    Bytes CResourceDirectory::VerifyLiberty(const std::function<void()>& poll) const
+    {
+        constexpr const char* types[]{"mdl", "tex", "col", "anim", "extra"};
+        std::ostringstream index;
+        index << "type\tslot\tname\tsector\tsectors\tsha256\r\n";
+        for (const auto& item : m_Entries)
+        {
+            poll();
+            const auto data = Read(item);
+            Require(Word(data, 8) > data.size() - SectorSize, "Unexpected LCS streaming padding");
+            index << types[unsigned(item.type)] << '\t' << item.id << '\t' << item.name << '\t' << item.sector
+                  << '\t' << item.sectors << '\t' << Hash256(data) << "\r\n";
+        }
+        return AsBytes(index.str());
+    }
+
     const std::vector<tResourceEntry>& CResourceDirectory::Entries() const
     {
         return m_Entries;
@@ -70,6 +145,8 @@ namespace stories::install
 
     Bytes CResourceDirectory::Verify(const std::function<void()>& poll) const
     {
+        if (m_Story == eStory::LCS)
+            return VerifyLiberty(poll);
         std::ostringstream out;
         out << "type\tid\tsector\tsectors\tbytes\tsha256\tname\n";
         CDigest digest;

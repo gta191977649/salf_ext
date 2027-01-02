@@ -70,7 +70,7 @@ namespace stories
         std::vector<tParticleEmitter> m_ParticleEmitters;
         void ProcessParticleEmitters();
         void* m_pDollarRaster = nullptr;
-        std::array<void*, 8> m_apCoronaTextures{};
+        std::array<void*, 9> m_apCoronaTextures{};
         void* m_pExplosionShadow{}; // Borrowed from the VCS particle dictionary.
         uint64_t m_nDollarOwner = 0;
         uint64_t m_nDisableSplashOwner = 0;

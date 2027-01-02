@@ -20,6 +20,16 @@ namespace stories::salf
         };
         static_assert(offsetof(tApi, currentGame) == 0x0c && offsetof(tApi, setSetting) == 0x168);
         const tApi* api;
+        const tApi* ReadApi(HMODULE module)
+        {
+            if (!module)
+                return nullptr;
+            auto exported = reinterpret_cast<const tApi* const*>(GetProcAddress(module, "SalfApiExport"));
+            if (!exported || !*exported || (*exported)->size < sizeof(tApi) || (*exported)->version != 1 ||
+                !(*exported)->currentGame || !(*exported)->setSetting)
+                return nullptr;
+            return *exported;
+        }
         int(__cdecl* getTrails)();
         void(__thiscall* cleanup)(void*);
         std::string GraphicsPath()
@@ -71,16 +81,28 @@ namespace stories::salf
         dirty = false;
     }
 
+    bool Enabled(const char* key)
+    {
+        std::ifstream input(std::string(CFileMgr::Lab) + "\\scripts\\SALF.ini");
+        std::string line;
+        while (std::getline(input, line))
+        {
+            char name[64]{};
+            int value;
+            if (std::sscanf(line.c_str(), " %63[^ =\t] = %d", name, &value) == 2 && !_stricmp(name, key))
+                return value != 0;
+        }
+        return true;
+    }
+
     bool BindSettings(uintptr_t base)
     {
-        if (!base || !host::DirectsTo(base + offset::GetTrails, base + offset::GetConfig))
-            return false;
-        auto exported =
-            reinterpret_cast<const tApi* const*>(GetProcAddress(reinterpret_cast<HMODULE>(base), "SalfApiExport"));
-        if (!exported || !*exported || (*exported)->size < sizeof(tApi) || (*exported)->version != 1 ||
-            !(*exported)->currentGame || !(*exported)->setSetting)
-            return false;
-        api = *exported;
+        if (!CFileMgr::MultiInstance)
+        {
+            const auto config = GraphicsPath();
+            if (GetFileAttributesA(config.c_str()) == INVALID_FILE_ATTRIBUTES)
+                CopyFileA((config + ".default").c_str(), config.c_str(), TRUE);
+        }
         std::ifstream profiles(GraphicsPath());
         if (!profiles && CFileMgr::MultiInstance)
             profiles.open(std::string(CFileMgr::Lab) + "\\scripts\\SASR.ini");
@@ -90,6 +112,11 @@ namespace stories::salf
         vice.Read(profiles);
         host::LogLine("GRAPHICS LCS=%s VCS=%s", liberty.Value(eGraphicsRow::Style),
                       vice.Value(eGraphicsRow::Style));
+        if (!base || !host::DirectsTo(base + offset::GetTrails, base + offset::GetConfig))
+            return false;
+        api = ReadApi(reinterpret_cast<HMODULE>(base));
+        if (!api)
+            return false;
         getTrails = reinterpret_cast<decltype(getTrails)>(base + offset::GetTrails);
         // Flush SASR profiles when SALF saves its own settings.
         if (host::DirectsTo(base + offset::SaveConfigCleanupCall, base + offset::ConfigCleanup))
@@ -109,6 +136,14 @@ namespace stories::salf
     {
         // SALF 1.0.0 global setting 4 invokes the title callback and saves SALF.ini.
         return api && api->setSetting(4, enabled) && TrailsEnabled() == enabled;
+    }
+
+    int CurrentGame()
+    {
+        // The public title query is independent of the optional save/settings pages.
+        static const auto* titles = ReadApi(GetModuleHandleA("SALF.asi"));
+        const auto* active = api ? api : titles;
+        return active ? active->currentGame() : -1;
     }
 
     bool IsSanAndreas()

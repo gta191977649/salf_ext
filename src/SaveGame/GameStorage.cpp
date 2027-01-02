@@ -222,12 +222,18 @@ namespace stories
         };
         sa.ExecuteCommand(sa::COMMAND_REMOVE_ALL_CHAR_WEAPONS, actor);
         b.m_ModelInfo.m_Elements.ReleaseInventory(actor);
+        const auto isSmg = [](int type) { return type == 28 || type == 29 || type == 32; };
+        const bool selectedSmg = isSmg(native(p.selected));
         for (const auto& gun : p.weapons)
         {
             if (!gun.id)
                 continue;
             const int type = native(gun.id);
             Require(type > 0, "Missing saved weapon binding");
+            // Older saves could hold an Ingram in the pistol slot alongside
+            // another SMG. Keep the selected weapon when both now use slot 4.
+            if (gun.id != p.selected && selectedSmg && isSmg(type))
+                continue;
             sa.ExecuteCommand(sa::COMMAND_GET_WEAPONTYPE_MODEL, type, sa::tScriptOutput{0});
             const int model = sa.GetResult();
             if (model > 0)

@@ -81,8 +81,10 @@ namespace stories
         static bool installed = false;
         if (!installed)
         {
+            const auto changeType = host::Matches(ChangeGarageType, "\xe9\xbb\x9f\x11\x01")
+                                        ? ChangeGarageTypeUS : ChangeGarageType;
             if (!host::Matches(GarageCountRead, "\x8b\x0d\x24\xc0\x96\x00\x69\xc9\xd8\x00\x00\x00") ||
-                !host::Matches(ChangeGarageType, "\x0f\xbf\x44\x24\x04\x8a\x4c\x24\x08") ||
+                !host::Matches(changeType, "\x0f\xbf\x44\x24\x04\x8a\x4c\x24\x08") ||
                 !host::Matches(GarageInit, "\x8a\x41\x4e\x24\x39") ||
                 !host::DirectsTo(StoreOnClose, StoreGarageCars) || !host::DirectsTo(StoreOnSave, StoreGarageCars))
                 return false;

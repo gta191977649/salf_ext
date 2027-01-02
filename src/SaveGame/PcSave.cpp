@@ -213,6 +213,7 @@ namespace stories::save
     static constexpr u32 ActivityBlock = 0x31544341; // ACT1
 
     static constexpr u32 MapBlipBlock = 0x31504C42; // BLP1
+    static constexpr u32 EmpireBlock = 0x31504D45; // EMP1
 
     static void SerialiseBlips(C_PcSave& file, CScriptMarkers::tMapBlips& blips)
     {
@@ -303,6 +304,11 @@ namespace stories::save
             out.SerialiseFields(marker);
             SerialiseBlips(out, player.mapBlips);
         }
+        if (vm.m_Image.Profile().story == eStory::VCS && (player.empire.development || player.empire.repair))
+        {
+            u32 marker = EmpireBlock;
+            out.SerialiseFields(marker, player.empire.development, player.empire.repair);
+        }
         if (vm.m_Image.Profile().story == eStory::LCS && player.ferryEnabled)
         {
             u32 marker = FerryBlock;
@@ -378,11 +384,16 @@ namespace stories::save
                 SerialiseBlips(s, p.mapBlips);
             }
         }
-        if (profile.story == eStory::LCS && s.bytes.size() - s.pos >= sizeof(u32))
+        if (s.bytes.size() - s.pos >= sizeof(u32))
         {
             u32 marker;
             std::memcpy(&marker, s.bytes.data() + s.pos, sizeof(marker));
-            if (marker == LibertyActivityBlock)
+            if (marker == EmpireBlock)
+            {
+                Require(profile.story == eStory::VCS, "VCS empire spending in another title");
+                s.SerialiseFields(marker, p.empire.development, p.empire.repair);
+            }
+            else if (profile.story == eStory::LCS && marker == LibertyActivityBlock)
             {
                 s.SerialiseFields(marker);
                 SerialiseLibertyActivities(s, p);

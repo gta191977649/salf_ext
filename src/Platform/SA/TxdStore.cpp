@@ -12,6 +12,49 @@ namespace stories::host
     namespace
     {
         using namespace sa::addr;
+        // SA US 1.0 initialises the mixed slot once in CGame::InitialiseRenderWare.
+        // SALF reloads worlds on the same device. Shutdown clears all texture refs,
+        // but zeroing the slot count lets the next typed Setup overwrite slot 0
+        // (including any small/non-square textures already returned to it).
+        constexpr uintptr_t ShutdownBuffersCall = 0x53CAEC, ShutdownBuffers = 0x730A00;
+        constexpr uintptr_t TextureBufferCount = 0xC87C60, TextureBuffers = 0xC87C68;
+        struct tTextureBuffer
+        {
+            unsigned format, width;
+            int levels;
+            unsigned capacity, requests, count;
+            IDirect3DTexture9** textures;
+        };
+        static_assert(sizeof(tTextureBuffer) == 0x1C && offsetof(tTextureBuffer, count) == 0x14);
+        bool preserveBuffers = false;
+
+        void __cdecl ShutdownWorldBuffers()
+        {
+            auto& slots = *reinterpret_cast<unsigned*>(TextureBufferCount);
+            const auto* buffers = reinterpret_cast<const tTextureBuffer*>(TextureBuffers);
+            const bool keep = std::exchange(preserveBuffers, false) && slots <= 17 && buffers[0].textures;
+            // A previous native-only reload can leave the mixed array allocated
+            // with a zero slot count. Include it in SA's release loop as well.
+            if (keep && !slots)
+                slots = 1;
+            const auto used = slots;
+            unsigned cached = 0;
+            if (keep)
+                for (unsigned i = 0; i < used; ++i)
+                    cached += buffers[i].count;
+
+            reinterpret_cast<void(__cdecl*)()>(ShutdownBuffers)();
+            if (!keep)
+                return;
+            // The empty arrays still belong to D3DResourceSystem. CancelBuffering
+            // destroys them when RenderWare itself shuts down.
+            slots = used;
+            unsigned remaining = 0;
+            for (unsigned i = 0; i < slots; ++i)
+                remaining += buffers[i].count;
+            LogLine("D3D cache slots=%u textures=%u remaining=%u", slots, cached, remaining);
+        }
+
         struct tSlot
         {
             void* dictionary;
@@ -229,6 +272,11 @@ namespace stories::host
 
     void CTxdStore::Install()
     {
+        if (DirectsTo(ShutdownBuffersCall, ShutdownBuffers) &&
+            Matches(ShutdownBuffers, "\xa1\x60\x7c\xc8\x00\x53\x55") &&
+            Matches(0x730A45, "\x89\x2d\x60\x7c\xc8\x00") &&
+            Matches(0x730847, "\x89\x1d\x68\x7c\xc8\x00") && DirectsTo(0x53BC21, 0x730900))
+            Branch(ShutdownBuffersCall, uintptr_t(&ShutdownWorldBuffers), 0xE8);
         if (DirectsTo(0x5DD12D, 0x74CA90) && DirectsTo(0x5DD1CB, RpAtomicSetGeometry) &&
             DirectsTo(0x749D54, 0x74CCB0) && DirectsTo(0x749D64, DestroyGeometry) &&
             Matches(0x5DD1D0, "\x83\xc4\x10\x5f\x8b\xc6\x5e\x5d\x5b"))
@@ -268,8 +316,12 @@ namespace stories::host
         }
     }
 
-    void CTxdStore::PrepareFxShutdown()
+    void CTxdStore::PrepareShutdown()
     {
+        preserveBuffers = DirectsTo(ShutdownBuffersCall, uintptr_t(&ShutdownWorldBuffers));
+        if (!preserveBuffers)
+            LogLine("D3D cache unsupported shutdown path");
+        previous.clear();
         // This call runs after DestroyAllFxSystems and before the FX pool is freed.
         if (DirectsTo(ClearBlueprintsCall, RemoveAll) &&
             Matches(ClearBlueprintsCall + 5, "\x8d\x4e\x1c\xc7\x46\x18\0\0\0\0") &&
@@ -282,8 +334,7 @@ namespace stories::host
 
     void CTxdStore::BeforeWorldChange()
     {
-        PrepareFxShutdown();
-        previous.clear();
+        PrepareShutdown();
         std::set<void*> slots;
         if (!ReadPool(slots))
             return;
@@ -296,6 +347,7 @@ namespace stories::host
 
     void CTxdStore::AfterWorldChange()
     {
+        preserveBuffers = false;
         releaseFx = false;
         if (previous.empty())
             return;

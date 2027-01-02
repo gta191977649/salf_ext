@@ -21,7 +21,7 @@ namespace stories
         unsigned submerged{}, abs{}, value{}, modelFlags{}, handlingFlags{}, front{}, rear{};
         std::optional<std::array<float, 15>> bike;
         std::optional<std::array<float, 18>> flight;
-        bool hasDynamics{};
+        bool hasDynamics{}, useSourceFlags{};
         float mass, turn, acceleration, inertia, maxSpeed, flatSpeed, reverse;
         float brake, brakeBias, steer, loss, bias, traction, collision;
         int drive, engine, gears;

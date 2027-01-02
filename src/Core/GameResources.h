@@ -10,6 +10,7 @@ namespace stories
         CResourceManifest m_Manifest;
         CModelBindings m_Bindings;
         std::map<int, tHandlingData> m_Handling;
+        std::array<float, 6> m_TyreLimits{};
         static void Activate(std::unique_ptr<CGameResources> session);
         static const CGameResources* Current();
         static const CGameResources& Active();

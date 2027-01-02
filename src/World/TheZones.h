@@ -2,6 +2,7 @@
 #include "Scripts/Script.h"
 #include "Core/Vector.h"
 #include "World/TrafficData.h"
+#include <set>
 
 namespace stories
 {
@@ -51,7 +52,6 @@ namespace stories
             int totalJumps = 0, totalRampages = 0, exported = 0, totalExports = 0;
             uint16_t balloons = 0, totalBalloons = 0;
             float weaponSpending = 0.f;
-            u32 empireDevelopment = 0, empireRepair = 0;
             bool showEmpire = false;
             std::array<bool, 3> unlocks{};
             std::array<u8, 4> owned{};
@@ -67,8 +67,9 @@ namespace stories
         bool m_bBound = false;
         void BindGangs();
         bool ApplyGangWeapons(int gang, int first, int second, bool liberty);
-        std::map<std::string, std::string> m_AreaLabels;
+        std::set<std::string> m_AreaLabels;
         const char* m_pAreaLabel = nullptr;
+        const char* AreaLabelAt(const CWorld& world, CVector pos);
         std::vector<std::pair<CVector, CVector>> m_Crossings;
         int m_nLevel = 1;
         std::map<std::string, std::array<tPopulation, 2>> m_Densities;
@@ -102,5 +103,6 @@ namespace stories
         int PedType(int requested, int model) const;
         void Update(CWorld& world, CVector pos);
         void DisplayAreaLabel(bool enabled) const;
+        void ProcessPlaceName(const CWorld& world, CVector pos);
     };
 } // namespace stories

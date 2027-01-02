@@ -1,4 +1,5 @@
 param([ValidateSet('VCS','LCS')][string]$Play,
+      [ValidateSet('Standalone','SALF')][string]$HostTest,
       [switch]$LcsTest,[switch]$LcsInstallTest,[switch]$BackupAndRepair,[switch]$LcsStoryTest,[switch]$VerifyCommands,[ValidateSet('pages','store','resume','resume-cycle','resume-cancel','reload','delete')][string]$SaveTest,[switch]$WeatherTest,[switch]$AutoVCS,[switch]$MenuTest,[switch]$TrailsTest,[switch]$GraphicsTest,[switch]$Build,[switch]$Prepare,[switch]$Test,[switch]$VerifyOriginal,[switch]$NoLaunch,[switch]$Probe,[switch]$MissionTail,[switch]$Smoke,[switch]$TrafficTest,[switch]$ConsoleTest,[switch]$PagerTest,[switch]$MissionTest,[switch]$FailureTest,[switch]$ArmedFailureTest,[switch]$WorldTest,[switch]$JetSkiTest,[switch]$IdeTest,[switch]$PedTest,[switch]$DebugConsole,[ValidateRange(-1,139)][int]$OfficeAt=-1,[switch]$ShowLogos,[switch]$TraceOnly,[switch]$Exploration,[switch]$Strict,[switch]$BackgroundTest,[switch]$WidescreenTest,[switch]$StoryTest,[switch]$CampaignTest,[switch]$CampaignResume,[ValidatePattern('^[A-Za-z0-9_]{1,8}$')][string]$Scene,[switch]$SceneSweep,[switch]$SkipScenes,[switch]$MapTest,[ValidateSet('SA','III','VC','LCS')][string]$SwitchTest,[switch]$FromVCS,[ValidateRange(1,10)][int]$SwitchCycles=1)
 $ErrorActionPreference='Stop'
 # A CMD launched by PowerShell 7 can pass its module path to Windows PowerShell.
@@ -96,6 +97,26 @@ function Invoke-LabTool {
 function Test-SandboxPlugin([string]$Path) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf) -or !(Test-Path -LiteralPath build/SASR.asi -PathType Leaf)) {return $false}
     return (Get-FileHash -LiteralPath $Path).Hash -eq (Get-FileHash -LiteralPath build/SASR.asi).Hash
+}
+if ($HostTest) {
+    if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'HostTest','Build','NoLaunch' }) {
+        throw 'HostTest accepts only Build and NoLaunch.'
+    }
+    $lab = if ($HostTest -eq 'SALF') { 'integrated' } else { 'standalone' }
+    $target = Join-Path $game "$lab\SASR.exe"
+    if ($Build) { Invoke-LabTool ninja @('all') }
+    $lock = [IO.File]::Open((Join-Path $PSScriptRoot 'build\sandbox-launch.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        if (Get-Process -Name SASR -ErrorAction SilentlyContinue | Where-Object Path -eq $target) {
+            throw 'The selected host test is running.'
+        }
+        $options = @('-B','-m','tools.Build.host_lab',$lab)
+        if (!$NoLaunch) { $options += '--run' }
+        Invoke-LabTool python $options
+    } finally {
+        $lock.Dispose()
+    }
+    return
 }
 if ($Prepare) {
     foreach($script in @('disc','player_assets','cast','cutscenes','city','world_index','roster','script_assets','sandbox')){

@@ -30,7 +30,7 @@ namespace stories::sa
         CTraffic& operator=(const CTraffic&) = delete;
         static int CreateCarGenerator(CVector position, float angle, int model, int primary, int secondary,
                                       int force, int alarm, int lock, int minDelay, int maxDelay);
-        void Mount(const CPathFind& graph, const CModelInfo& models, CScriptEngine& engine, std::ostream& log);
+        void Mount(const CPathFind& graph, const CModelInfo& models, CScriptEngine& engine, int policeHeli, std::ostream& log);
         void SyncClosures(const CPathFind& graph, bool boats);
         void Configure(const CPathFind& paths, const tTrafficData::tRecord& info, const Gangs& gangs,
                        const CModelInfo& models, float pedDensity, float carDensity);
@@ -62,6 +62,11 @@ namespace stories::sa
         std::unique_ptr<CPathNetwork> m_Network;
         std::array<tNode*, 64> m_Areas{};
         std::map<uintptr_t, Bytes> m_Saved;
+        std::map<uintptr_t, Bytes> m_DispatchCode;
+        std::map<int, int> m_PoliceModels;
+        void BindPolice(const CModelInfo& models, bool vcs, int policeHeli, std::ostream& log);
+        static int __cdecl ChoosePoliceCar(int ignoreBike);
+        static int __cdecl ChoosePursuitCar(int);
         std::array<float, 4> m_CarTargets{};
         std::array<float, 3> m_PedTargets{};
         std::array<u8, 10> m_GangStrength{};

@@ -1,5 +1,6 @@
 #include "Core/ResourceManifest.h"
 #include "Installer/TextureConverter.h"
+#include "Installer/VehicleConverter.h"
 #include <windows.h>
 
 namespace stories
@@ -198,6 +199,8 @@ namespace stories
         }
         else
         {
+            if (!result.Find("WEAPON_FIELDS") && fs::is_regular_file(root / install::ViceWeaponFields))
+                result.m_Paths.emplace("WEAPON_FIELDS", result.Resolve((relative / install::ViceWeaponFields).string()));
             for (auto key :
                  {"PED_IFP",         "OBJECT",       "FONTS",       "FONT_TXD",      "HUD",        "ICONS",
                   "EMPIRE_HUD",      "WEATHER",      "EMPIRE",      "SITES",         "BUILDINGS",  "ROOMS",

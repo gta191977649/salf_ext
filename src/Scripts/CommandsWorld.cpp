@@ -82,6 +82,12 @@ namespace stories
         auto xyz = [&](int i) { return CVector{F(i), F(i + 1), F(i + 2)}; };
         auto test = [&](bool value) { t.UpdateCompareFlag(value, d.neg); };
         auto resolveWeapon = [&](int id) { return CWeapon::Resolve(m_ScriptEngine, m_ModelInfo, id); };
+        auto refreshFrozenHeight = [&]
+        {
+            const auto it = m_Peds.m_State.find(h);
+            if (it != m_Peds.m_State.end() && it->second.frozenHeight)
+                it->second.frozenHeight = GetPosition(h).z;
+        };
         auto pickupAt = [&](int i)
         {
             // SLUS 0x2D7BA4, 0x2D7DC8 and 0x2D7F14 add half a unit only to ground queries.
@@ -1684,6 +1690,14 @@ namespace stories
             if (!IsPedValid(h))
                 return false;
             m_ScriptEngine.ExecuteCommand(sa::COMMAND_FREEZE_CHAR_POSITION, h, I(1));
+            if (IsLcs())
+            {
+                auto& height = m_Peds.m_State[h].frozenHeight;
+                if (!I(1))
+                    height.reset();
+                else if (!height)
+                    height = GetPosition(h).z;
+            }
             break;
         case scm::eOperation::GetCharArmour:
             if (!IsPedValid(h))
@@ -1986,7 +2000,7 @@ namespace stories
             }
             else if (d.operation == scm::eOperation::SetCurrentCharWeapon)
             {
-                m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, h, w);
+                CWeapon::SetCurrent(m_ScriptEngine, h, w);
                 if (w > 0 && m_ModelInfo.WeaponSource(h, w) == I(1))
                     m_ModelInfo.RefreshWeapon(h, I(1));
             }
@@ -2117,6 +2131,7 @@ namespace stories
                 PlaceDeep(NativeEntity::Ped, h, xyz(1), false);
             else
                 m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_COORDINATES_NO_OFFSET, h, F(1), F(2), F(3));
+            refreshFrozenHeight();
             break;
         case scm::eOperation::SetCarCoordinatesNoOffset:
         case scm::eOperation::SetCarCoordinates:
@@ -2125,7 +2140,8 @@ namespace stories
                 return false;
             auto& route = m_Vehicles.m_Routes[h];
             const auto position = ResolveScriptGround(xyz(1));
-            PlaceVehicle(h, position, d.operation == scm::eOperation::SetCarCoordinates);
+            const bool useBase = d.operation == scm::eOperation::SetCarCoordinates;
+            PlaceVehicle(h, position, useBase);
             if (route.flight)
                 route.flight->velocity = {};
             // Scene cuts can reposition a moving car far along the same route.
@@ -2134,6 +2150,10 @@ namespace stories
             route.here = position;
             if (moved && route.moving && !route.cruising)
                 route.Rebuild(*this, h);
+            // SA can snap a moving car to the road when it rejoins its route.
+            // VCS retains the script height, including airborne placements.
+            if (IsVcs() && GetPosition(h, true).z < position.z)
+                PlaceDeep(NativeEntity::Vehicle, h, position, useBase);
             break;
         }
         case scm::eOperation::GetCharCoordinates:
@@ -2217,6 +2237,7 @@ namespace stories
                                               EntityArea(eElement::Ped, h, GetActiveArea(at)));
                 PlacePed(h, ResolveScriptGround(at), d.operation == scm::eOperation::WarpCharFromCarToCoord);
             }
+            refreshFrozenHeight();
             break;
         case scm::eOperation::SetCharVisible:
             if (!IsPedValid(h))

@@ -618,9 +618,8 @@ namespace stories::debug
             const int seats = std::min(8, int(engine.GetResult()));
             for (int i = 0; i < seats && passengers > 0; ++i)
             {
-                engine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, car, i, sa::tScriptOutput{0});
-                if (engine.GetResult() > 0)
-                    reply("Seat %d  ped=%d", i, engine.GetResult());
+                if (const int ped = CVehicle::GetPassenger(car, i); ped > 0)
+                    reply("Seat %d  ped=%d", i, ped);
             }
             ground(p);
         };

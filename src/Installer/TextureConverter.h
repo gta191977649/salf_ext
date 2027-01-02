@@ -2,6 +2,7 @@
 #include "Installer/ResourceDirectory.h"
 namespace stories::install
 {
+    void NormalizeTextureAlpha(Bytes& txd);
     Bytes Raster(View data, size_t header, unsigned expected, unsigned height = 0);
     inline constexpr unsigned SplashCount = 12;
     Bytes GameTextMetrics(View game);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/Story.h"
 #include <array>
 #include <cstddef>
 
@@ -16,6 +17,7 @@ namespace stories
             std::array<Colour, MaxExtraLights> m_Extra{};
         };
 
-        static bool Prepare(tLights& lights, std::size_t extraCount);
+        static bool Prepare(tLights& lights, std::size_t extraCount, eStory story, float contact,
+                            const Colour& brightness);
     };
 } // namespace stories

@@ -111,15 +111,23 @@ namespace stories
                 // LCS uses VC's single flag word. Translate semantic bits, never
                 // reinterpret VC's chassis bits as SA transmission options.
                 flags = (model & 3) | ((model >> 9) & 12) | ((model & 0x8000) << 7) |
-                        ((model & 0x200000) << 2) | ((model & 0x4000000) >> 6);
+                        ((model & 0x200000) << 2) | ((model & 0x4000000) >> 6) |
+                        ((model & 0x2000000) >> 16) | ((model & 0x1000000) >> 10);
                 model = ((model >> 5) & 7) | ((model & 0x4000) >> 11) | ((model & 12) << 2) |
                         ((model & 0x600) >> 3) | ((model & 16) << 4) | ((model & 0x800000) >> 13) |
                         ((model & 0x2000) >> 2) | ((model & 0x100000) >> 8) | ((model & 0x100) << 5) |
                         ((model & 0xf0000) << 8) | ((model & 0x10000000) << 2);
             }
+            else
+            {
+                // SLUS-21590 tests 0x200 for narrow fronts. 0x100 does not narrow them.
+                // The rear-first bit is 0x20000000, not SA's 0x800000.
+                flags = (flags & ~0x800100u) | ((flags & 0x20000000u) >> 6);
+            }
             if (h.modelFlags == stock.modelFlags)
                 h.modelFlags = model;
-            if (h.handlingFlags == stock.handlingFlags)
+            h.useSourceFlags = h.handlingFlags == stock.handlingFlags;
+            if (h.useSourceFlags)
                 h.handlingFlags = flags & 0x0fffffffu;
             merge(h.front, stock.front);
             merge(h.rear, stock.rear);

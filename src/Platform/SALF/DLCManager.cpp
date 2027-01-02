@@ -24,18 +24,12 @@ namespace stories::host
         using namespace salf::offset;
         const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleA("SALF.asi"));
         auto manager = TitleManager();
-        if (!manager || !reinterpret_cast<bool(__thiscall*)(void*, int)>(base + RequestNewGame)(manager, 0))
+        if (!SupportsExtendedModels() || !manager ||
+            !reinterpret_cast<bool(__thiscall*)(void*, int)>(base + RequestNewGame)(manager, 0))
             return false;
         LogLine("PACK SALF new game reload=%u", manager[ReloadWorld]);
-        // SALF treats SA to SA as a script-only restart. Each Stories package has its own IPLs and models.
         manager[ReloadWorld] = 1;
-        // The request has been accepted. Drop our references before recording the
-        // outgoing native dictionaries, just as for a switch back to a native game.
-        if (booted)
-            UnmountStoryResources();
-        else
-            CTxdStore::DiscardQueuedShadows();
-        CTxdStore::BeforeWorldChange();
+        EndStorySession(eSessionEnd::Switch);
         pendingWorldRestart = true;
         return true;
     }
@@ -197,22 +191,33 @@ namespace stories::host
             LogLine("PACK leave VCS targetPack=%u reload=%u", packId, manager[salf::offset::ReloadWorld]);
             manager[salf::offset::ReloadWorld] = 1;
         }
-        UnmountStoryResources();
-        CTxdStore::BeforeWorldChange();
+        EndStorySession(eSessionEnd::Switch);
         LogLine("PACK VCS unmounted");
     }
-    void UnmountStoryResources()
+    void EndStorySession(eSessionEnd reason)
     {
         const auto start = GetTickCount();
         const int outgoing = lcsSelected ? lcsPack : selected ? vcsPack : 0;
-        // World destructors still need the old manifest and model bindings.
-        VcsSessionEnd();
-        booted = selected = lcsSelected = worldOpened = scrOpened = pendingWorldRestart = false;
+        const bool switching = reason == eSessionEnd::Switch;
+        // On entry from a native game there is no Stories world to tear down.
+        if (switching && !booted)
+            CTxdStore::DiscardQueuedShadows();
+        else
+            VcsSessionEnd(reason == eSessionEnd::Restart);
+        booted = false;
+        // A script restart retains the live IPLs and their bindings until Start
+        // exchanges the manifest. Full teardown needs the old bindings through ~CWorld.
+        if (reason == eSessionEnd::Restart)
+            return;
+        selected = lcsSelected = worldOpened = scrOpened = pendingWorldRestart = false;
         activeMods.clear();
         sa::CVehicleFeatures::Bind(nullptr);
         CGameResources::Activate(nullptr);
         if (outgoing)
             LogLine("PACK released id=%d ms=%lu", outgoing, GetTickCount() - start);
+        // Snapshot only after releasing our references, and only if a new pool will follow.
+        if (switching)
+            CTxdStore::BeforeWorldChange();
     }
     void __cdecl LoadDefaults(const char* path)
     {

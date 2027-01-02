@@ -104,7 +104,7 @@ namespace stories::host::setup
             if (d.operation != scm::eOperation::MissionTotal && d.operation != scm::eOperation::ProgressTotal &&
                 d.operation != DisablePause && d.operation != MaxWanted && d.operation != Fade)
                 return false;
-            if (!scm::ProcessSharedCommand(engine, pauseDisabled, thread, d))
+            if (!scm::ProcessSharedCommand(engine, pauseDisabled, thread, d, image.Profile().story))
                 return false;
             if (d.operation == DisablePause)
             {

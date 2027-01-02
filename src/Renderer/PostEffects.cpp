@@ -177,8 +177,8 @@ namespace stories
     bool CPostEffects::BlurOverlay(IDirect3DSurface9* target, const CTimeCycle::Row& v,
                                    eStory story, const tGraphicsOptions& graphics, bool history)
     {
-        // In HD, keep LCS displacement in output pixels and reserve the 512-square copy for tint.
-        const bool fullResolutionBlur = story == eStory::LCS && (m_nWidth > 640 || m_nHeight > 448);
+        // HD LCS samples the original scene for both the tint and the optional displaced copies.
+        const bool fullResolution = story == eStory::LCS && (m_nWidth > 640 || m_nHeight > 448);
         const bool liberty = graphics.m_Timecycle == eTimecycleSource::LCS;
         // SLUS-21423 0x1948C0 clamps the standard camera alpha to 28.
         constexpr float libertyBlend = 28 >> 1;
@@ -207,21 +207,24 @@ namespace stories
                                 tint(1),
                                 tint(2),
                                 graphics.m_bBlur ? float(int(v[54] * (liberty ? 1.f : .4f)) >> 1) : 0.f,
-                                v[55] / (fullResolutionBlur ? float(m_nWidth) : 640.f),
-                                v[55] / (fullResolutionBlur ? float(m_nHeight) : 448.f),
+                                v[55] / (fullResolution ? float(m_nWidth) : 640.f),
+                                v[55] / (fullResolution ? float(m_nHeight) : 448.f),
                                 history ? (liberty ? libertyBlend : 16.f) : 0.f,
                                 float(graphics.m_Filter),
-                                fullResolutionBlur ? 1.f : 0.f};
-        // SLUS-21423 0x1D17D8 copies 640x448 to 512x512. On larger PC targets
-        // cover each snapshot texel before modulation so thin features cannot fall between taps.
-        const float nx = liberty && m_nWidth > 640 ? float((m_nWidth + ColourSize - 1) / ColourSize) : 1.f;
-        const float ny = liberty ? float((m_nHeight + ColourSize - 1) / ColourSize) : 1.f;
-        const float grid[] = {nx, ny, 1.f / (nx * ColourSize), 1.f / (ny * ColourSize)};
+                                fullResolution ? 1.f : 0.f};
+        if (!fullResolution)
+        {
+            // Keep the PS2 copy at native resolution and for VCS, including mixed timecycles.
+            const float nx = liberty && m_nWidth > 640 ? float((m_nWidth + ColourSize - 1) / ColourSize) : 1.f;
+            const float ny = liberty ? float((m_nHeight + ColourSize - 1) / ColourSize) : 1.f;
+            const float grid[] = {nx, ny, 1.f / (nx * ColourSize), 1.f / (ny * ColourSize)};
+            if (FAILED(m_pDevice->SetPixelShaderConstantF(0, grid, 1)) ||
+                !Draw(m_ColourCopy.m_Surface.Get(), ePass::Snapshot, m_Scene))
+                return false;
+        }
         auto& out = m_aFrames[m_nCurrent];
-        return SUCCEEDED(m_pDevice->SetPixelShaderConstantF(0, grid, 1)) &&
-               Draw(m_ColourCopy.m_Surface.Get(), ePass::Snapshot, m_Scene) &&
-               SUCCEEDED(m_pDevice->SetPixelShaderConstantF(0, args, 3)) &&
-               Draw(out.m_Surface.Get(), ePass::Colour, m_Scene, &m_ColourCopy,
+        return SUCCEEDED(m_pDevice->SetPixelShaderConstantF(0, args, 3)) &&
+               Draw(out.m_Surface.Get(), ePass::Colour, m_Scene, fullResolution ? &m_Scene : &m_ColourCopy,
                     history ? &m_aFrames[1 - m_nCurrent] : &m_Scene) &&
                SUCCEEDED(m_pDevice->SetRenderState(D3DRS_COLORWRITEENABLE, 7)) && Draw(target, ePass::Copy, out);
     }

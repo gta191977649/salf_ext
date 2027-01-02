@@ -16,6 +16,10 @@ namespace stories::sa
         uintptr_t previousCycle = 0, previousPedPick = 0;
         constexpr uintptr_t RotatePedCall = 0x40A6E8, PickPedModel = 0x60FFD0;
         constexpr uintptr_t PedCount = 0x8E4BB0;
+        uintptr_t PedTableOperand()
+        {
+            return host::Matches(0x40BDA0, "\xe9\x3b\x46\x16\x01") ? 0x15703E7 : StreamedPedTableOperand;
+        }
         constexpr unsigned ModelRefCount = 8;
         // ChooseCivilianOccupationForVehicle reads CVehicleModelInfo::m_nVehicleClass as int8.
         constexpr unsigned VehicleModelClass = 0x4D;
@@ -40,11 +44,11 @@ namespace stories::sa
             return *reinterpret_cast<T*>(address);
         }
 
-        // SALF rebases the DAT model range in the scene loader. Its ordinary
+        // The host rebases the DAT model range in the scene loader. Its ordinary
         // unconditional request would replace the resident graph with empty DATs.
         void __cdecl RequestScenePath(int model, int flags)
         {
-            const unsigned area = unsigned(model) - PathModelFirst;
+            const unsigned area = unsigned(model) - host::FirstPathModel();
             if (area < 64 && At<tPaths>(ThePaths).nodes[area])
                 return;
             reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(model, flags);
@@ -59,7 +63,7 @@ namespace stories::sa
             if (At<int>(PedCount) == limit)
             {
                 const int* slots;
-                std::memcpy(&slots, reinterpret_cast<const void*>(StreamedPedTableOperand), sizeof(slots));
+                std::memcpy(&slots, reinterpret_cast<const void*>(PedTableOperand()), sizeof(slots));
                 for (int i = 0; i < limit; ++i)
                 {
                     const auto info = slots[i] < 0 ? nullptr : host::ModelInfo(slots[i]);
@@ -74,18 +78,23 @@ namespace stories::sa
         }
 
         constexpr float LaneWidth = 5.f;
+        float storyWidth = LaneWidth, storyFactor = 1.f / (16.f * LaneWidth);
+        void SetLaneOperand(uintptr_t site, uintptr_t value)
+        {
+            host::WriteCode(site, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+        }
         template <size_t N> uintptr_t LaneSetting(const uintptr_t (&sites)[N], uintptr_t offset, float expected)
         {
             const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleA("SALF.asi"));
-            const auto setting = base + offset;
+            const auto setting = base ? base + offset : (offset == salf::offset::LaneWidth ? 0x858C50u : 0x858EECu);
             for (auto site : sites)
             {
                 uintptr_t current;
                 std::memcpy(&current, reinterpret_cast<void*>(site), sizeof(current));
-                Require(base && host::Matches(site - 2, "\xd8\x0d") && current == setting,
-                        "unknown SALF lane setting");
+                Require(host::Matches(site - 2, "\xd8\x0d") && current == setting,
+                        "unknown lane setting");
             }
-            Require(std::abs(At<float>(setting) - expected) < .00001f, "unexpected SALF lane spacing");
+            Require(std::abs(At<float>(setting) - expected) < .00001f, "unexpected lane spacing");
             return setting;
         }
 
@@ -115,6 +124,26 @@ namespace stories::sa
         // the vehicle pool during scene loading. Use the native budgeted path.
         using Create = int(__cdecl*)(CVector, float, int, int16_t, int16_t, u8, u8, u8,
                                      uint16_t, uint16_t, u8, bool);
+        // Stock CreateCarGenerator accepts only IDs 400..630. Use its native
+        // allocation order and CCarGenerator::Setup for verified extended cars.
+        if (!GetModuleHandleA("SALF.asi") && model >= CModelBindings::ExtendedStart)
+        {
+            Require(host::ModelInfo(model) && host::DirectsTo(0x6F3227, 0x6F2E50) &&
+                    host::Matches(0x6F31C0, "\xb8\xed\x7a\xc2\x00"), "unknown SA generator layout");
+            using Setup = void(__thiscall*)(void*, CVector, float, int, int16_t, int16_t, u8, u8, u8,
+                                            uint16_t, uint16_t, u8, bool);
+            for (int i = 0; i < 500; ++i)
+            {
+                auto entry = reinterpret_cast<u8*>(0xC27AD0 + 32 * i);
+                if (entry[0x1D])
+                    continue;
+                reinterpret_cast<Setup>(0x6F2E50)(entry, position, angle, model, int16_t(primary), int16_t(secondary),
+                                                  u8(force), u8(alarm), u8(lock), uint16_t(minDelay), uint16_t(maxDelay), 0, false);
+                ++At<unsigned>(0xC279D4);
+                return i;
+            }
+            return -1;
+        }
         return reinterpret_cast<Create>(addr::CreateCarGenerator)(
             position, angle, model, int16_t(primary), int16_t(secondary), u8(force), u8(alarm),
             u8(lock), uint16_t(minDelay), uint16_t(maxDelay), 0, false);
@@ -202,18 +231,193 @@ namespace stories::sa
         return reinterpret_cast<AddPed>(ms_pOwner->m_PreviousAddPed)(type, model, position, wander);
     }
 
+    namespace
+    {
+        constexpr uintptr_t ChoosePoliceModel = 0x421980;
+        constexpr uintptr_t SetPursuitCop = 0x563060, IsInPursuit = 0x562330;
+        constexpr uintptr_t PursuitWeapon = 0x68BAD0;
+
+        void __fastcall SelectPursuitWeapon(void* task, void*, u8* officer)
+        {
+            // SA's SetWeapon keeps any active weapon above one star, including
+            // a nightstick drawn at one star. Re-evaluate that case only.
+            const auto slot = officer[PedActiveWeaponSlot];
+            if (officer[PedCreatedByOffset] == 1 && slot < 13 &&
+                At<int>(uintptr_t(officer + PedWeapons + slot * WeaponSize)) == 3)
+            {
+                const auto* wanted = reinterpret_cast<u8*(__cdecl*)(int)>(FindPlayerWanted)(-1);
+                if (wanted[WantedLevel] >= 2 && !(wanted[WantedFlags] & 7))
+                {
+                    // Preserve the native shotgun/pistol preference. Do not
+                    // give equipment to a disarmed or script-controlled cop.
+                    for (int type : {25, 22})
+                        if (reinterpret_cast<bool(__thiscall*)(void*, int)>(0x5DF300)(officer, type))
+                        {
+                            reinterpret_cast<void(__thiscall*)(void*, int)>(0x5E6280)(officer, type);
+                            return;
+                        }
+                }
+            }
+            reinterpret_cast<void(__thiscall*)(void*, u8*)>(PursuitWeapon)(task, officer);
+        }
+
+        // CTaskComplexPolicePursuit can be started twice on the same officer.
+        // CWanted::SetPursuitCop takes another slot even for an existing cop,
+        // while RemovePursuitCop only removes the first occurrence.
+        bool __fastcall JoinPursuit(u8* wanted, void*, void* officer)
+        {
+            using Pursuit = bool(__thiscall*)(void*, void*);
+            if (officer && reinterpret_cast<Pursuit>(IsInPursuit)(wanted, officer))
+                return wanted[WantedPursuit + 1] && !(wanted[WantedFlags] & 7);
+            return reinterpret_cast<Pursuit>(SetPursuitCop)(wanted, officer);
+        }
+
+        // SA 1.0 US CRoadBlocks::GenerateRoadBlockPedsForCar switches on
+        // the vehicle role in EAX. Keep EDI pointing at the real vehicle.
+        __attribute__((naked)) void RoadBlockRole()
+        {
+            __asm__("movzwl 0x22(%edi), %eax\nmovswl _StoriesVehicleRoles(,%eax,2), %eax\naddl $-427, %eax\nret");
+        }
+    }
+
+    int __cdecl CTraffic::ChoosePoliceCar(int ignoreBike)
+    {
+        const auto id = reinterpret_cast<int(__cdecl*)(int)>(ChoosePoliceModel)(ignoreBike);
+        const auto& models = ms_pOwner->m_PoliceModels;
+        const auto it = models.find(id);
+        return it != models.end() ? it->second : id;
+    }
+
+    int __cdecl CTraffic::ChoosePursuitCar(int)
+    {
+        using namespace addr;
+        // During a bike rotation the sedan can be evicted. Request it for
+        // the next dispatch and keep the loaded patrol available meanwhile.
+        const int car = ChoosePoliceCar(1);
+        if (car >= 0)
+            return car;
+        reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(At<int>(DefaultCopCars), 0);
+        return ChoosePoliceCar(0);
+    }
+
+    void CTraffic::BindPolice(const CModelInfo& models, bool vcs, int policeHeli, std::ostream& log)
+    {
+        // SA 1.0 US streams these independently of the regional cop tables.
+        // Keep CWanted, its overrides, random selection and release policy.
+        // SALF relocates CStreamingInfo, including absolute load-state operands.
+        const auto stream = At<uintptr_t>(StreamingInfoArray);
+        Require(stream != 0, "Missing SA streaming info");
+        const auto& bindings = CGameResources::Active().m_Bindings;
+        for (const auto& [source, binding] : bindings.m_VehicleSlots)
+        {
+            const int role = bindings.VehicleRole(binding.first);
+            // The original Barracks precedes the second LCS truck sharing
+            // its chassis. Keep the first binding in source model order.
+            if (role == 427 || role == 432 || role == 433 || role == 490)
+                m_PoliceModels.try_emplace(role, binding.first);
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            const int model = models.GetModelId((vcs ? 9 : 2) + i);
+            Require(models.IsStoryPed(model), "Missing Stories response officer");
+            m_PoliceModels.emplace(285 + i, model);
+        }
+        if (policeHeli)
+            m_PoliceModels.emplace(497, models.GetModelId(policeHeli));
+
+        auto save = [&](uintptr_t site, unsigned size)
+        {
+            const auto* first = reinterpret_cast<const u8*>(site);
+            m_DispatchCode.emplace(site, Bytes(first, first + size));
+        };
+        auto operand = [&](uintptr_t site, unsigned expected, unsigned value)
+        {
+            unsigned current;
+            std::memcpy(&current, reinterpret_cast<const void*>(site), sizeof(current));
+            Require(current == expected, "Unsupported SA police dispatch operand");
+            save(site, sizeof(value));
+            host::WriteCode(site, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+        };
+        auto bind = [&](int role, std::initializer_list<uintptr_t> ids, std::initializer_list<uintptr_t> states)
+        {
+            const auto found = m_PoliceModels.find(role);
+            if (found == m_PoliceModels.end())
+                return;
+            const int model = found->second;
+            Require(model > 0 && host::ModelInfo(model), "Missing Stories dispatch model");
+            for (const auto site : ids)
+                operand(site, role, model);
+            for (const auto site : states)
+                operand(site, stream + 20 * role + 16, stream + 20 * model + 16);
+            log << "SERVICE dispatch role=" << role << " model=" << model << "\n";
+        };
+        // Request, release, roadblock selection, officer construction and
+        // the matching residency checks for ground and helicopter support.
+        bind(427, {0x40B723, 0x40B73E, 0x461BE7}, {0x40B748, 0x42199A});
+        bind(490, {0x40B778, 0x40B793, 0x461BCC}, {0x40B79D, 0x4219D7});
+        bind(432, {0x40B7CD, 0x40B7FE}, {0x40B815, 0x421A03});
+        bind(433, {0x40B7D9, 0x40B7F4, 0x461BB1}, {0x40B808, 0x421A0B});
+        bind(285, {0x40B72F, 0x40B754, 0x461339, 0x5DDD90}, {0x4219A2, 0x6C6A26});
+        bind(286, {0x40B784, 0x40B7A9, 0x461353, 0x5DDDD0}, {0x4219DF});
+        bind(287, {0x40B7E5, 0x40B81D, 0x46136D, 0x5DDE10}, {0x421A13});
+        bind(497, {0x40B841, 0x40B891, 0x6C79CF}, {0x6C7A98});
+        // SALF may have replaced these comparisons with calls to its own
+        // three-title lookup. Match the mounted models for Stories only.
+        auto compare = [&](uintptr_t site, int role, const char (&original)[7])
+        {
+            if (!m_PoliceModels.contains(role))
+                return;
+            if (!host::Matches(site, original))
+            {
+                Require(At<u8>(site + 5) == 0x90, "Unsupported SA service model comparison");
+                host::OriginalCall(site, 0);
+            }
+            save(site, 6);
+            BYTE code[6];
+            std::memcpy(code, original, sizeof(code));
+            const auto id = uint16_t(m_PoliceModels.at(role));
+            std::memcpy(code + (role == 497 ? 4 : 2), &id, sizeof(id));
+            host::WriteCode(site, code, sizeof(code));
+        };
+        compare(0x430884, 490, "\x81\xff\xea\x01\x00\x00"); // FBI driving style
+        compare(0x461CC0, 433, "\x81\xfd\xb1\x01\x00\x00"); // Barracks orientation
+        compare(0x6C7172, 497, "\x66\x81\x7e\x22\xf1\x01"); // police searchlight
+        Require(host::DirectsTo(0x68BD5B, SetPursuitCop), "Unsupported SA pursuit registration");
+        save(0x68BD5B, 5);
+        host::Branch(0x68BD5B, uintptr_t(&JoinPursuit), 0xE8);
+        Require(host::DirectsTo(0x690A48, PursuitWeapon), "Unsupported SA pursuit weapon selection");
+        save(0x690A48, 5);
+        host::Branch(0x690A48, uintptr_t(&SelectPursuitWeapon), 0xE8);
+        for (auto site : {0x42C320, 0x43020E, 0x430283})
+        {
+            Require(host::DirectsTo(site, ChoosePoliceModel), "Unsupported SA police selector");
+            save(site, 5);
+            // Keep bike rotation for ambient patrols. The dedicated pursuit
+            // slot needs a car for SA's blocking and ramming missions.
+            host::Branch(site, uintptr_t(site == 0x43020E ? &ChoosePursuitCar : &ChoosePoliceCar), 0xE8);
+        }
+        constexpr uintptr_t roadBlock = 0x46130F;
+        Require(host::Matches(roadBlock, "\x0f\xbf\x47\x22\x05\x55\xfe\xff\xff") ||
+                    (GetModuleHandleA("SALF.asi") && At<u8>(roadBlock) == 0xE9 &&
+                     host::Matches(roadBlock + 5, "\x55\xfe\xff\xff")),
+                "Unsupported SA roadblock occupants");
+        save(roadBlock, 9);
+        host::ReplaceWithCall(roadBlock, uintptr_t(&RoadBlockRole), 9);
+    }
+
     void CTraffic::Mount(const CPathFind& graph, const CModelInfo& models, CScriptEngine& engine,
-                         std::ostream& log)
+                         int policeHeli, std::ostream& log)
     {
         using namespace addr;
         previousCycle = host::OriginalCall(UpdatePopCycleCall, addr::UpdatePopCycle);
         previousPedPick = host::OriginalCall(RotatePedCall, PickPedModel);
-        Require(At<u8>(StreamedPedTableOperand - 1) == 0xbe, "unsupported SA pedestrian rotation");
-        Require(!ms_pOwner && host::DirectsTo(ScenePathRequest, RequestModel) &&
-                    host::Matches(ScenePathRequest - 15, "\x8d\xbd\x92\xfc\x00\x00") &&
-                    host::Matches(LoadPathStream, "\x53\x8b\x5c\x24\x08") &&
-                    host::Matches(UnloadPathArea, "\x53\x56\x57\x8b\x7c\x24\x10") &&
-                    host::Matches(ModelTableInstruction, "\x8b\x14\x8d"),
+        Require(At<u8>(PedTableOperand() - 1) == 0xbe, "unsupported SA pedestrian rotation");
+        const auto load = host::Matches(LoadPathStream, "\xe9\x5b\xcd\x11\x01") ? 0x156F750 : LoadPathStream;
+        const auto unload = host::Matches(UnloadPathArea, "\xe9\xbb\x6e\x11\x01") ? 0x1563FB0 : UnloadPathArea;
+        Require(!ms_pOwner && host::DirectsTo(addr::ScenePathRequest, RequestModel) &&
+                    host::SupportsExtendedModels() &&
+                    host::Matches(load, "\x53\x8b\x5c\x24\x08") &&
+                    host::Matches(unload, "\x53\x56\x57\x8b\x7c\x24\x10"),
                 "unsupported SA traffic binding");
         const auto width = LaneSetting(LaneWidthSites, salf::offset::LaneWidth, 5.4f);
         const auto scale = LaneSetting(WidthFactorSites, salf::offset::LaneWidthFactor, 1.f / (16.f * 5.4f));
@@ -244,20 +448,31 @@ namespace stories::sa
         // Pick through roads from the same live graph that owns ThePaths.
         constexpr uintptr_t count = 0xA43580, gates = 0xA43438, blocks = 0xA435A0;
         using Entries = std::array<CPathNetwork::tAddress, 325>;
-        std::vector<CPathNetwork::tAddress> candidates;
+        std::vector<CPathNetwork::tAddress> candidates, marked;
         for (const auto& area : m_Network->areas)
             for (unsigned i = 0; i < area.vehicles; ++i)
             {
                 const auto& node = area.nodes[i];
-                if ((node.flags & 0x12f) != 2 || node.first < 0 ||
+                if ((node.flags & 0x1bf) != 2 || node.first < 0 ||
                     size_t(node.first + 1) >= area.indices.size())
                     continue;
                 const auto a = Link(area.indices[node.first]);
                 const auto b = Link(area.indices[node.first + 1]);
                 if (a && b && (a->x != b->x || a->y != b->y))
+                {
                     candidates.push_back(node.address);
+                    if (node.flags & 0x40)
+                        marked.push_back(node.address);
+                }
             }
+        // VCS marks eligible junction-free roads. The LCS road table has
+        // no such marks, so use open, non-dead-end land links there.
+        if (!marked.empty())
+            candidates.swap(marked);
         Save(count, sizeof(int));
+        constexpr uintptr_t dynamicRoadBlocks = 0xA43584;
+        Save(dynamicRoadBlocks, 1);
+        At<bool>(dynamicRoadBlocks) = false;
         Save(gates, 325);
         Save(blocks, sizeof(Entries));
         auto& entries = At<Entries>(blocks);
@@ -406,10 +621,22 @@ namespace stories::sa
             At<int>(bikerModel) = cop;
             log << "SERVICE bike rotation vehicle=" << patrol << " officer=" << cop << "\n";
         }
-        Save(width, 4);
-        Save(scale, 4);
-        At<float>(width) = LaneWidth;
-        At<float>(scale) = 1.f / (16.f * LaneWidth);
+        if (GetModuleHandleA("SALF.asi"))
+        {
+            Save(width, 4);
+            Save(scale, 4);
+            At<float>(width) = LaneWidth;
+            At<float>(scale) = 1.f / (16.f * LaneWidth);
+        }
+        else
+        {
+            // SA shares the constants with unrelated code. Redirect only traffic.
+            for (auto site : LaneWidthSites)
+                SetLaneOperand(site, uintptr_t(&storyWidth));
+            for (auto site : WidthFactorSites)
+                SetLaneOperand(site, uintptr_t(&storyFactor));
+        }
+        BindPolice(models, graph.HasTrafficData(), policeHeli, log);
         ms_pOwner = this;
         m_bMounted = true;
         if (m_pLibertyModels)
@@ -417,7 +644,7 @@ namespace stories::sa
         if (m_nDefaultPed >= 0)
             host::Branch(AddOccupantCall, uintptr_t(&AddOccupant), 0xe8);
         host::Branch(RotatePedCall, uintptr_t(&PickReplacementPed), 0xe8);
-        host::Branch(ScenePathRequest, uintptr_t(&RequestScenePath), 0xe8);
+        host::Branch(addr::ScenePathRequest, uintptr_t(&RequestScenePath), 0xe8);
         host::Branch(UpdatePopCycleCall, uintptr_t(&UpdatePopCycle), 0xe8);
         Suspend();
         SyncClosures(graph, false);
@@ -535,7 +762,7 @@ namespace stories::sa
         if (m_nDefaultPed >= 0 && !m_bActive)
         {
             const int* slots;
-            std::memcpy(&slots, reinterpret_cast<const void*>(StreamedPedTableOperand), sizeof(slots));
+            std::memcpy(&slots, reinterpret_cast<const void*>(PedTableOperand()), sizeof(slots));
             if (std::any_of(slots, slots + 8, [&](int id) { return id >= 0 && !models.IsStoryPed(id); }))
                 reinterpret_cast<void(__cdecl*)(unsigned)>(ClearPedSlots)(8);
         }
@@ -629,6 +856,8 @@ namespace stories::sa
     CTraffic::~CTraffic()
     {
         using namespace addr;
+        for (const auto& [site, bytes] : m_DispatchCode)
+            host::WriteCode(site, bytes.data(), bytes.size());
         if (ms_pOwner == this)
         {
             if (m_PreviousDriver && host::DirectsTo(SpecificDriverCall, uintptr_t(&SpecificDriver)))
@@ -639,8 +868,15 @@ namespace stories::sa
                 host::Branch(RotatePedCall, previousPedPick, 0xe8);
             if (host::DirectsTo(UpdatePopCycleCall, uintptr_t(&UpdatePopCycle)))
                 host::Branch(UpdatePopCycleCall, previousCycle, 0xe8);
-            if (host::DirectsTo(ScenePathRequest, uintptr_t(&RequestScenePath)))
-                host::Branch(ScenePathRequest, RequestModel, 0xe8);
+            if (host::DirectsTo(addr::ScenePathRequest, uintptr_t(&RequestScenePath)))
+                host::Branch(addr::ScenePathRequest, RequestModel, 0xe8);
+            if (!GetModuleHandleA("SALF.asi"))
+            {
+                for (auto site : LaneWidthSites)
+                    SetLaneOperand(site, 0x858C50);
+                for (auto site : WidthFactorSites)
+                    SetLaneOperand(site, 0x858EEC);
+            }
             // The next world must pick its own ped groups, even in the same zone.
             At<int>(StreamZoneType) = -1;
             At<uint16_t>(StreamGangs) = At<uint16_t>(StreamGangCars) = 0;

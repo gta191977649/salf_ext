@@ -1,4 +1,9 @@
 #include "Installer/DiscConversion.h"
+#include "Installer/ScriptInventory.h"
+#include "Installer/CastConverter.h"
+#include "Installer/HostConverter.h"
+#include "Installer/ViceActors.h"
+#include "Installer/ViceWorld.h"
 #include <fstream>
 #include <sstream>
 
@@ -6,7 +11,7 @@ namespace stories::install
 {
     namespace
     {
-        using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+        constexpr char PreviousRuntime[] = "VCS-SLUS21590-runtime-4";
 
         bool RuntimeName(const std::string& name)
         {
@@ -22,25 +27,14 @@ namespace stories::install
                    name == "anim/ped.ifp" || name == "text/lines.tsv";
         }
 
-        std::string ReadStatus(const fs::path& work)
-        {
-            std::ifstream input(work / "status");
-            std::string line;
-            if (std::getline(input, line) && line.size() < 80)
-                return line;
-            return "Converting VCS resources";
-        }
-
-        std::string WorkerError(const fs::path& work)
-        {
-            std::ifstream input(work / "worker.log");
-            std::string line, last;
-            while (std::getline(input, line))
-                if (!line.empty())
-                    last = line;
-            return "Disc conversion failed\n" + last.substr(0, 96);
-        }
     } // namespace
+
+    bool NeedsFaceUpgrade(const fs::path& root)
+    {
+        std::ifstream input(root / RuntimeIndex);
+        char revision[sizeof PreviousRuntime]{};
+        return input.getline(revision, sizeof revision) && std::string_view(revision) == PreviousRuntime;
+    }
 
     bool AddRuntimeFiles(const fs::path& root, std::vector<std::string>& files)
     {
@@ -50,7 +44,7 @@ namespace stories::install
         std::ifstream input(path);
         std::string name;
         std::set<std::string> names(files.begin(), files.end());
-        if (!std::getline(input, name) || name != RuntimeRevision)
+        if (!std::getline(input, name) || (name != RuntimeRevision && name != PreviousRuntime))
             return false;
         files.push_back(RuntimeIndex);
         while (std::getline(input, name))
@@ -74,6 +68,8 @@ namespace stories::install
                  ("disc-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
         Require(fs::create_directory(m_Work), "Cannot allocate conversion workspace");
         Directories(m_Work, "input/data/script");
+        Directories(m_Work, "out/data/maps");
+        Directories(m_Work, "out/models");
     }
 
     CDiscConversion::~CDiscConversion()
@@ -102,64 +98,19 @@ namespace stories::install
         copy(".install/roster.tsv", "roster.tsv");
         copy("anim/cuts.img", "cuts.img");
         copy("anim/cuts.dir", "cuts.dir");
+        CCastConverter(m_Installer.Source(), m_Work / "input",
+                       [this] { m_Installer.Report("Converting VCS cast"); })
+            .Convert();
         copy("text/soldier.tsv", "soldier.tsv");
         for (const auto* name :
              {"data/main.scm", "data/script/missions.sha256", "data/opcodes.txt", "data/opcode_aliases.txt"})
             copy(name, name);
-    }
-
-    void CDiscConversion::RunWorker()
-    {
-        auto tool = fs::absolute(m_Installer.m_Host / "scripts/StoriesInstaller.exe");
-        Safe(tool);
-        Require(fs::is_regular_file(tool), "Missing scripts/StoriesInstaller.exe");
-        const auto disc =
-            m_Installer.m_SourcePath.empty() ? m_Installer.m_Root / DiscFileName : m_Installer.m_SourcePath;
-        std::wstring line;
-        for (const auto& arg : {tool, m_Installer.m_Host, disc, m_Work})
-            line += L"\"" + fs::absolute(arg).wstring() + L"\" ";
-        RunDiscWorker(tool, m_Work, line, [this] { m_Installer.Report(ReadStatus(m_Work)); });
-    }
-
-    void RunDiscWorker(const fs::path& tool, const fs::path& work, const std::wstring& arguments,
-                       const std::function<void()>& poll)
-    {
-        Safe(tool);
-        Require(fs::is_regular_file(tool), "Missing scripts/StoriesInstaller.exe");
-        auto line = arguments;
-        Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        Require(job &&
-                    SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)),
-                "Cannot create conversion job");
-        STARTUPINFOW startup{};
-        startup.cb = sizeof(startup);
-        PROCESS_INFORMATION proc{};
-        Require(CreateProcessW(tool.c_str(), line.data(), nullptr, nullptr, FALSE,
-                               CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, work.c_str(), &startup, &proc),
-                "Cannot start Stories installer");
-        Handle process(proc.hProcess, CloseHandle), thread(proc.hThread, CloseHandle);
-        if (!AssignProcessToJobObject(job.get(), process.get()) || ResumeThread(thread.get()) == DWORD(-1))
-        {
-            TerminateProcess(process.get(), 1);
-            throw std::runtime_error("Cannot start isolated converter");
-        }
-        try
-        {
-            DWORD state;
-            while ((state = WaitForSingleObject(process.get(), 250)) == WAIT_TIMEOUT)
-                poll();
-            DWORD code = 1;
-            if (state != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code) || code)
-                throw std::runtime_error(WorkerError(work));
-        }
-        catch (...)
-        {
-            TerminateJobObject(job.get(), 1);
-            WaitForSingleObject(process.get(), 5000);
-            throw;
-        }
+        scm::CScriptImage image;
+        image.Load(m_Work / "input/data", false, eStory::VCS);
+        std::ofstream inventory(m_Work / "input/script.txt");
+        CScriptInventory::Write(image, inventory, [this] { m_Installer.Report("Indexing script assets"); });
+        inventory.close();
+        Require(bool(inventory), "Cannot save VCS script inventory");
     }
 
     void CDiscConversion::Import(const fs::path& file, const std::string& name)
@@ -186,9 +137,13 @@ namespace stories::install
         if (m_Work.empty())
             return;
         PrepareInputs();
-        RunWorker();
+        CViceWorld::Convert(m_Installer.Source(), m_Installer.m_Host, m_Work,
+                            [this] { m_Installer.Report("Converting VCS world"); });
+        CViceActors::Convert(m_Installer.Source(), m_Installer.m_Host, m_Work,
+                             [this] { m_Installer.Report("Converting VCS actors and animation"); });
         const auto out = m_Work / "out";
         Safe(out);
+        CHostConverter(m_Installer.m_Host, out).Vice(m_Work / "input");
         std::map<std::string, fs::path> outputs;
         for (const auto& entry : fs::recursive_directory_iterator(out))
         {

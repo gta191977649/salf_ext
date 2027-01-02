@@ -693,7 +693,10 @@ namespace stories::install
         Report("Verifying installed files");
         const bool full = !m_Host.empty();
         const bool installed = fs::is_regular_file(m_Root / RuntimeIndex);
-        if ((!full || installed) && Ready(m_Root, m_Cancelled))
+        const bool upgradeFaces = full && installed && !m_SourcePath.empty() && NeedsFaceUpgrade(m_Root);
+        if (upgradeFaces && !m_bConsent)
+            throw std::runtime_error("Backup required to upgrade VCS cutscene faces");
+        if (!upgradeFaces && (!full || installed) && Ready(m_Root, m_Cancelled))
         {
             if (full)
                 m_nVerifiedMembers = ValidateRuntimeFiles(m_Root);
@@ -773,7 +776,7 @@ namespace stories::install
             Put(FrontendSoundName(name), wave);
         for (const auto& s : scriptStreams)
             Extract(ScriptStreamName(s), ScriptStreamMember(s), s.size, s.hash);
-        CResourceDirectory directory(Source());
+        CResourceDirectory directory(Source(), eStory::VCS);
         Put(".install/streams.tsv", directory.Verify([&] { Report("Verifying GTA3PS2.IMG"); }));
         auto runtime = std::make_unique<CDiscConversion>(*this);
         InstallModelArchive(*this, directory, runtime->RawModels());
@@ -828,7 +831,7 @@ namespace stories::install
                 index += key + "\n";
             Put(".install/voices.txt", AsBytes(index));
         }
-        Put("data/script/missions.sha256", MissionDigests(SmallFile(main)));
+        Put("data/script/missions.sha256", MissionDigests(SmallFile(main), eStory::VCS));
         auto gxt = Extract("text/american.gxt", "AMERICAN.GXT", 586214, gxtHash);
         auto bytes = SmallFile(gxt);
         auto text = GxtTable(bytes, "MAIN");

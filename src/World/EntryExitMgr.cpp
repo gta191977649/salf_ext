@@ -26,16 +26,13 @@ namespace stories
         return true;
     }
 
-    void CEntryExitManager::CheckScriptEntry(CVector target)
+    void CEntryExitManager::CheckScriptEntry(CVector target, bool inside)
     {
-        // An active script can own the door (e.g. an on-foot volume followed by
-        // a building swap). Do not run an automatic transition over its fade.
-        for (auto& g : m_Gates)
-            if (g.from == m_World.m_nArea && (g.entry - target).GetLength() < 2.25f)
-            {
-                m_nScriptEntryUntil = m_World.m_Scripts.m_VM.m_nClock + 600;
-                return;
-            }
+        // Resident scripts also own doors. The engine trigger can overlap
+        // before the player has settled inside the script's smaller volume.
+        if (m_pPendingGate && m_pPendingGate->from == m_World.m_nArea &&
+            (m_pPendingGate->entry - target).GetLength() < (inside ? 2.25f : .1f))
+            m_nScriptEntryUntil = m_World.m_Scripts.m_VM.m_nClock + 600;
     }
 
     bool CEntryExitManager::DrawEntrances(const Gate* watched)
@@ -161,15 +158,14 @@ namespace stories
             {
                 m_pPendingGate = &g;
                 if (before != &g)
+                {
                     m_nEnteredGateAt = m_World.m_Scripts.m_VM.m_nClock;
+                    m_nScriptEntryUntil = 0;
+                }
                 if (m_World.m_Scripts.m_VM.m_nClock < m_nEnteredGateAt + 200)
                     return nullptr;
                 if (m_World.m_Scripts.m_VM.m_nClock < m_nScriptEntryUntil)
-                {
-                    for (auto& t : m_World.m_Scripts.m_VM.m_Active)
-                        if (t->m_nMissionId >= 0 && !t->m_bFinished)
-                            return nullptr;
-                }
+                    return nullptr;
                 m_pPendingGate = nullptr;
             }
             auto prev = m_World.m_nArea;

@@ -60,8 +60,7 @@ namespace stories::install
     void InstallModelArchive(CGameInstaller& installer, const CResourceDirectory& directory, const fs::path& raw)
     {
         // This RW_NULL instance has private global plugin state. Never use the SA renderer here.
-        static std::mutex mutex;
-        std::lock_guard lock(mutex);
+        std::lock_guard lock(CModelGeometry::Mutex());
         const auto game = installer.Source().GameData();
         std::map<u32, tResourceEntry> models, textures;
         std::map<std::string, tResourceEntry> extras;

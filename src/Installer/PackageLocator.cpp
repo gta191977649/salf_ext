@@ -1,6 +1,10 @@
 #include "Core/GameResources.h"
 #include "Installer/RuntimeFiles.h"
 #include "Installer/PackageLocator.h"
+#include "Installer/WorldArchive.h"
+#include "Installer/StoryPackage.h"
+#include "Installer/PackageTables.h"
+#include "Installer/LcsMediaConverter.h"
 #include "Installer/VehicleConverter.h"
 #include "Installer/TrafficConverter.h"
 #include "Installer/TextureConverter.h"
@@ -11,32 +15,40 @@
 
 namespace stories::install
 {
-    fs::path CPackageLocator::Disc(const fs::path& root, eStory game)
+    fs::path CPackageLocator::Disc(const fs::path& root, eStory game, bool* found)
     {
         fs::path disc;
+        if (!fs::is_directory(root))
+            return {};
         for (auto& item : fs::directory_iterator(root))
         {
             if (_wcsicmp(item.path().extension().c_str(), L".iso") || !item.is_regular_file())
                 continue;
-            Safe(item.path());
+            if (found)
+                *found = true;
             try
             {
+                Safe(item.path());
                 CISOReader check(item.path(), game);
             }
             catch (const std::exception&)
             {
                 continue;
             }
+            if (found && !disc.empty())
+                return {};
             Require(disc.empty(), "Multiple matching Stories discs in " + root.string());
             disc = item.path();
         }
         return disc;
     }
 
-    fs::path CPackageLocator::Find(const fs::path& host, eStory game, bool installedOnly)
+    fs::path CPackageLocator::Find(const fs::path& host, eStory game, bool installedOnly, bool allowMissing)
     {
         auto update = host / "update";
         Safe(update);
+        if (allowMissing && !fs::exists(update))
+            return {};
         const bool lcs = game == eStory::LCS;
         const std::string tag = lcs ? "LCS" : "VCS";
         std::vector<fs::path> candidates, unknown;
@@ -78,6 +90,8 @@ namespace stories::install
             for (auto& root : unknown)
                 if (!Disc(root, game).empty())
                     candidates.push_back(root);
+        if (allowMissing && candidates.empty())
+            return {};
         Require(candidates.size() == 1, candidates.empty() ? "No " + tag + " package or verified ISO under update"
                                                            : "Multiple " + tag + " packages under update");
         return candidates.front();
@@ -153,36 +167,36 @@ namespace stories::install
                 auto& item = outputs.emplace_back();
                 std::string extra;
                 auto& name = item.file;
-                Require(
-                    row >> item.hash >> item.length >> name && !(row >> extra) && item.length &&
-                        item.hash.size() == 64 &&
-                        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_./") == std::string::npos &&
-                        name.find("..") == std::string::npos && names.insert(name).second &&
-                        (name == ".install/handling.cfg" || name == ".install/stock.dat" ||
-                         name == "audio/config/radio.dat" || name == "data/slots/default.dat" ||
-                         name == "data/slots/models.tsv" || name == "data/slots/peds.ide" ||
-                         name == "data/slots/outfits.tsv" || name == "data/slots/doors.ide" ||
-                         name == "data/slots/object.dat" || name == "data/slots/pedmodels.tsv" ||
-                         name == "data/slots/vehicles.ide" || name == "data/slots/host.dir" ||
-                         name == "models/slots/gta3.img" || name == "models/slots/baxter.img" ||
-                         name == "data/full/default.dat" || name == "data/full/weap.ide" ||
-                         name == "data/full/peds.ide" || name == "data/full/legacy.tsv" ||
-                         name == "data/full/models.tsv" || name == "data/full/bindings.tsv" ||
-                         name == "data/full/world.ide" || name == "data/full/gta3.dir" ||
-                         (game == eStory::VCS && name == "data/full/object.dat") ||
-                         name == "data/full/gta_int.dir" || name == "models/full/gta3.img" ||
-                         name == "models/full/world.img" ||
-                         (name.starts_with("data/full/w") && name.ends_with(".ipl") && name.size() == 16 &&
-                          name[11] >= '0' && name[11] <= '9') ||
-                         name == "data/paths/transit.dat" || name == "data/stock.dat" ||
-                         name == "models/world.img" || name == "data/maps/world.ide" ||
-                         name == "data/maps/models.tsv" || name == "data/maps/slots/baxter.ide" ||
-                         name == "data/maps/slots/objects.tsv" || name == "data/maps/slots/world.ide" ||
-                         name == "data/maps/slots/models.tsv" || name == "data/maps/slots/bindings.tsv" ||
-                         (name.starts_with("data/maps/slots/w") && name.ends_with(".ipl") && name.size() == 22 &&
-                          name[17] >= '0' && name[17] <= '9') ||
-                         (name.starts_with("data/maps/w") && name.ends_with(".ipl") && name.size() == 16)),
-                    "Invalid Stories package record " + line);
+                Require(row >> item.hash >> item.length >> name && !(row >> extra) && item.length &&
+                            item.hash.size() == 64 &&
+                            name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_./") ==
+                                std::string::npos &&
+                            name.find("..") == std::string::npos && names.insert(name).second &&
+                            (name == ".install/handling.cfg" || name == ".install/stock.dat" ||
+                             name == "audio/config/radio.dat" || name == "data/slots/default.dat" ||
+                             name == "data/slots/models.tsv" || name == "data/slots/peds.ide" ||
+                             name == "data/slots/outfits.tsv" || name == "data/slots/doors.ide" ||
+                             name == "data/slots/object.dat" || name == "data/slots/pedmodels.tsv" ||
+                             name == "data/slots/vehicles.ide" || name == "data/slots/host.dir" ||
+                             name == "models/slots/gta3.img" || name == "models/slots/baxter.img" ||
+                             name == "data/full/default.dat" || name == "data/full/weap.ide" ||
+                             name == "data/full/peds.ide" || name == "data/full/legacy.tsv" ||
+                             name == "data/full/models.tsv" || name == "data/full/bindings.tsv" ||
+                             name == "data/full/world.ide" || name == "data/full/gta3.dir" ||
+                             (game == eStory::VCS && name == "data/full/object.dat") ||
+                             name == "data/full/gta_int.dir" || name == "models/full/gta3.img" ||
+                             name == "models/full/world.img" ||
+                             (name.starts_with("data/full/w") && name.ends_with(".ipl") && name.size() == 16 &&
+                              name[11] >= '0' && name[11] <= '9') ||
+                             name == "data/paths/transit.dat" || name == "data/stock.dat" ||
+                             name == "models/world.img" || name == "data/maps/world.ide" ||
+                             name == "data/maps/models.tsv" || name == "data/maps/slots/baxter.ide" ||
+                             name == "data/maps/slots/objects.tsv" || name == "data/maps/slots/world.ide" ||
+                             name == "data/maps/slots/models.tsv" || name == "data/maps/slots/bindings.tsv" ||
+                             (name.starts_with("data/maps/slots/w") && name.ends_with(".ipl") &&
+                              name.size() == 22 && name[17] >= '0' && name[17] <= '9') ||
+                             (name.starts_with("data/maps/w") && name.ends_with(".ipl") && name.size() == 16)),
+                        "Invalid Stories package record " + line);
             }
             for (const auto key : {".install/handling.cfg", ".install/stock.dat", "models/world.img",
                                    "data/maps/world.ide", "data/maps/models.tsv", "data/maps/w0.ipl"})
@@ -206,23 +220,92 @@ namespace stories::install
         }
     } // namespace
 
-    void CPackageLocator::Stage(const fs::path& root, const fs::path& work, eStory game,
-                                const std::function<void()>& poll)
+    eDiscStatus CPackageLocator::CheckDisc(const fs::path& host, eStory game, fs::path& root, fs::path& source,
+                                           const std::function<bool()>& cancel)
     {
-        const auto scripts = root.parent_path().parent_path() / "scripts";
         const bool liberty = game == eStory::LCS;
-        const bool mapOnly = liberty && fs::is_regular_file(work / "models/slots/gta3.img");
-        const auto tool = scripts / (mapOnly ? "StoriesMap.exe" : "StoriesInstaller.exe");
-        if (!mapOnly)
+        const auto standard = host / "update" / (liberty ? "gtalcs" : "gtavcs");
+        Safe(host / "update");
+        if (root.empty())
         {
-            CISOReader source(Disc(root, game), game);
-            ConvertVehicleCollisions(source, liberty, work);
+            Safe(standard);
+            Require(!fs::exists(standard / "data/gta.dat") &&
+                        !fs::exists(standard / (liberty ? ".install/core.sha256" : ".install/lcs.lst")),
+                    "Stories installation directory occupied");
+            root = standard;
+            if (source.empty() && !fs::exists(standard))
+            {
+                const auto alternate = Find(host, game, false, true);
+                if (!alternate.empty())
+                    root = alternate;
+            }
         }
-        const auto args = L"\"" + tool.wstring() +
-                          (mapOnly ? L"\" --stories-map \"" : L"\" --stories-package \"") + root.wstring() +
-                          L"\" " + (liberty ? L"LCS" : L"VCS");
-        RunDiscWorker(tool, work, args, poll);
-        const auto outputs = Inventory(work, game);
+        if (source.empty())
+        {
+            bool found = false;
+            source = Disc(root, game, &found);
+            if (source.empty())
+                return found ? eDiscStatus::Invalid : eDiscStatus::Missing;
+        }
+        try
+        {
+            Safe(source);
+            Require(!_wcsicmp(source.extension().c_str(), L".iso"), "Expected .iso");
+            CISOReader disc(source, game);
+            disc.VerifyImage(liberty ? LibertyImageHash : ViceImageHash,
+                             [&]
+                             {
+                                 if (cancel())
+                                     throw Cancelled{};
+                             });
+            return eDiscStatus::Valid;
+        }
+        catch (const Cancelled&)
+        {
+            throw;
+        }
+        catch (const std::exception&)
+        {
+            source.clear();
+            return eDiscStatus::Invalid;
+        }
+    }
+
+    bool CPackageLocator::Published(const fs::path& root, eStory game, const std::function<bool()>& cancel)
+    {
+        if (!fs::is_regular_file(root / "data/gta.dat"))
+            return false;
+        if (!fs::exists(root / Receipt))
+            return true;
+        CGameInstaller task(root, {}, cancel);
+        try
+        {
+            return Ready(task, game, game == eStory::LCS);
+        }
+        catch (const Cancelled&)
+        {
+            throw;
+        }
+        catch (const std::runtime_error&)
+        {
+            return false;
+        }
+    }
+
+    void CPackageLocator::Stage(const fs::path& root, const fs::path& work, eStory game,
+                                const std::function<void()>& poll, const fs::path& sourcePath)
+    {
+        const bool liberty = game == eStory::LCS;
+        const auto imagePath = sourcePath.empty() ? Disc(root, game) : sourcePath;
+        {
+            CISOReader source(imagePath, game);
+            CPackageTables::Convert(root, work, source, liberty);
+            ConvertVehicleCollisions(source, liberty, work);
+            if (liberty)
+                CLcsMediaConverter(source, work, poll).Wheels();
+            CStoryPackage::Convert(root, work, source.GameData(), liberty, poll);
+        }
+        CWorldArchive::Convert(root, work, liberty, poll);
         FinalizeVehiclePackage(work, liberty, poll);
         if (liberty)
         {
@@ -233,40 +316,48 @@ namespace stories::install
             Require(bool(file), "Failed to write LCS object profiles");
         }
 
-        // The worker hashes its intermediate files. Only the ASI knows the
-        // final tire diameters and world surface bytes published to the player.
+        // Hash the final payload once, after wheel dimensions and surface conversion.
+        std::set<fs::path> outputs;
+        for (const auto* group : {".install", "audio", "data", "models"})
+        {
+            Safe(work / group);
+            for (const auto& entry : fs::recursive_directory_iterator(work / group))
+            {
+                Safe(entry.path());
+                const auto name = entry.path().lexically_relative(work);
+                if (entry.is_regular_file() && name != fs::path(Receipt))
+                    outputs.insert(name);
+            }
+        }
+        Safe(work / Receipt);
         std::ofstream receipt(work / Receipt);
         receipt << (liberty ? "STORIES 10 LCS\n" : "STORIES 1 VCS\n");
         Bytes buffer(1024 * 1024);
-        for (auto item : outputs)
+        for (const auto& name : outputs)
         {
-            if (item.file == "models/full/world.img" ||
-                (liberty && (item.file == "data/slots/vehicles.ide" || item.file == LibertyObjects)) ||
-                (!liberty && item.file == "models/full/gta3.img"))
+            const auto path = work / name;
+            const auto length = fs::file_size(path);
+            Require(length && length <= UINT32_MAX, "Unexpected package file size");
+            CDigest hash;
+            std::ifstream in(path, std::ios::binary);
+            for (u32 left = static_cast<u32>(length); left;)
             {
-                const auto path = work / item.file;
-                item.length = fs::file_size(path);
-                CDigest hash;
-                std::ifstream in(path, std::ios::binary);
-                for (u32 left = item.length; left;)
-                {
-                    poll();
-                    const auto n = std::min<u32>(left, buffer.size());
-                    Require(bool(in.read(reinterpret_cast<char*>(buffer.data()), n)),
-                            "Short staged file " + item.file);
-                    hash.Add(buffer.data(), n);
-                    left -= n;
-                }
-                item.hash = hash.Finish();
+                poll();
+                const auto n = std::min<u32>(left, buffer.size());
+                Require(bool(in.read(reinterpret_cast<char*>(buffer.data()), n)),
+                        "Short staged file " + name.string());
+                hash.Add(buffer.data(), n);
+                left -= n;
             }
-            receipt << item.hash << ' ' << item.length << ' ' << item.file << '\n';
+            receipt << hash.Finish() << ' ' << length << ' ' << name.generic_string() << '\n';
         }
         receipt.close();
         Require(bool(receipt), "Failed to seal Stories package");
+        Inventory(work, game);
     }
 
     void CPackageLocator::Publish(const fs::path& root, eStory game, const std::function<void()>& poll,
-                                  bool consent, bool verifyOnly)
+                                  bool consent, bool verifyOnly, const fs::path& sourcePath)
     {
         const auto live = root / "data/gta.dat";
         CGameInstaller task(root, {},
@@ -287,17 +378,17 @@ namespace stories::install
         const bool upgrade = revision == "STORIES 1 LCS" || revision == "STORIES 2 LCS";
         // Preserve existing packages for disc-free starts. Rebuild both the
         // sector data and its published SA archive on backup-and-repair.
-        const bool previous =
-            revision == "STORIES 4 LCS" || revision == "STORIES 5 LCS" || revision == "STORIES 6 LCS" ||
-            revision == "STORIES 7 LCS" || revision == "STORIES 8 LCS" || revision == "STORIES 9 LCS";
-        const bool legacy = previous && (!consent || Disc(root, game).empty());
+        const bool previous = revision == "STORIES 4 LCS" || revision == "STORIES 5 LCS" ||
+                              revision == "STORIES 6 LCS" || revision == "STORIES 7 LCS" ||
+                              revision == "STORIES 8 LCS" || revision == "STORIES 9 LCS";
+        const bool legacy = previous && (!consent || (sourcePath.empty() && Disc(root, game).empty()));
         // An interrupted repair can leave a valid archive from an older
         // sector conversion. Its own manifest alone cannot detect that.
         const auto decoded = root / ".install/lcs.lst";
         const bool changed = consent && game == eStory::LCS && fs::exists(decoded) && fs::exists(root / Receipt) &&
                              fs::last_write_time(decoded) > fs::last_write_time(root / Receipt);
-        const bool ready = !changed && !upgrade && revision != "STORIES 3 LCS" &&
-                           (!previous || legacy) && Ready(task, game, legacy);
+        const bool ready = !changed && !upgrade && revision != "STORIES 3 LCS" && (!previous || legacy) &&
+                           Ready(task, game, legacy);
         const bool liberty = game == eStory::LCS;
         Bytes profiles;
         if (liberty && ready && !legacy)
@@ -307,6 +398,7 @@ namespace stories::install
                 profiles.clear();
         }
         const bool physics = !fs::is_regular_file(root / VehiclePhysics);
+        const bool tyres = !verifyOnly && !fs::is_regular_file(root / TyreLimits);
         const bool engines =
             liberty && (!fs::is_regular_file(root / LibertyEngines) || !fs::is_regular_file(root / VehicleAudio));
         fs::path image;
@@ -317,17 +409,19 @@ namespace stories::install
         const bool surfaces = !verifyOnly && !fs::is_regular_file(root / SurfaceBank);
         const bool flight = !verifyOnly && !fs::is_regular_file(root / FlightPath);
         const bool weaponHud = liberty && !verifyOnly && !fs::is_regular_file(root / LibertyWeaponHud);
+        const bool weaponFields = !liberty && !verifyOnly && !fs::is_regular_file(root / ViceWeaponFields);
         // LCS already publishes the entire MUSIC directory. VCS previously
         // installed only tunable stations, news and script zones.
-        const bool ambient = !verifyOnly && !liberty && std::ranges::any_of(ambience, [&](const auto& s)
-        {
-            return !fs::is_regular_file(root / AudioName(s));
-        });
+        const bool ambient = !verifyOnly && !liberty &&
+                             std::ranges::any_of(ambience, [&](const auto& s)
+                                                 { return !fs::is_regular_file(root / AudioName(s)); });
         const bool radio = !verifyOnly && !fs::is_regular_file(root / RadioProfiles);
-        if (physics || engines || doors || tuning || drivers || voices || ambient || radio || surfaces || flight || weaponHud)
-            image = Disc(root, game);
+        if (physics || tyres || engines || doors || tuning || drivers || voices || ambient || radio || surfaces || flight ||
+            weaponHud || weaponFields)
+            image = sourcePath.empty() ? Disc(root, game) : sourcePath;
         // Installed packages can still run after their original disc is removed.
-        if (ready && existing && fs::is_regular_file(root / "data/handling.cfg") && image.empty() && profiles.empty())
+        if (ready && existing && fs::is_regular_file(root / "data/handling.cfg") && image.empty() &&
+            profiles.empty())
             return;
         Require(!verifyOnly, "Repair the Stories package in the main sandbox first");
         auto work = root / ".install" /
@@ -356,27 +450,7 @@ namespace stories::install
             }
             if (!ready)
             {
-                // These revisions change only the world. The optional map worker
-                // can publish it without decoding the same wheel meshes again.
-                if ((revision == "STORIES 8 LCS" || revision == "STORIES 9 LCS") && consent &&
-                    fs::is_regular_file(root.parent_path().parent_path() / "scripts/StoriesMap.exe") &&
-                    Ready(task, game, true))
-                {
-                    unsigned copied = 0;
-                    for (const auto& item : Inventory(root, game, true))
-                    {
-                        if (item.file != "models/slots/gta3.img" && item.file != "data/slots/vehicles.ide" &&
-                            item.file != "data/slots/models.tsv")
-                            continue;
-                        Directories(work, fs::path(item.file).parent_path());
-                        fs::copy_file(root / item.file, work / item.file);
-                        Require(task.IsValid(work / item.file, item.length, item.hash),
-                                "Invalid cached LCS vehicle bank");
-                        ++copied;
-                    }
-                    Require(copied == 3, "Incomplete cached LCS vehicle bank");
-                }
-                Stage(root, work, game, poll);
+                Stage(root, work, game, poll, sourcePath);
                 for (const auto& output : Inventory(work, game))
                 {
                     const auto& name = output.file;
@@ -406,7 +480,8 @@ namespace stories::install
                 if (ambient)
                     for (const auto& s : ambience)
                         if (!fs::is_regular_file(root / AudioName(s)))
-                            task.Extract(AudioName(s), std::string("AUDIO/MUSIC/") + s.name + ".VB", s.size, s.hash);
+                            task.Extract(AudioName(s), std::string("AUDIO/MUSIC/") + s.name + ".VB", s.size,
+                                         s.hash);
                 if (radio)
                     task.Put(RadioProfiles, ConvertRadioProfiles(source, liberty));
                 if (voices)
@@ -417,10 +492,14 @@ namespace stories::install
                     task.Put(FlightPath, ConvertFlight(source, liberty));
                 if (weaponHud)
                     task.Put(LibertyWeaponHud, ConvertLibertyWeaponHud(source));
+                if (weaponFields)
+                    task.Put(ViceWeaponFields, ConvertViceWeaponFields(source));
                 if (drivers)
                     task.Put(LibertyDrivers, ConvertLibertyDrivers(source));
                 if (physics)
                     task.Put(VehiclePhysics, ConvertVehiclePhysics(source, liberty));
+                if (tyres)
+                    task.Put(TyreLimits, ConvertTyreLimits(source, liberty));
                 if (tuning)
                     task.Put(VehicleAudioTuning, ConvertVehicleAudioTuning(source, liberty));
                 if (doors)

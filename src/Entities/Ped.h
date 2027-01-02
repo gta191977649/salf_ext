@@ -5,6 +5,7 @@
 #include "Entities/PlayerInfo.h"
 #include "Core/Vector.h"
 #include <array>
+#include <optional>
 #include <vector>
 namespace stories
 {
@@ -22,6 +23,7 @@ namespace stories
             uint64_t attackStarted = 0;
             bool AllowsGangDamage(int type) const;
             bool canBeGrabbed = true;
+            std::optional<float> frozenHeight;
             int streamedMoveGroup = -1, overrideMoveGroup = -1;
             unsigned moveClipMask = 0;
             int waitState = 0, waitDuration = -1;

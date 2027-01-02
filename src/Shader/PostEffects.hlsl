@@ -5,7 +5,7 @@ sampler2D snapshot : register(s1);
 sampler2D history : register(s2);
 float4 parameters : register(c0);
 float4 offsets : register(c1);
-float fullResolutionBlur : register(c2);
+float fullResolution : register(c2);
 
 float3 Bytes(sampler2D source, float2 uv)
 {
@@ -68,14 +68,15 @@ float3 BlendSprite(float3 dst, float3 src, float weight)
 float3 Smear(float3 dst, float2 uv)
 {
     // Reproduce the copy's white modulation without downsampling the HD scene.
-    float3 source = fullResolutionBlur > 0 ? WhiteSprite(Bytes(scene, uv)) : Bytes(snapshot, uv);
+    float3 source = fullResolution > 0 ? WhiteSprite(Bytes(scene, uv)) : Bytes(snapshot, uv);
     float3 mixed = BlendSprite(dst, source, parameters.w);
     return all(uv >= 0) ? mixed : dst;
 }
 
 float4 ApplyColour(float2 uv : TEXCOORD0) : COLOR
 {
-    float3 dst = Bytes(scene, uv);
+    float3 original = Bytes(scene, uv);
+    float3 dst = original;
     if (parameters.w > 0)
     {
         float2 p = uv - offsets.xy;
@@ -85,7 +86,11 @@ float4 ApplyColour(float2 uv : TEXCOORD0) : COLOR
     }
     // Leeds PS2 adds a modulated copy. PSP uses a per-channel gain. SA-PC is already filtered by the host.
     if (offsets.w == 1.0)
-        dst = min(255.0, dst + floor(Bytes(snapshot, uv) * (parameters.xyz / 128.0)));
+    {
+        // Tint the original pixel, before displacement. Preserve the GS copy's byte rounding.
+        float3 colour = fullResolution > 0 ? WhiteSprite(original) : Bytes(snapshot, uv);
+        dst = min(255.0, dst + floor(colour * (parameters.xyz / 128.0)));
+    }
     else if (offsets.w > 1.0)
         dst = min(255.0, floor(dst * parameters.xyz + 0.5));
     dst = BlendSprite(dst, Bytes(history, uv), offsets.z);

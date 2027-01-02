@@ -29,19 +29,22 @@ namespace stories::install
         Bytes m_GameData;
         std::vector<std::string> m_SoundBanks;
         static tDiscExtent ReadExtent(View dir, size_t pos);
+        tDiscExtent Locate(const std::string& path, bool directory);
 
     public:
         explicit CISOReader(const fs::path& path);
         CISOReader(const fs::path& path, eStory story);
+        void VerifyImage(std::string_view hash, const std::function<void()>& poll);
         View GameData();
         const std::vector<std::string>& SoundBanks();
         const std::string& SoundBank(unsigned bank);
         void Fetch(Size offset, u8* data, u32 bytes);
         Bytes Read(tDiscExtent ext);
         tDiscExtent Find(const std::string& path);
+        std::vector<std::pair<std::string, tDiscExtent>> Members(const std::string& folder);
     };
     Bytes RawDigest(View data);
-    Bytes MissionDigests(View src);
+    Bytes MissionDigests(View src, eStory story);
     using Text = std::map<std::string, std::string>;
     Text GxtTable(View src, const std::string& table);
     std::string StationNames(const Text& main);

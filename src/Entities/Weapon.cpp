@@ -20,13 +20,14 @@ namespace stories
         {
             int model, type;
         };
-        // US PS2 CWeaponInfo entries, matched to the SA models in the converted roster.
+        // SA action donors. Visuals and reports come from the original weapon,
+        // including the silenced Ingram sharing the Micro Uzi's automatic action.
         // The M249 uses the SA automatic rifle action, with its own streamed mesh.
         constexpr tWeaponBinding weapons[] = {
             {0, 0},    {331, 1},  {321, 10}, {333, 2},  {334, 3},  {335, 4},  {336, 5},  {337, 6},
             {338, 7},  {326, 15}, {339, 8},  {341, 9},  {342, 16}, {342, 16}, {363, 39}, {-1, -1},
             {343, 17}, {344, 18}, {-1, -1},  {346, 22}, {348, 24}, {349, 25}, {351, 27}, {350, 26},
-            {372, 32}, {352, 28}, {347, 23}, {353, 29}, {356, 31}, {355, 30}, {358, 34}, {357, 33},
+            {372, 32}, {352, 28}, {352, 28}, {353, 29}, {356, 31}, {355, 30}, {358, 34}, {357, 33},
             {359, 35}, {361, 37}, {360, 31}, {362, 38}, {364, 40}, {360, 31}, {367, 43}, {323, 12}};
         constexpr int LibertyWeaponIndex(int weapon)
         {
@@ -47,6 +48,7 @@ namespace stories
         // SLUS 4192E4 indexes the PS2 array directly. A VCS slot can map
         // to several SA slots, and several weapons can share an SA action.
         std::array<int, 13> remove{};
+        const auto native = models.m_Elements.Game() == eStory::LCS ? FromLiberty : ToNative;
         for (int slot = 0; slot < int(remove.size()); ++slot)
         {
             const int type = *reinterpret_cast<const int*>(ped + PedWeapons + slot * WeaponSize);
@@ -56,7 +58,7 @@ namespace stories
             bool other = false;
             for (const auto& [id, definition] : models.m_SourceWeapons)
             {
-                if (source ? id != *source : ToNative(id) != type)
+                if (source ? id != *source : native(id) != type)
                     continue;
                 if (definition.slot == sourceSlot)
                     remove[slot] = type;
@@ -218,6 +220,21 @@ namespace stories
         return -1;
     }
 
+    void CWeapon::SetCurrent(sa::CScriptEngine& engine, int actor, int type)
+    {
+        using namespace sa::addr;
+        auto* ped = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(actor);
+        if (ped && *reinterpret_cast<int*>(ped + PedWeaponModel) == ModelCellphone)
+        {
+            // A script may restore the weapon while PHONE_OUT still owns the
+            // hand. SA 1.0 RemovePhoneModel (0x6348F0) equips this saved type.
+            if (type == 0 || engine.ExecuteCommand(sa::COMMAND_HAS_CHAR_GOT_WEAPON, actor, type))
+                *reinterpret_cast<int*>(ped + PedSavedWeapon) = type;
+            return;
+        }
+        engine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, actor, type);
+    }
+
     int CWeapon::FromLiberty(int weapon)
     {
         // LCS and VCS have different grenade slots and firearm ranges.
@@ -240,9 +257,8 @@ namespace stories
 
     int CWeapon::DamageType(int weapon, bool liberty)
     {
-        // LCS 16 is the flying rocket (SA WEAPON_ROCKET), which has no
-        // inventory model. The launcher itself is LCS 30 / SA 35.
-        if (liberty && weapon == 16)
+        // The missile is a projectile (SA WEAPON_ROCKET), separate from the launcher.
+        if (weapon == (liberty ? 16 : 18))
             return 19;
         // LCS reserves 37 and 38 for pickups. Its damage kinds run from
         // RAMMEDBYCAR through ANYWEAPON in the same order as SA's 49..57.

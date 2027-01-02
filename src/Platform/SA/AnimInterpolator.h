@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "Animation/AnimBlendAssociation.h"
 
 namespace stories::sa
 {
@@ -50,4 +51,6 @@ namespace stories::sa
                   offsetof(tAnimInterpolator, callbacks) == 0x3C);
 
     bool InitialiseAnimBlend(tAnimInterpolator& interpolator, tAnimClip& clip);
+    void InterpolateCutsceneRotations(tAssociationState& animation);
+    bool SeekCutsceneAnimation(int handle, const char* name, float progress);
 } // namespace stories::sa

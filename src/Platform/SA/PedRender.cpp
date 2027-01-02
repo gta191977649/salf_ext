@@ -140,12 +140,12 @@ namespace stories::host
         };
         static_assert(sizeof(void*) == 4 && offsetof(tLightPrefix, m_Colour) == 0x18 && sizeof(Colour) == 16);
 
-        class CPlayerLights
+        class CPedLights
         {
         public:
-            bool Apply()
+            bool Apply(eStory story, void* ped)
             {
-                const auto count = *reinterpret_cast<const unsigned*>(ExtraCount);
+                const auto count = story == eStory::LCS ? 0u : *reinterpret_cast<const unsigned*>(ExtraCount);
                 if (count > CPedLighting::MaxExtraLights)
                     return false;
                 m_pAmbient = *reinterpret_cast<tLightPrefix**>(AmbientLight);
@@ -162,7 +162,18 @@ namespace stories::host
                     m_Saved.m_Extra[i] = m_aExtra[i]->m_Colour;
                 }
                 auto adjusted = m_Saved;
-                if (!CPedLighting::Prepare(adjusted, count))
+                float contact = 1.f;
+                Colour brightness{};
+                if (ped)
+                {
+                    // SA 1.0 US 0x553E40 passes true to CPhysical::GetLightingFromCol.
+                    // SetLightColoursForPedsCarsAndObjects (0x735D90) adds BGR in reverse address order.
+                    constexpr uintptr_t GetLightingFromCol = 0x5447B0, BrightnessBlue = 0xB79E30;
+                    contact = reinterpret_cast<float(__thiscall*)(void*, bool)>(GetLightingFromCol)(ped, true);
+                    const auto* bgr = reinterpret_cast<const float*>(BrightnessBlue);
+                    brightness = {bgr[2], bgr[1], bgr[0], 0.f};
+                }
+                if (!CPedLighting::Prepare(adjusted, count, story, contact, brightness))
                     return false;
                 m_nCount = count;
                 m_bApplied = true;
@@ -170,7 +181,7 @@ namespace stories::host
                 return true;
             }
 
-            ~CPlayerLights()
+            ~CPedLights()
             {
                 if (m_bApplied)
                     Set(m_Saved);
@@ -193,18 +204,62 @@ namespace stories::host
             }
         };
 
+        // Keep SA's phone clump and model ID for the native hand transform,
+        // PHONE_OUT and abort cleanup. Only the cloned atomic changes geometry.
+        void ApplyPhoneModel(u8* ped)
+        {
+            using namespace sa::addr;
+            const auto& game = Current();
+            auto* clump = *reinterpret_cast<u8**>(ped + PedWeaponObject);
+            if (!game || game->m_bStopped || !game->m_pWorld || !clump)
+                return;
+            const int visual = game->m_pWorld->m_ModelInfo.m_nMobilePhoneModel;
+            auto* info = ModelInfo(visual);
+            if (!info || visual == ModelCellphone)
+                return;
+            auto* source = *reinterpret_cast<u8**>(info + ModelRwObject);
+            if (!source)
+            {
+                reinterpret_cast<void(__cdecl*)(int, int)>(RequestModel)(visual, 0);
+                return;
+            }
+            // LCS publishes an object atomic, VCS a weapon clump.
+            const auto first = reinterpret_cast<u8*(__cdecl*)(void*)>(GetFirstAtomic);
+            auto* atomic = *source == 1 ? source : (*source == 2 ? first(source) : nullptr);
+            auto* hand = first(clump);
+            if (!atomic || !hand)
+                return;
+            auto* geometry = *reinterpret_cast<void**>(atomic + AtomicGeometry);
+            if (geometry && geometry != *reinterpret_cast<void**>(hand + AtomicGeometry))
+                reinterpret_cast<void*(__cdecl*)(void*, void*, unsigned)>(RpAtomicSetGeometry)(hand, geometry, 0);
+        }
+
         void __fastcall RenderPedBody(void* ped)
         {
+            if (booted && (selected || lcsSelected) && ped &&
+                *reinterpret_cast<int*>(static_cast<u8*>(ped) + sa::addr::PedWeaponModel) == sa::addr::ModelCellphone)
+                ApplyPhoneModel(static_cast<u8*>(ped));
             if (booted && lcsSelected && ped)
             {
                 const auto& game = Current();
+                if (!game || !game->m_pWorld)
+                    return renderBody(ped);
+                const auto& weather = game->m_pWorld->m_Weather;
+                CPedLights lights;
+                if (!game->m_bStopped && weather.m_bUpdated &&
+                    weather.m_Graphics.m_Buildings == eVisualStyle::LcsPS2 &&
+                    weather.m_Graphics.m_Timecycle == eTimecycleSource::LCS &&
+                    !*reinterpret_cast<const bool*>(sa::addr::MenuActive) &&
+                    !(*reinterpret_cast<const u32*>(static_cast<const u8*>(ped) + PhysicalFlags) & RenderScorched))
+                    lights.Apply(eStory::LCS, ped);
                 const int model =
                     *reinterpret_cast<const uint16_t*>(static_cast<const u8*>(ped) + sa::addr::EntityModelOffset);
-                if (game && game->m_pWorld && game->m_pWorld->m_ModelInfo.IsTwoSidedPed(model))
+                if (game->m_pWorld->m_ModelInfo.IsTwoSidedPed(model))
                 {
                     CPedCullMode cull;
                     return renderBody(ped);
                 }
+                return renderBody(ped);
             }
             if (!booted || !selected || !ped || *reinterpret_cast<const bool*>(sa::addr::MenuActive) ||
                 (*reinterpret_cast<const u32*>(static_cast<const u8*>(ped) + PhysicalFlags) & RenderScorched))
@@ -217,14 +272,18 @@ namespace stories::host
 
             CPedPalette palette;
             palette.Apply(*game->m_pWorld, static_cast<u8*>(ped));
-            if (ped != *reinterpret_cast<void**>(sa::addr::PlayerPed))
+            const auto& graphics = game->m_pWorld->m_Weather.m_Graphics;
+            const bool vcsPS2 = graphics.m_Buildings == eVisualStyle::VcsPS2 &&
+                                graphics.m_Timecycle == eTimecycleSource::VCS;
+            const bool player = ped == *reinterpret_cast<void**>(sa::addr::PlayerPed);
+            if (!vcsPS2 && !player)
                 return renderBody(ped);
 
-            // The active lamps contain the VCS timecycle, host brightness,
-            // per-entity shadow attenuation and local light selection.
-            CPlayerLights lights;
+            // SLUS-21590 0x35DB98 uses position-based lights for all peds.
+            // Keep the existing player-only conversion for other styles.
+            CPedLights lights;
             static bool reported = false;
-            if (lights.Apply() && !reported)
+            if (lights.Apply(eStory::VCS, vcsPS2 ? ped : nullptr) && player && !reported)
             {
                 LogLine("PED_LIGHTING player=1 ambient=GS local_limit=3 skin=RW");
                 reported = true;
@@ -233,7 +292,7 @@ namespace stories::host
         }
     } // namespace
 
-    void ResolvePedPose(void* ped, void* clump, bool firstAttachment)
+    void ResolvePedPose(void* ped, void* clump, bool force, bool keysCurrent)
     {
         // SA 1.0 US, RpAnimBlendClumpGetData and CAnimBlendClumpData.
         // An offscreen tick can advance just the root, leaving the other
@@ -245,7 +304,7 @@ namespace stories::host
             void* last;
             int count;
             float* movement;
-            const u8* root;
+            u8* root;
         };
         static_assert(offsetof(tClumpData, root) == 0x10);
         const auto offset = *reinterpret_cast<const int*>(AnimBlendPluginOffset);
@@ -256,8 +315,13 @@ namespace stories::host
         // CREATE_CHAR can be followed by ATTACH_OBJECT_TO_CHAR in the same
         // tick. Before the first animation update the interpolator still
         // contains keyframe pointers and the offscreen flag is clear.
-        if (!data || !data->first || !data->root || (!firstAttachment && !(*data->root & NeedsKeyFrameUpdate)))
+        if (!data || !data->first || !data->root || (!force && !(*data->root & NeedsKeyFrameUpdate)))
             return;
+
+        // The cutscene seek already resolved every bone. A second FindKeyFrame
+        // on return from culling would discard the corrected rotation weights.
+        if (keysCurrent)
+            *data->root &= ~NeedsKeyFrameUpdate;
 
         // Resample the existing clock, preserving the translation already
         // extracted for this physics tick. Regular peds only store XY.

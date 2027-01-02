@@ -105,10 +105,7 @@ namespace stories::host::setup
     static void CancelStart()
     {
         confirming = false;
-        auto& loading = GetLoadingScreen();
-        loading.m_Candidate.reset();
-        loading.m_Image.reset();
-        loading.m_NextMods.clear();
+        GetLoadingScreen().DiscardCandidate();
         CGenericGameStorage::ms_PendingLoad.clear();
     }
 
@@ -124,16 +121,13 @@ namespace stories::host::setup
             CGameResources::Active().m_Manifest.m_Signature == loading.m_Candidate->m_Manifest.m_Signature;
         if (!reuseWorld && *reinterpret_cast<int*>(sa::addr::GameState) != 7 && !RequestStoryWorld())
         {
-            LogLine("MENU SALF refused world switch, keeping current game");
+            LogLine("MENU world switch refused, keeping current game");
             CancelStart();
             reinterpret_cast<void(__thiscall*)(void*, int)>(sa::addr::SwitchToNewScreen)(menu, 7);
             return;
         }
         if (booted)
-        {
-            VcsSessionEnd(reuseWorld);
-            booted = false;
-        }
+            EndStorySession(reuseWorld ? eSessionEnd::Restart : eSessionEnd::Switch);
         scrOpened = false;
         worldOpened = reuseWorld;
         CGameResources::Activate(std::move(loading.m_Candidate));
@@ -144,6 +138,7 @@ namespace stories::host::setup
         packId = lcs ? lcsPack : vcsPack;
         if (!CGenericGameStorage::ms_PendingLoad.empty())
         {
+            Slots().m_nPage = 0;
             screen = 7;
             row = 1;
         }
@@ -152,6 +147,8 @@ namespace stories::host::setup
     }
     void __fastcall OnOption(void* self, void*, int lr, bool* cancel, int accept)
     {
+        if (CDisplaySettings::Option(lr, accept))
+            return;
         if (screen == 7 && row == lcsRow && row >= 2)
         {
             auto* slot = menu + 0x161 + 261 * (row - 2);
@@ -199,12 +196,21 @@ namespace stories::host::setup
     {
         auto& j = GetLoadingScreen();
         auto phase = j.m_Phase.load();
+        if (phase != Idle && original == pauseProcess && menu[0x5c] && menu[0x33])
+        {
+            // A focus notification can also arrive after the file dialog has returned.
+            // The user already has a pause menu open. Reopening it would discard the pending switch.
+            LogLine("STORIES keeping current pause menu after focus change");
+            menu[0x33] = 0;
+        }
         if (phase == Idle)
         {
+            CDisplaySettings::Update();
             AppendTitle();
             if (Slots().Process())
                 return;
             original(self);
+            CDisplaySettings::Update();
             if (reloadProbe && menu[0x5c] && original == pauseProcess)
             {
                 reloadProbe = false;
@@ -223,12 +229,23 @@ namespace stories::host::setup
                 probe::TestTitleSwitch(*reinterpret_cast<int*>(sa::addr::GameState) != 7);
             return;
         }
+        if (phase == Prompt)
+        {
+            if (!j.ProcessMessage())
+            {
+                j.m_Phase = Idle;
+                j.Release();
+                CancelStart();
+                Slots().m_bWaitRelease = true;
+            }
+            return;
+        }
         bool esc = Down(VK_ESCAPE), enter = Down(VK_RETURN), f10 = Down(VK_F10);
         if (j.m_Story == eStory::LCS && CFileMgr::HasArgument(" -stories-lcs-test"))
             probe::DiagnosticInput(esc, f10);
         if (!enter && !esc)
             j.m_bHeld = false;
-        if (phase == Working)
+        if (phase == Working || phase == Checking)
         {
             if (!j.m_bHeld && esc)
                 j.m_Cancel = true;
@@ -271,6 +288,7 @@ namespace stories::host::setup
             j.Begin(j.m_Story, true);
             return;
         }
+        j.m_Source.clear();
         if (phase == Complete && !j.m_Cancel && !esc)
         {
             // Keep the directory watch on the persistent frontend thread.
@@ -350,6 +368,16 @@ namespace stories::host::setup
                 if (page.m_nFrames == 50)
                     SnapMenu(650200 + page.m_nPage);
             }
+            return;
+        }
+        if (phase == Prompt)
+        {
+            j.m_Message.Draw();
+            return;
+        }
+        if (phase == Checking)
+        {
+            CStoriesMessageScreen::Checking();
             return;
         }
         float w = float(*reinterpret_cast<int*>(sa::addr::ScreenWidth)),

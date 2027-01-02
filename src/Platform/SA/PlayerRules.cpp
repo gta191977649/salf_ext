@@ -185,6 +185,66 @@ namespace stories::sa
             }
         };
 
+        // US 1.0 CTaskSimpleUseGun caches the info pointer at 0x62A422
+        // and compares it again at 0x62A479 and 0x624EFE. All three lookups
+        // must return the same address for the lifetime of a firing task.
+        alignas(4) std::array<std::array<u8, 0x70>, 40> playerGuns;
+
+        struct tGunLoop
+        {
+            u8* anim{};
+            float duration{}, overrun{};
+        } gunLoop;
+
+        void __fastcall RepeatGunLoop(u8* anim, void*, float start)
+        {
+            // US 1.0 rewinds a held burst to the aim pose every cycle.
+            // Carry the part of this frame past the end into the next
+            // cycle, without jumping over the next fire marker.
+            if (anim == gunLoop.anim)
+            {
+                const float time = *reinterpret_cast<const float*>(anim + 0x20);
+                gunLoop.overrun = std::max(0.f, time - start - gunLoop.duration);
+            }
+            reinterpret_cast<void(__thiscall*)(void*, float)>(addr::SetAnimationTime)(anim, start);
+        }
+
+        void UpdateGunLoop(const u8* ped, const CModelInfo::tWeaponData& w, u8* info)
+        {
+            using namespace addr;
+            auto intel = *reinterpret_cast<void* const*>(ped + PedIntelligence);
+            auto task = intel ? reinterpret_cast<u8*(__thiscall*)(void*)>(GetTaskUseGun)(intel) : nullptr;
+            auto anim = task ? *reinterpret_cast<u8**>(task + 0x2C) : nullptr;
+            if (!anim || anim != gunLoop.anim || (task[0x10] != 2 && task[0x10] != 3))
+                gunLoop = {};
+            if (anim && task[0x10] == 4)
+            {
+                // Match SA's reload animation to the source timer. Update
+                // otherwise defers the refill until 90% of the clip has played.
+                auto hierarchy = *reinterpret_cast<const u8**>(anim + 0x14);
+                const int id = *reinterpret_cast<const short*>(anim + AnimAssocId);
+                if (hierarchy && (id == 226 || id == 227))
+                    *reinterpret_cast<float*>(anim + AnimAssocSpeed) =
+                        *reinterpret_cast<const float*>(hierarchy + 0x10) * 1000.f / w.reload;
+            }
+            const float interval = w.interval / 1000.f;
+            if (gunLoop.overrun >= interval)
+                gunLoop.overrun = 0.f;
+            gunLoop.anim = anim;
+            gunLoop.duration = interval - gunLoop.overrun;
+            // Preserve the SA aim pose and the fire marker's phase
+            // within both standing and crouching loops (seconds).
+            for (unsigned offset : {0x40u, 0x4Cu})
+            {
+                auto loop = reinterpret_cast<float*>(info + offset);
+                const float length = loop[1] - loop[0];
+                if (length <= 0.f)
+                    continue;
+                loop[2] = loop[0] + (loop[2] - loop[0]) * gunLoop.duration / length;
+                loop[1] = loop[0] + gunLoop.duration;
+            }
+        }
+
         // These US 1.0 call pairs query the owner's skill and immediately
         // fetch the matching CWeaponInfo. Each consumer gets its own copy.
         // Fire, raycast and impact may nest, even for the same weapon type.
@@ -193,6 +253,7 @@ namespace stories::sa
             static inline u8* (__cdecl* original)(int, int);
             static inline const u8* owner;
             alignas(4) static inline std::array<u8, 0x70> profile;
+            static inline int reloadMs;
 
             static u8* __cdecl Lookup(int type, int skill)
             {
@@ -207,15 +268,33 @@ namespace stories::sa
                 const int slot = *reinterpret_cast<const int*>(base + WeaponSlot);
                 if (unsigned(slot) >= 13 || *reinterpret_cast<const int*>(ped + PedWeapons + slot * WeaponSize) != type)
                     return base;
-                // A native grant may have no script element. Resolve it only
-                // when this title maps the action to exactly one weapon.
+                constexpr bool gunTask = Site == 0x62A41D || Site == 0x62A46E || Site == 0x624EF3;
+                if constexpr (gunTask)
+                    if (ped != *reinterpret_cast<const u8**>(PlayerPed))
+                        return base;
                 const int source = models.WeaponSource(actor, type, slot);
                 const auto found = models.m_SourceWeapons.find(source);
                 if (found == models.m_SourceWeapons.end() || found->second.fire != 1)
                     return base;
                 const auto& w = found->second;
                 auto info = profile.data();
+                if constexpr (gunTask)
+                {
+                    // SMGs, assault rifles and the belt-fed rifle action.
+                    // The minigun has its own spin-up and fire controller.
+                    if (type < 28 || type > 32)
+                        return base;
+                    info = playerGuns.at(source).data();
+                    if constexpr (Site == 0x624EF3)
+                        return info;
+                    if constexpr (Site == 0x62A41D)
+                        gunLoop = {};
+                }
                 memcpy(info, base, profile.size());
+                if constexpr (gunTask)
+                    UpdateGunLoop(ped, w, info);
+                if constexpr (Site == 0x742363)
+                    reloadMs = w.reload;
                 memcpy(info + WeaponTargetRange, &w.range, sizeof(float));
                 memcpy(info + WeaponRange, &w.range, sizeof(float));
                 const auto clip = uint16_t(w.clip);
@@ -243,6 +322,112 @@ namespace stories::sa
                 Branch(Site, uintptr_t(&Lookup), 0xE8);
             }
         };
+
+        void(__thiscall* updateDriverWeapon)(u8*, u8*);
+        bool(__thiscall* driverFlash)(u8*, int, bool);
+
+        void __fastcall UpdateDriverWeapon(u8* weapon, void*, u8* owner)
+        {
+            // CVehicle::DoDriveByShootings passes null. CWeapon::Reload would then
+            // refill from the stock SA clip even when this slot has a Stories gun.
+            if (!owner && CPlayerRules::Active())
+            {
+                auto player = *reinterpret_cast<u8**>(addr::PlayerPed);
+                if (player && player[addr::PedActiveWeaponSlot] < 13 &&
+                    weapon == player + addr::PedWeapons + player[addr::PedActiveWeaponSlot] * addr::WeaponSize)
+                    owner = player;
+            }
+            updateDriverWeapon(weapon, owner);
+        }
+
+        bool __fastcall DriverFlash(u8* player, void*, int duration, bool left)
+        {
+            using namespace addr;
+            // SA 1.0 US 0x742296 overwrites even a reload deadline with the bike
+            // firing delay. Restore the title's reload only after the last round.
+            const auto& game = Current();
+            if (CPlayerRules::Active() && game && !game->m_bStopped && game->m_pWorld &&
+                player == *reinterpret_cast<u8**>(PlayerPed) && player[PedActiveWeaponSlot] < 13)
+            {
+                const int slot = player[PedActiveWeaponSlot];
+                auto weapon = player + PedWeapons + slot * WeaponSize;
+                if (*reinterpret_cast<const u32*>(weapon + WeaponState) == WeaponReloading)
+                {
+                    const auto& world = *game->m_pWorld;
+                    const auto& models = world.m_ModelInfo;
+                    const int source = models.WeaponSource(world.m_Player.m_nActor, *reinterpret_cast<int*>(weapon), slot);
+                    const auto data = models.m_SourceWeapons.find(source);
+                    if (data != models.m_SourceWeapons.end())
+                        *reinterpret_cast<u32*>(weapon + WeaponNextShot) =
+                            *reinterpret_cast<const u32*>(TimeInMilliseconds) + data->second.reload;
+                }
+            }
+            return driverFlash(player, duration, left);
+        }
+
+        void(__thiscall* setupPassengerAim)(u8*, u8*);
+
+        void __fastcall SetupPassengerAim(u8* task, void*, u8* ped)
+        {
+            using namespace addr;
+            // SA chooses the firing arc, tests obstacles and decides when to abort.
+            // This call site is exclusive to NPCs, including ambient passengers.
+            setupPassengerAim(task, ped);
+            const auto& game = Current();
+            if (!CPlayerRules::Active() || !game || game->m_bStopped || !game->m_pWorld ||
+                task[DriveByNextCommand] > 3 || task[DriveByLastCommand] > 3 || ped[PedActiveWeaponSlot] >= 13)
+                return;
+
+            const auto& world = *game->m_pWorld;
+            const int actor = reinterpret_cast<int(__cdecl*)(const void*)>(GetPedReference)(ped);
+            const int slot = ped[PedActiveWeaponSlot];
+            const auto weapon = ped + PedWeapons + slot * WeaponSize;
+            const auto& models = world.m_ModelInfo;
+            const auto source = models.WeaponSource(actor, *reinterpret_cast<const int*>(weapon), slot);
+            const auto config = models.m_SourceWeapons.find(source);
+            if (config == models.m_SourceWeapons.end() || config->second.fire != 1 || config->second.interval <= 0)
+                return;
+
+            // Bound SA's random delay by one weapon cycle. Preserve SCM burst pauses
+            // and let CWeapon finish the reload before the next burst.
+            const int interval = config->second.interval;
+            const auto state = world.m_Peds.m_State.find(actor);
+            const bool paused = state != world.m_Peds.m_State.end() &&
+                                state->second.driveByResume > world.m_Scripts.m_VM.m_nClock;
+            auto& timer = *reinterpret_cast<int16_t*>(task + DriveByTimer);
+            if (!paused && timer > interval && *reinterpret_cast<const u32*>(weapon + WeaponState) != WeaponReloading)
+                timer = int16_t(interval);
+
+            auto anim = *reinterpret_cast<u8**>(task + DriveByAnim);
+            if (!anim || *reinterpret_cast<int16_t*>(anim + AnimAssocId) != *reinterpret_cast<int*>(task + DriveByAnimId))
+                return;
+            auto& speed = *reinterpret_cast<float*>(anim + AnimAssocSpeed);
+            const bool starting = task[DriveByNextCommand] >= 2 && timer <= 0 && !paused;
+            if (task[DriveByLastCommand] < 2 && !starting)
+            {
+                speed = 1.f;
+                return;
+            }
+            // ProcessPed rewinds to the exact loop start, discarding the last
+            // frame's excess. Carry that time into the next loop on this actor only.
+            const float start = *reinterpret_cast<const float*>(DriveByLoopStart);
+            const float end = *reinterpret_cast<const float*>(DriveByLoopEnd);
+            const float time = *reinterpret_cast<const float*>(anim + 0x20);
+            if (time <= start || time > end || starting)
+            {
+                const float period = interval / 1000.f;
+                const float excess = time > end && speed > 0.f ? (time - end) / speed : 0.f;
+                speed = std::clamp((end - start) / (excess < period ? period - excess : period), .1f, 6.f);
+            }
+        }
+
+        int __fastcall ReloadTime(void* info, void*)
+        {
+            using Fire = tWeaponLookup<0x742363>;
+            if (info == Fire::profile.data())
+                return Fire::reloadMs;
+            return reinterpret_cast<int(__thiscall*)(void*)>(0x743D70)(info);
+        }
 
         template<uintptr_t Site, uintptr_t InfoSite = 0> struct tSkill
         {
@@ -309,12 +494,28 @@ namespace stories::sa
         tSkill<0x73DB55, 0x73DB65>::Install(); // Update
         tSkill<0x73FB50, 0x73FB60>::Install(); // FireInstantHit
         tSkill<0x74235A, 0x742363>::Install(); // Fire
+        for (const auto site : {0x742951u, 0x74298Cu}) // Normal and fast reload
+        {
+            OriginalCall(site, 0x743D70);
+            Branch(site, uintptr_t(&ReloadTime), 0xE8);
+        }
+        tActiveSkill<0x62A416, 0x62A41D>::Install(); // UseGun initialisation
+        tActiveSkill<0x62A467, 0x62A46E>::Install(); // ProcessPed
+        tActiveSkill<0x624EEC, 0x624EF3>::Install(); // SetPedPosition
+        OriginalCall(0x62ABE6, addr::SetAnimationTime);
+        Branch(0x62ABE6, uintptr_t(&RepeatGunLoop), 0xE8);
         tActiveSkill<0x73B59B, 0x73B5A4>::Install(); // DoBulletImpact
         tActiveSkill<0x60B4CC, 0x60B4D3>::Install(); // MakeChangesForNewWeapon refills the clip
         tActiveSkill<0x5893D3, 0x5893DA>::Install(); // HUD ammo
         tActiveSkill<0x62D3CC, 0x62D3D3>::Install(); // Gang drive-by
         tActiveSkill<0x62D446, 0x62D44D>::Install();
+        setupPassengerAim = reinterpret_cast<decltype(setupPassengerAim)>(OriginalCall(0x62D5A2, 0x627600));
+        Branch(0x62D5A2, uintptr_t(&SetupPassengerAim), 0xE8);
         // Only the local player's vehicle calls FireFromCar in this build.
+        updateDriverWeapon = reinterpret_cast<decltype(updateDriverWeapon)>(OriginalCall(0x7420F1, 0x73DB40));
+        driverFlash = reinterpret_cast<decltype(driverFlash)>(OriginalCall(0x742299, 0x5DF340));
+        Branch(0x7420F1, uintptr_t(&UpdateDriverWeapon), 0xE8);
+        Branch(0x742299, uintptr_t(&DriverFlash), 0xE8);
         tWeaponLookup<0x74217D, true>::Install(); // Drive-by clip refill
         tWeaponLookup<0x73EC50, true>::Install(); // FireInstantHitFromCar
 

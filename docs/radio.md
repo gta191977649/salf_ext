@@ -23,7 +23,7 @@ Use `modloader/<mod>/gtavcs/` or `modloader/<mod>/gtalcs/` for replacements. The
 
 A tagged radio request selects [StoriesDecoder.cpp](../src/Audio/StoriesDecoder.cpp) through the native user-track loader. Ordinary requests go to the original loader. A decoder owns one pair of compressed blocks and the two predictor histories. Only a shared playback record crosses to the streaming thread. A world change cancels the old request. The native station lookup remains available outside Stories.
 
-The decoder outputs full-scale PCM. The channel applies the scripted level once, including during widescreen playback. The native music setting and additional attenuation remain effective. `hostDb` and `mixDb` report the native channel levels before and after adjustment, ahead of the master volume. `peak` measures decoded samples. Neither value measures speaker output. Dialogue uses a separate player.
+The decoder outputs full-scale PCM. Vehicle stations, news, menu previews and script-selected stations retain the level from SA's `CAERadioTrackManager::UpdateRadioVolumes`, including dialogue ducking and widescreen attenuation. Only positional broadcasts apply an extra distance gain. SA applies the **Radio Volume** slider once through the music master (0–64). `hostDb` and `mixDb` report channel levels before and after distance attenuation, ahead of the master volume. `peak` measures decoded samples. Neither value measures speaker output. Dialogue uses a separate player.
 
 ## Vehicle stations
 

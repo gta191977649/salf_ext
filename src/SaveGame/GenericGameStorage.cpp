@@ -24,6 +24,6 @@ namespace stories
         const auto manifest = CResourceManifest::Load(root, game);
         im.LoadFiles(manifest.Get("MAIN_SCM").absolute, manifest.Get("MISSION_INDEX").absolute, true, game);
         auto vm = std::make_unique<scm::CScriptVM>(im);
-        save::Unpack(bytes, vm.get());
+        save::Unpack(bytes, vm.get(), game);
     }
 } // namespace stories

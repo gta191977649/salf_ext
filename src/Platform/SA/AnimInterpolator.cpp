@@ -1,7 +1,46 @@
 #include "Platform/SA/AnimInterpolator.h"
+#include "Platform/SA/Addresses.h"
 
 namespace stories::sa
 {
+    void InterpolateCutsceneRotations(tAssociationState& animation)
+    {
+        // ANP3 rounding can push the dot product of distinct rotations to 1.
+        // SA's zero-angle Slerp copies the next key. At one quantisation unit
+        // sin(t * theta) / sin(theta) rounds to t, preserving subframe motion.
+        constexpr float scale = 4096.f;
+        for (unsigned i = 0; i < animation.nodeCount; ++i)
+        {
+            auto& node = animation.nodes[i];
+            if (node.sequence && node.current != node.previous && node.theta == 0.f)
+            {
+                node.theta = 1.f / scale;
+                node.invSinTheta = scale;
+            }
+        }
+    }
+
+    bool SeekCutsceneAnimation(int handle, const char* name, float progress)
+    {
+        auto ped = reinterpret_cast<std::byte*(__cdecl*)(int)>(addr::GetPed)(handle);
+        auto clump = ped ? *reinterpret_cast<void**>(ped + addr::EntityClump) : nullptr;
+        if (!clump)
+            return false;
+        auto find = reinterpret_cast<tAssociationState*(__cdecl*)(void*, const char*)>(addr::GetAssociation);
+        auto* animation = find(clump, name);
+        if (!animation)
+            return false;
+        // The director owns the clock. SetCurrentTime rebuilds each node's
+        // interpolation weights, so correct them after every seek.
+        animation->speed = 0.f;
+        const auto* hierarchy = static_cast<const std::byte*>(animation->hierarchy);
+        const float duration = *reinterpret_cast<const float*>(hierarchy + addr::HierarchyDuration);
+        reinterpret_cast<void(__thiscall*)(tAssociationState*, float)>(addr::SetAnimationTime)(
+            animation, progress * duration);
+        InterpolateCutsceneRotations(*animation);
+        return true;
+    }
+
     bool InitialiseAnimBlend(tAnimInterpolator& interpolator, tAnimClip& clip)
     {
         // CClumpModelInfo::CreateInstance attaches an empty RpAnimBlend clip with two

@@ -453,16 +453,6 @@ namespace stories
                         task[DriveByNextCommand] = 1;
                         task[DriveByShots] = 0;
                     }
-                    auto anim = *reinterpret_cast<u8**>(task + DriveByAnim);
-                    if (anim && config != world.m_ModelInfo.m_SourceWeapons.end() &&
-                        *reinterpret_cast<int16_t*>(anim + AnimAssocId) == *reinterpret_cast<int*>(task + DriveByAnimId))
-                    {
-                        const float loop = *reinterpret_cast<const float*>(DriveByLoopEnd) -
-                                           *reinterpret_cast<const float*>(DriveByLoopStart);
-                        const float speed = loop * 1000.f / config->second.interval;
-                        *reinterpret_cast<float*>(anim + AnimAssocSpeed) =
-                            task[DriveByLastCommand] >= 2 ? std::clamp(speed, .1f, 6.f) : 1.f;
-                    }
                 }
             }
         }
@@ -536,13 +526,7 @@ namespace stories
             return;
         if (target >= 0)
         {
-            engine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, car, 0, sa::tScriptOutput{0});
-            bool right = engine.GetResult() == ped;
-            if (!right)
-            {
-                engine.ExecuteCommand(sa::COMMAND_GET_CHAR_IN_CAR_PASSENGER_SEAT, car, 2, sa::tScriptOutput{0});
-                right = engine.GetResult() == ped;
-            }
+            const bool right = CVehicle::GetPassenger(car, 0) == ped || CVehicle::GetPassenger(car, 2) == ped;
             // eDrivebyStyle::AI_ALL_DIRN, with the seat passed separately.
             engine.ExecuteCommand(sa::COMMAND_TASK_DRIVE_BY, ped, targetCar < 0 ? target : -1, targetCar,
                                   0.f, 0.f, 0.f, radius, 8, int(right), 75);
@@ -955,7 +939,7 @@ namespace stories
         ProcessGrab(world, now);
         ProcessCollectives(world, now);
         auto& engine = world.m_ScriptEngine;
-        const auto& player = world.m_Player;
+        auto& player = world.m_Player;
         // A control handoff can clear SA's queued weapon view while leaving the
         // ped mounted. Only reinstate the view SA chose for this live attachment.
         if (world.m_bHandedOff && player.m_nAttachedWeaponMode && m_Attached.contains(player.m_nActor) &&
@@ -969,7 +953,8 @@ namespace stories
                     reinterpret_cast<void*>(sa::addr::TheCamera), player.m_nAttachedWeaponMode, 0, 0);
         }
         // SLUS-21590 0x297BC8 and 0x298270. Two zeroes keep the default camera limits.
-        if ((player.m_fAttachedPitchUp || player.m_fAttachedPitchDown) && m_Attached.contains(player.m_nActor))
+        if ((player.m_fAttachedPitchUp || player.m_fAttachedPitchDown || player.m_fInitialGunnerYaw) &&
+            m_Attached.contains(player.m_nActor))
         {
             const auto index = *reinterpret_cast<const u8*>(sa::addr::ActiveCam);
             if (index < 3)
@@ -977,7 +962,13 @@ namespace stories
                 const auto offset = index * sa::addr::CamSize;
                 const auto mode = *reinterpret_cast<const uint16_t*>(sa::addr::CameraMode + offset);
                 constexpr uint16_t heliCannon = 45, aimAttached = 65;
-                if (mode == heliCannon || mode == aimAttached)
+                if (mode == heliCannon && player.m_fInitialGunnerYaw)
+                {
+                    *reinterpret_cast<float*>(sa::addr::CamHorizontalAngle + offset) = *player.m_fInitialGunnerYaw;
+                    player.m_fInitialGunnerYaw.reset();
+                }
+                if ((mode == heliCannon || mode == aimAttached) &&
+                    (player.m_fAttachedPitchUp || player.m_fAttachedPitchDown))
                 {
                     auto& pitch = *reinterpret_cast<float*>(sa::addr::CamVerticalAngle + offset);
                     pitch = std::max(-player.m_fAttachedPitchDown, std::min(pitch, player.m_fAttachedPitchUp));
@@ -1007,6 +998,28 @@ namespace stories
         }
         for (auto& [ped, state] : m_State)
         {
+            // SA's FREEZE_CHAR_POSITION suppresses speed, but its ground
+            // probe can still lift a stationary actor above the scripted mark.
+            if (state.frozenHeight)
+            {
+                using namespace sa::addr;
+                auto* actor = reinterpret_cast<u8*(__cdecl*)(int)>(GetPed)(ped);
+                if (!actor || !(*reinterpret_cast<unsigned*>(actor + PhysicalFlags) & PhysicalDontApplySpeed) ||
+                    *reinterpret_cast<void**>(actor + AttachedToOffset) ||
+                    engine.ExecuteCommand(sa::COMMAND_IS_CHAR_IN_ANY_CAR, ped))
+                    state.frozenHeight.reset();
+                else
+                {
+                    auto* matrix = *reinterpret_cast<u8**>(actor + PlaceableMatrix);
+                    auto& pos = *reinterpret_cast<CVector*>(matrix ? matrix + MatrixPosition : actor + SimplePosition);
+                    if (pos.z != *state.frozenHeight)
+                    {
+                        pos.z = *state.frozenHeight;
+                        reinterpret_cast<void(__thiscall*)(void*)>(UpdateRwMatrix)(actor);
+                        reinterpret_cast<void(__thiscall*)(void*)>(UpdateRwFrame)(actor);
+                    }
+                }
+            }
             if (world.IsVcs() && state.waitUntil && now >= state.waitUntil)
                 state.EndWaitPose(ped);
             if (state.destroyObject >= 0)

@@ -1,5 +1,6 @@
 #include "Platform/SA/Addresses.h"
 #include "Platform/SALF/Offsets.h"
+#include "Platform/SALF/Settings.h"
 #include "Frontend/SavePages.h"
 #include "Installer/Installer.h"
 #include "Installer/PackageLocator.h"
@@ -259,7 +260,7 @@ namespace stories::host::setup
             else
             {
                 auto bytes = save::Read(file);
-                CGenericGameStorage::Validate(bytes, m_Story);
+                save::Unpack(bytes, nullptr, m_Story);
                 CGenericGameStorage::ms_PendingLoad = std::move(bytes);
                 fromPause = false;
                 GetLoadingScreen().Begin(m_Story);
@@ -267,7 +268,7 @@ namespace stories::host::setup
             LogLine("SLOTS success page=%d slot=%d replace=%d", m_nPage, m_nSlot, s.exists);
             if (m_nPage == 9)
             {
-                m_nPage = 0;
+                m_Step = List;
                 m_bWaitRelease = true;
             }
         }
@@ -316,7 +317,10 @@ namespace stories::host::setup
         }
         if (m_nPage != 16 && (k == VK_LEFT || k == VK_RIGHT || k == VK_TAB))
         {
-            if (selectorBound && k != VK_TAB)
+            if (!selectorBound && k != VK_TAB &&
+                ((m_Story == eStory::VCS && k == VK_RIGHT) || (m_Story == eStory::LCS && k == VK_LEFT)))
+                SelectTitle(m_Story == eStory::VCS ? CSavePageInput::LCS : CSavePageInput::VCS);
+            else if (selectorBound && k != VK_TAB)
                 SelectTitle(CSavePageInput::Next(DisplayTitle(), k == VK_LEFT ? -1 : 1));
             else
                 Close(false);
@@ -428,7 +432,8 @@ namespace stories::host::setup
             if (!m_bProbeUsed && m_nNativeFrames == 24 && CGenericGameStorage::Probe(" -stories-save-"))
                 edge = VK_TAB;
             if ((entering && booted) || edge == VK_TAB || (edge == VK_LEFT && Title() == 0) ||
-                (edge == VK_RIGHT && Title() == 2))
+                (edge == VK_RIGHT && Title() == 2) ||
+                (!selectorBound && (edge == VK_LEFT || edge == VK_RIGHT)))
             {
                 const bool probe = CGenericGameStorage::Probe(" -stories-save-");
                 const bool liberty = probe ? CGenericGameStorage::Probe(" -stories-lcs-story")
@@ -524,6 +529,8 @@ namespace stories::host::setup
         if (!base || !DirectsTo(base + salf::offset::TitleTextCall, base + salf::offset::TitleText))
             return;
         salfBase = base;
+        if (!salf::Enabled("SavePages"))
+            return;
         originalTitle = reinterpret_cast<Label>(base + salf::offset::TitleText);
         Branch(base + salf::offset::TitleTextCall, uintptr_t(&TitleText), 0xe8);
         // Change the draw arguments only. There is no spare slot in SALF's
@@ -593,11 +600,11 @@ namespace stories::host::setup
         {
             sa.Exchange(reinterpret_cast<int*>(sa::addr::SlotStates), reinterpret_cast<char*>(sa::addr::SaveNames),
                         reinterpret_cast<char*>(sa::addr::SaveDates));
-            if (salfBase)
+            if (selectorBound)
                 salf.Exchange(reinterpret_cast<int*>(salfBase + salf::offset::SlotStates),
                               reinterpret_cast<char*>(salfBase + salf::offset::SaveNames),
                               reinterpret_cast<char*>(salfBase + salf::offset::SaveDates));
-            if (salfBase && m_nPage != 16)
+            if (selectorBound && m_nPage != 16)
                 std::swap(autosave, reinterpret_cast<int*>(salfBase + salf::offset::SlotStates)[9]);
         };
         screen = u8(DisplayPage());

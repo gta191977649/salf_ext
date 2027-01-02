@@ -20,6 +20,7 @@ namespace stories
         int RecordWeapon(int actor, int type, int source);
         void LoadWeapons();
         int WeaponVisual(int source) const;
+        int m_nMobilePhoneModel = -1;
         void RefreshWeapon(int actor, int source) const;
         std::map<std::string, int> m_SpecialCharacters;
         bool IsTwoSidedPed(int id) const

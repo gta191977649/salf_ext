@@ -38,7 +38,7 @@ namespace stories
             m_Buildings.BindBuildings(m_Scripts.m_Log);
             LoadMapEntities();
             if (!m_PathFind.m_PedGroups.empty())
-                m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_ScriptEngine, m_Scripts.m_Log);
+                m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_ScriptEngine, m_Planes.PoliceHeli(), m_Scripts.m_Log);
             else
                 m_Scripts.m_Log << "PATHS no LCS pedgrp.dat, ambient pedestrians unavailable\n";
             return;
@@ -49,7 +49,7 @@ namespace stories
         m_Buildings.BindExteriorSwaps(*this);
         SwapShells(0, {});
         m_ModelInfo.Initialise(m_Scripts);
-        m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_ScriptEngine, m_Scripts.m_Log);
+        m_Population.m_Traffic.Mount(m_PathFind, m_ModelInfo, m_ScriptEngine, m_Planes.PoliceHeli(), m_Scripts.m_Log);
     }
 
     void CWorld::LoadMapEntities()

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <tuple>
 #include "Platform/SA/Host.h"
+#include "Platform/SA/CrashReport.h"
 #include "Platform/SA/TxdStore.h"
 #include "Platform/SA/Pickup.h"
 #include "Platform/SA/VehicleRender.h"
@@ -246,6 +247,20 @@ namespace stories
                         text, quick, permanent, brief);
             }
 
+            void(__thiscall* originalPlaceName)(void*);
+            void __fastcall OnPlaceName(void* self, void*)
+            {
+                const auto& game = Current();
+                if (!booted || (!selected && !lcsSelected) || !game || game->m_bStopped || !game->m_pWorld)
+                    return originalPlaceName(self);
+                // CUserDisplay still runs the native timers and vehicle name.
+                // FindPlayerCoors uses the occupied vehicle when driving.
+                CVector pos{};
+                reinterpret_cast<CVector*(__cdecl*)(CVector*, int)>(sa::addr::FindPlayerCoors)(&pos, -1);
+                auto& world = *game->m_pWorld;
+                world.m_Zones.ProcessPlaceName(world, pos);
+            }
+
             using BarFn = void(__cdecl*)(float, float, int, int, float, int, int, int, unsigned, unsigned);
             BarFn originalHealthChart;
             void __cdecl HealthChart(float x, float y, int width, int height, float progress, int add,
@@ -418,6 +433,7 @@ namespace stories
                     game->m_pWorld->RenderCraneCables();
                 }
                 originalRenderCoronas();
+                RenderVehicleStreaks();
                 if (booted && selected && game && !game->m_bStopped && game->m_pWorld)
                     game->m_pWorld->m_DollarParticle.Render();
                 if (booted && (selected || lcsSelected) && game && !game->m_bStopped && game->m_pWorld &&
@@ -460,7 +476,7 @@ namespace stories
                     return false;
                 }
                 if (post.FramesRendered() == 1)
-                    game.m_Output << "POSTFX GS light=256 colour=512 limit=" << row[35] << " intensity=" << row[36]
+                    game.m_Output << "POSTFX GS light=256 limit=" << row[35] << " intensity=" << row[36]
                                   << " blur=" << row[54] << " offset=" << row[55] << "\n"
                                   << std::flush;
                 return true;
@@ -588,6 +604,9 @@ namespace stories
             Branch(0x589395, uintptr_t(&HealthChart), 0xe8);
             tHudDraw<CHud::Wanted>::Install(DrawWantedCall, DrawWanted);
             tHudDraw<CHud::VehicleName>::Install(DrawVehicleNameCall, DrawVehicleName);
+            originalPlaceName = reinterpret_cast<decltype(originalPlaceName)>(
+                OriginalCall(ProcessPlaceNameCall, ProcessPlaceName));
+            Branch(ProcessPlaceNameCall, uintptr_t(&OnPlaceName), 0xE8);
             originalSunAndMoon =
                 reinterpret_cast<decltype(originalSunAndMoon)>(OriginalCall(DoSunAndMoonCall, DoSunAndMoon));
             Branch(DoSunAndMoonCall, uintptr_t(&OnSunAndMoon), 0xE8);
@@ -839,6 +858,7 @@ namespace stories
     extern "C" void VcsDraw(IDirect3DDevice9* d)
     {
         // ShowRaster also runs for native titles and while changing worlds.
+        host::crash::Snapshot();
         if (!host::booted || !Current())
             return debug::CDebugMenu::DrawFrame(d, nullptr);
         auto& s = *Current();

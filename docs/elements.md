@@ -74,6 +74,13 @@ that file for the unchanged legacy export. An explicit replacement keeps
 its own path. Nine LCS rows differ between the two tables. VCS exports
 the active table directly as `data/weapon.dat`.
 
+For VCS the ASI also publishes `.install/source/weapon-fields-v1.tsv`
+from the verified disc during installation or the next load with the
+disc available. It adds the secondary model at offset 100 and flags at
+offset 0 without changing the nine-column export. A replacement primary
+model keeps its own definition. Older packages can still load without
+the supplement.
+
 The two titles use the SA weapon and ammunition callbacks. The visible
 border fits the clock and health bar edges using the mounted raster's
 alpha bounds. SA still draws the text, bars and ammunition count. The LCS
@@ -87,6 +94,24 @@ the title, actor, inventory slot and source ID. Gang loadouts translate
 both script operands into the SA gang table and restore it on unload.
 Scripted pickups and NPC drops use the title's weapon model and retain
 the SA pickup action. The stock SA model records remain independent.
+
+The silenced Ingram uses the Micro Uzi action. A Stories binding
+distinguishes the two weapons for visuals, HUD, ammunition and audio.
+When an old save contains both an Ingram and another SMG, the selected
+SMG takes priority. The player gun task scales both firing loops using
+the active table's interval and carries frame overrun between shots.
+Reload timing still includes SA's animation transitions.
+
+The private `-stories-weapon-audit` probe runs with the background traffic
+test in `build/sandbox/drive`. It replaces the test inventory, enables
+damage protection and holds the local fire control for SMGs, assault
+rifles and the belt-fed gun. After `WEAPON_AUDIT end`, run
+`python -B -m tools.Validation.weapon_audit LCS D:/ps2_game` or use
+`VCS` before starting another game. The CSV compares the live fields
+with the original disc and checks HUD draw records against the title's
+texture dictionaries. The average interval excludes reloads. The missile
+is a projectile in both games. The VCS sea mine has no indexed mesh or
+texture stream. Neither case counts as an inventory icon.
 
 For an assisted check, set `STORIES_WEAPON_TEST=1` and
 `STORIES_EXIT_TEST=1` and run `.\run.ps1 -Build -SwitchTest LCS -BackgroundTest`.
@@ -129,6 +154,28 @@ The LCS converter publishes 87 vehicle slots. It reads 86 collision models from 
 The final world IMG pass maps gravel, dry mud and pavement to their SA surface classes. The legacy intermediate uses SA wet mud for PS2 gravel, triggering SA sand adhesion and a stationary tire drop of 30 percent of the wheel radius. The world conversion changes only material bytes in sphere, box and face records. Shared intermediate IDs cannot recover every original PS2 surface.
 
 For LCS road vehicles the converter measures the scaled tire mesh in its rolling plane, centers it on the source wheel attachment and writes the matching diameter to the IDE. The adapter rebuilds suspension lines after binding the title's handling. The LCS camera probe logs the signed difference between wheel center distance along the contact normal and tire radius. Inspect stationary samples separately from moving samples because the last physics contact and the rendered frame can differ.
+
+Both PS2 games scale the wheel mesh uniformly at attachment time (`SLUS-21590` at `0x395BD0` and `SLUS-21423` at `0x2B993C`). The converted mesh includes this scale. Stock embedded car wheels use the front scale on both axles at render time. VCS checks bit `0x200` at `0x14B4F8` for 0.70 front width and bit `0x4000` at `0x148310` for 1.15 rear width. VCS bit `0x100` leaves front width unchanged. LCS uses bits `0x2000000` and `0x1000000` at `0x1366A8` and `0x13521C`. The adapter bypasses the second SA width calculation for these stock wheels. Replacement wheels, explicitly edited handling flags and suspension axle sizes keep their own paths.
+
+### Wheel contact and steering
+
+The native publisher reads the rubber row from the symmetric six-group adhesion table in `GAME.DTZ` (root offsets `0xAC` for LCS and `0xB0` for VCS). It adds `.install/source/tyres-v1.dat` to new and existing packages when the disc is available. Older installations without the file retain host surface values until the next publication with the matching disc. SA keeps its global surface tables. The vehicle adapter uses the mounted limits at the individual wheel and steering queries.
+
+| Contact group | Rubber | Hard | Road | Loose | Sand | Wet |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PS2 tyre limit | 6.0 | 3.6 | 4.5 | 3.2 | 2.0 | 2.4 |
+
+The US PS2 wet-road routines at `0x1F3000` (LCS) and `0x36C5B8` (VCS) reduce fully wet tarmac grip by 20% and grass grip by 30%. Gravel keeps its dry grip. Sand gains 50%. The material mapping uses the final COL3 surface IDs and cannot distinguish PS2 materials merged by earlier conversion. VCS applies its 2.5 or 1.15 off-road bonus to sand and wet groups only (`0x15352C`, `0x153568`). LCS applies spring loading without the SA loose-surface bonus (`0x13BEC4`).
+
+The car steering input approaches the signed stick target at 0.2 per time step (`0x137724` and `0x14CBBC`). SA already uses this response and the speed-dependent tarmac limit (`0x12BE78`, `0x13E2EC`). Drive axle selection reads the active transmission at SA wheel-pair calls `0x6A4EEF`, `0x6A4F1D` and `0x6A50A4`. VCS checks bit `0x20000000` for rear-first processing at `0x13E420`. SA uses `0x800000`.
+
+Run `ninja verify-vehicle-profiles` with both US discs mounted. For the private two-title probe set `STORIES_TYRE_TEST=1` and launch with `-stories-probe -stories-strict -stories-debug -stories-trace-only -stories-switch=5 -stories-from-vcs=1 -stories-background-test`. The probe samples rendered wheel matrices and calls the SA axle solver on test cars with controlled ground contacts, forward speed and steering angle. It reports drive impulses and contact ratios in `host.log`. This assisted test does not establish mission completion or a full driving trajectory.
+
+The PS2 engine smoke origin follows the right headlight, bonnet state and forward speed (`SLUS-21590` at `0x140B28` and `SLUS-21423` at `0x12EB50`). LCS model 155 uses the rear engine position from that routine. The adapter updates each car's overheat effect after SA creates it and preserves explicit engine dummies. SA reads the exhaust position and double exhaust flag directly from the mounted model and handling data.
+
+The Stories vehicle pipes use mirrored local lamp positions and skip missing coronas. Both games use the rear pair for white reverse lights (`SLUS-21590` at `0x1462B0` and `0x147268`, `SLUS-21423` at `0x133650` and `0x134580`). SA 1.0 US checks the left lamp twice, so the right rear query at `0x6E1D56` uses damage index 2 on Stories cars. The SA PC vehicle pipe retains its own lamp behavior.
+
+Use `STORIES_RIG_TEST=1` in a vehicle rig probe to compare `RIG SCALE` axes and `RIG POINT` positions against the disc. Check `RIG SMOKE` at bonnet states 0, 2 and 4. The `RIG LAMP` modes cover headlights, tail lights, braking, daytime reverse, nighttime reverse and SA PC daytime reverse in that order. For a twin lamp test, `RIG REAR` damage values 0, 16, 64 and 80 should produce active masks 3, 2, 1 and 0 in the Stories pipes.
 
 LCS uses 26 placed door models and 27 door instances. The package registers their IDE entries and object response so SA can attach the dynamic doors to garages. For vehicle doors, `.install/source/doors.tsv` supplies the title's model classes. The audio adapter selects the corresponding open and close samples for the SA door event. An accepted channel submission verifies sound selection and routing only.
 

@@ -7,6 +7,9 @@
 #include <numeric>
 #include <storiesconv.h>
 
+struct ResourceImage;
+extern ResourceImage* gamedata;
+rw::Clump* LoadAny(sChunkHeader&, rw::uint8*, const char*);
 rw::Clump* LoadVehicle(rw::uint8* data);
 rw::Clump* LoadPed(rw::uint8* data);
 rw::Clump* LoadSimple(rw::uint8* data, rw::uint32 size, const char* name, int count);
@@ -15,7 +18,26 @@ namespace stories::install
 {
     static_assert(sizeof(void*) == 4 && sizeof(sChunkHeader) == 32);
 
-    static void Relocate(Bytes& image)
+    CModelTextureScope::CModelTextureScope()
+        : m_Previous(rw::TexDictionary::getCurrent()), m_Local(rw::TexDictionary::create())
+    {
+        Require(m_Local != nullptr, "Cannot create private model texture dictionary");
+        rw::TexDictionary::setCurrent(m_Local);
+    }
+
+    CModelTextureScope::~CModelTextureScope()
+    {
+        rw::TexDictionary::setCurrent(m_Previous);
+        m_Local->destroy();
+    }
+
+    std::mutex& CModelGeometry::Mutex()
+    {
+        static std::mutex lock;
+        return lock;
+    }
+
+    void CModelGeometry::Relocate(Bytes& image)
     {
         const auto length = Word(image, 8), table = Word(image, 16), count = Word(image, 20);
         Require(length <= image.size() && table <= length && table >= 32 && count <= (length - table) / 4,
@@ -33,6 +55,11 @@ namespace stories::install
     CModelGeometry::CModelGeometry(View game) : m_Resident(game.begin(), game.end())
     {
         Relocate(m_Resident);
+        Initialise();
+    }
+
+    int CModelGeometry::Initialise()
+    {
         static const bool initialized = []()
         {
             Require(rw::Engine::init(), "Cannot initialize model converter");
@@ -45,6 +72,7 @@ namespace stories::install
             return true;
         }();
         (void)initialized;
+        return atmOffset;
     }
 
     static rw::Frame* FindFrame(rw::Frame* frame, std::string_view name)
@@ -96,7 +124,7 @@ namespace stories::install
         return name;
     }
 
-    static void AddResidentTextures(View game, tModelGeometry& result, rw::Clump* body)
+    static std::set<std::string> MaterialNames(rw::Clump* body)
     {
         std::set<std::string> needed;
         FORLIST(link, body->atomics)
@@ -107,6 +135,56 @@ namespace stories::install
                 if (auto tex = list.materials[i]->texture)
                     needed.insert(Lower(tex->name));
         }
+        needed.erase("");
+        return needed;
+    }
+
+    tModelGeometry CModelGeometry::DecodeActor(Bytes model)
+    {
+        Require(Word(model, 0) == 0x6d646c, "Bad VCS actor model");
+        CModelTextureScope textures;
+        Relocate(model);
+        struct tResidentScope
+        {
+            ResourceImage* previous = gamedata;
+            ~tResidentScope()
+            {
+                gamedata = previous;
+            }
+        } scope;
+        gamedata = reinterpret_cast<ResourceImage*>(m_Resident.data() + 32);
+        auto raw = LoadAny(*reinterpret_cast<sChunkHeader*>(model.data()), model.data() + 32, "object");
+        std::unique_ptr<rw::Clump, void (*)(rw::Clump*)> actor(raw, [](auto ptr) { ptr->destroy(); });
+        Require(bool(actor), "Invalid VCS cutscene model");
+        tModelGeometry result;
+        result.missingTextures = MaterialNames(actor.get());
+        rw::StreamMemory out;
+        result.mesh.resize(actor->streamGetSize() + 12);
+        out.open(result.mesh.data(), 0, result.mesh.size());
+        Require(actor->streamWrite(&out) && !out.eof() && out.getLength() == result.mesh.size(),
+                "Failed to serialize VCS actor");
+        return result;
+    }
+
+    Bytes CModelGeometry::DecodeTextures(Bytes textures)
+    {
+        Require(Word(textures, 0) == 0x746578, "Bad VCS texture stream");
+        Relocate(textures);
+        auto raw = convertTXD(reinterpret_cast<RslTexList*>(textures.data() + 32));
+        std::unique_ptr<rw::TexDictionary, void (*)(rw::TexDictionary*)> txd(raw,
+                                                                             [](auto ptr) { ptr->destroy(); });
+        Require(bool(txd), "Invalid VCS cutscene textures");
+        Bytes bytes(txd->streamGetSize() + 12);
+        rw::StreamMemory out;
+        out.open(bytes.data(), 0, bytes.size());
+        txd->streamWrite(&out);
+        Require(!out.eof() && out.getLength() == bytes.size(), "Failed to serialize VCS actor textures");
+        return bytes;
+    }
+
+    static void AddResidentTextures(View game, tModelGeometry& result, rw::Clump* body)
+    {
+        auto needed = MaterialNames(body);
         auto& txd = result.textures;
         unsigned count = Word(txd, 24) & 65535;
         size_t pos = 28;

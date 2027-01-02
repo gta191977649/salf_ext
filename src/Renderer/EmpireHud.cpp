@@ -114,7 +114,9 @@ namespace stories
 
     void CEmpireHud::Draw(bool widescreen, const std::string& help)
     {
-        const bool showHelp = widescreen && m_nHelpOwner && !help.empty();
+        // SA draws active help even with the radar and player HUD hidden.
+        const bool showHelp = widescreen && m_nHelpOwner && !help.empty() &&
+                              !*reinterpret_cast<const int*>(HelpMessageState);
         if (m_Panels.empty() && !showHelp)
             return;
         const float w = float(*reinterpret_cast<int*>(ScreenWidth));

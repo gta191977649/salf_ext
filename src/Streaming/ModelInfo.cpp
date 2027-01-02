@@ -3,6 +3,7 @@
 #include "Audio/Audio.h"
 #include "Platform/SA/GameAudio.h"
 #include "Platform/SA/Host.h"
+#include "Platform/SA/VehicleFeatures.h"
 #include "Installer/VehicleColours.h"
 #include "Platform/SA/Addresses.h"
 #include "Entities/Weapon.h"
@@ -28,6 +29,7 @@ namespace stories
     void CModelInfo::MountArchive(std::ostream& log)
     {
         m_pStore = std::make_unique<lcs::CModelStore>(CGameResources::Active());
+        m_nMobilePhoneModel = m_pStore->GetObjectModel(m_pStore->FindModel("cellphone"));
         LoadWeapons();
         for (const auto& [name, effect] : pickupEffects)
         {
@@ -203,6 +205,10 @@ namespace stories
         else if (auto id = m_Elements.Source({eElement::Weapon, actor, slot}, type))
             return *id;
         const bool vcs = m_Elements.Game() == eStory::VCS;
+        // A stock Micro Uzi grant has no Stories element. Only an explicit
+        // script, pickup or save binding can identify the silenced Ingram.
+        if (type == 28)
+            return vcs ? CWeapon::ToScript(type) : CWeapon::ToLiberty(type);
         int result = -1;
         for (int i = 1; i < (vcs ? 40 : 37); ++i)
         {
@@ -254,6 +260,22 @@ namespace stories
             m_SourceWeapons.emplace(id, w);
         }
         Require(input.eof() && m_SourceWeapons.size() == (vcs ? 40 : 37), "incomplete weapon definitions");
+        if (const auto* extra = vcs ? manifest.Find("WEAPON_FIELDS") : nullptr)
+        {
+            std::ifstream fields(extra->absolute);
+            for (auto& [index, w] : m_SourceWeapons)
+            {
+                int model, secondary, flags;
+                Require((fields >> id >> model >> secondary >> flags) && id == index, "invalid VCS weapon fields");
+                // A replacement weapon.dat can assign a different primary model.
+                if (w.model == model)
+                {
+                    w.secondModel = secondary;
+                    w.flags = flags;
+                }
+            }
+            Require((fields >> std::ws).eof(), "extra VCS weapon fields");
+        }
 
         // CPickups reads the action from the streamed CWeaponModelInfo. Only
         // initialize title-owned clumps. SA's own weapon table stays intact.
@@ -499,6 +521,7 @@ namespace stories
         if (!original)
             return;
         const auto& h = vehicle.handling;
+        sa::CVehicleFeatures::SetSourceFlags(uint16_t(model), h.useSourceFlags);
         // Keep SA's animation group and chassis identity in a private transmission copy.
         const bool first = m_Handling.empty();
         auto& storage = m_Handling[{model, source}];
@@ -520,9 +543,12 @@ namespace stories
                 memcpy(data + HandlingSuspension, h.suspension.data(), sizeof(h.suspension));
                 data[HandlingAbs] = u8(h.abs);
                 write(HandlingSeat, h.seat);
-                // The SA class chosen at construction owns the bike/heli/plane/boat bits.
+                // SA owns chassis type and seat layout. CTaskComplexEnterCar
+                // selects the car shuffle animation for a right-side entry
+                // without TANDEM_SEATS, but tandem groups have no such clip.
+                constexpr u32 chassisAndSeats = 0x0f000000u | 0x200u;
                 auto& flags = *reinterpret_cast<u32*>(data + HandlingModelFlags);
-                flags = (flags & 0x0f000000u) | (h.modelFlags & ~0x0f000000u);
+                flags = (flags & chassisAndSeats) | (h.modelFlags & ~chassisAndSeats);
                 memcpy(data + HandlingFlags, &h.handlingFlags, 4);
                 memcpy(data + HandlingGearFlags, &h.handlingFlags, 4);
                 memcpy(data + HandlingMonetaryValue, &h.value, 4);
@@ -627,7 +653,8 @@ namespace stories
         if (!table || table != *reinterpret_cast<u32**>(sa::addr::GarageColoursOperand))
             return -1;
         int available = -1;
-        const int count = uintptr_t(table) == sa::addr::DefaultCarColours ? 128 : 256;
+        const int count = uintptr_t(table) == sa::addr::DefaultCarColours ? 128 :
+                          GetModuleHandleA("SALF.asi") ? 256 : 255;
         const u32 rgba = rgb | 0xff000000;
         for (int i = 0; i < count; ++i)
         {
@@ -673,6 +700,7 @@ namespace stories
         while (names >> key >> src)
             Require(src >= 0 && src < 370 && m_Keys.emplace(key, src).second, "invalid VCS model key");
         Require(names.eof() && m_Keys.size() == 312, "incomplete VCS model key table");
+        m_nMobilePhoneModel = GetModelId(FindModel("cellphone"));
         std::ifstream colours(ResourcePath("SCRIPT_COL"));
         std::string record;
         while (std::getline(colours, record))

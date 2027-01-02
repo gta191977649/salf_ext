@@ -15,7 +15,7 @@ namespace stories::host
         unsigned m_nPrevious = 0;
         int(__cdecl* m_Set)(int, unsigned) = nullptr;
     };
-    void ResolvePedPose(void* ped, void* clump, bool firstAttachment);
+    void ResolvePedPose(void* ped, void* clump, bool force, bool keysCurrent = false);
     bool StartPedFadeIn(int handle);
     void InstallPedRender();
 } // namespace stories::host

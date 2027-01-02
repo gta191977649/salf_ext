@@ -2,6 +2,8 @@
 #include "Debug/DebugLog.h"
 #include "Platform/SA/Host.h"
 #include "Platform/SA/Addresses.h"
+#include "Platform/SA/AnimInterpolator.h"
+#include "Platform/SA/PedRender.h"
 #include "Cutscenes/CutsceneManager.h"
 #include "World/World.h"
 #include "Core/FileMgr.h"
@@ -305,12 +307,7 @@ namespace stories
             }
             else
             {
-                // SALF relocates the model table; use the table read by CObject::Init.
-                Require(memcmp(reinterpret_cast<void*>(sa::addr::ModelTableInstruction), "\x8b\x14\x8d", 3) == 0,
-                        "unknown CObject::Init");
-                uintptr_t* table = nullptr;
-                memcpy(&table, reinterpret_cast<void*>(sa::addr::ModelTableOperand), sizeof(table));
-                auto info = table[a.mid];
+                auto info = uintptr_t(host::ModelInfo(a.mid));
                 Require(info, "missing prop info");
                 // The streamed COL may be unloaded when switching to area 2.
                 // Give non-physical props persistent, non-owning bounds in that case.
@@ -473,18 +470,10 @@ namespace stories
                                                       p.y, p.z);
                 if (auto it = m_Faces.find(a.clip); it != m_Faces.end())
                     it->second.Update(a.handle, CGameResources::Active().m_Bindings.LegacySlot(a.mid), m_nIndex, blend);
-                if (m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_IS_CHAR_PLAYING_ANIM, a.handle,
-                                                          a.animation.c_str()))
-                {
-                    // The director owns this association. If SA also adds its
-                    // simulation step, the next seek can move a limb backwards.
-                    m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_ANIM_SPEED, a.handle,
-                                                          a.animation.c_str(), 0.f);
-                    m_World.m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CHAR_ANIM_CURRENT_TIME, a.handle,
-                                                          a.animation.c_str(),
-                                                          std::min(.99998f, float(m_Sample / a.endTick)));
-                    clips++;
-                }
+                const float progress = std::min(.99998f, float(m_Sample / a.endTick));
+                a.keysCurrent = sa::SeekCutsceneAnimation(a.handle, a.animation.c_str(), progress);
+                if (a.keysCurrent)
+                    ++clips;
             }
             else
             {
@@ -537,13 +526,8 @@ namespace stories
             if (!ped || !(*reinterpret_cast<const unsigned*>(ped + sa::addr::EntityFlagsOffset) &
                           sa::addr::EntityOffscreen))
                 continue;
-            auto clump = *reinterpret_cast<void**>(ped + 0x18);
-            if (!clump)
-                continue;
-            // Zero delta avoids advancing any associations a second time.
-            reinterpret_cast<void(__cdecl*)(void*, float, bool)>(sa::addr::RpAnimBlendClumpUpdateAnimations)(
-                clump, 0.f, true);
-            reinterpret_cast<void(__thiscall*)(void*)>(sa::addr::UpdateRpHAnim)(ped);
+            if (auto clump = *reinterpret_cast<void**>(ped + sa::addr::EntityClump))
+                host::ResolvePedPose(ped, clump, true, actor.keysCurrent);
         }
     }
 

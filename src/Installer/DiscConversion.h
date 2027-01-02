@@ -4,19 +4,16 @@
 namespace stories::install
 {
     inline constexpr char RuntimeIndex[] = ".install/runtime.lst";
-    inline constexpr char RuntimeRevision[] = "VCS-SLUS21590-runtime-4";
+    inline constexpr char RuntimeRevision[] = "VCS-SLUS21590-runtime-5";
 
+    bool NeedsFaceUpgrade(const fs::path& root);
     bool AddRuntimeFiles(const fs::path& root, std::vector<std::string>& files);
-    void RunDiscWorker(const fs::path& tool, const fs::path& work, const std::wstring& arguments,
-                       const std::function<void()>& poll);
-
     class CDiscConversion
     {
         CGameInstaller& m_Installer;
         fs::path m_Work;
 
         void PrepareInputs();
-        void RunWorker();
         void Import(const fs::path& file, const std::string& name);
 
     public:

@@ -14,6 +14,9 @@ namespace stories::sa
         extern "C"
         {
             __attribute__((used)) uint16_t StoriesVehicleRoles[65536];
+            __attribute__((used)) bool StoriesSourceFlags[65536];
+            __attribute__((used)) extern const float StoriesWideRear = 1.15f;
+            __attribute__((used)) uintptr_t StoriesOriginalFront, StoriesOriginalRear, StoriesOriginalHeat;
         }
         // SLUS-21423 0x122B5C: only Police, Enforcer and Rhino start locked.
         // The FBI car is still a law enforcement vehicle for every other check.
@@ -25,6 +28,151 @@ namespace stories::sa
         static_assert(!StartsLocked(148) && !StartsLocked(159) && !StartsLocked(163));
 
         std::map<int, bool> lcsInitialLocks;
+        int lcsInjection = -1;
+
+        constexpr uintptr_t GetAdhesiveLimit = 0x55EB50, GetWetMultiplier = 0x55E600, GetAdhesionGroup = 0x55E5C0;
+        constexpr uintptr_t HasFrontDrive = 0x6A0480, HasRearDrive = 0x6A04B0;
+
+        // SA looks up the donor ID again in the global handling table.
+        // The private transmission already holds the active Stories drive type.
+        // SALF's CHandlingHook looks up the original by return address.
+        // Tail-jump on non-Stories vehicles so that address stays intact.
+#define DRIVE_AXLE(excluded, original) \
+    "movl -0x12c(%ebp), %edx\nmovzwl 0x22(%edx), %eax\n" \
+    "cmpw _StoriesVehicleRoles(,%eax,2), %ax\nje 1f\n" \
+    "movl 0x384(%edx), %eax\ncmpb $" excluded ", 0x74(%eax)\nsetne %al\nret $4\n" \
+    "1: jmp *_StoriesOriginal" original
+        __attribute__((naked)) void CarFrontDrive() { __asm__(DRIVE_AXLE("0x52", "Front")); } // R
+        __attribute__((naked)) void CarRearDrive() { __asm__(DRIVE_AXLE("0x46", "Rear")); }   // F
+        __attribute__((naked)) void CarRearHeat() { __asm__(DRIVE_AXLE("0x46", "Heat")); }
+#undef DRIVE_AXLE
+
+        const CGameResources* TyreResources(const u8* car)
+        {
+            const auto model = *reinterpret_cast<const uint16_t*>(car + addr::EntityModelOffset);
+            if (StoriesVehicleRoles[model] == model)
+                return nullptr;
+            const auto* resources = CGameResources::Current();
+            return resources && resources->m_TyreLimits[0] > 0.f ? resources : nullptr;
+        }
+
+        unsigned SurfaceGroup(void* table, unsigned surface)
+        {
+            return reinterpret_cast<unsigned(__thiscall*)(void*, unsigned)>(GetAdhesionGroup)(table, surface);
+        }
+
+        // CAutomobile and CBike also query a synthetic wheelbase/tarmac
+        // contact for the speed-dependent steering cap. Never use the last
+        // tyre's ground material for that query.
+        extern "C" __attribute__((used)) float __fastcall StoriesAdhesion(void* table, const u8* car,
+                                                                         const u8* contact)
+        {
+            if (const auto* resources = TyreResources(car))
+            {
+                const auto group = SurfaceGroup(table, contact[addr::ContactSurfaceB]);
+                if (group < resources->m_TyreLimits.size())
+                    return resources->m_TyreLimits[group];
+            }
+            return reinterpret_cast<float(__thiscall*)(void*, const u8*)>(GetAdhesiveLimit)(table, contact);
+        }
+
+        // SLUS-21423 0x1F3000 and SLUS-21590 0x36C5B8, after COL3 material translation.
+        constexpr float WetGrip(unsigned surface, unsigned group, float wet)
+        {
+            if (group == 4)
+                return 1.f + .5f * wet;
+            if (group == 5 || surface == 6) // Water and gravel
+                return 1.f;
+            if (group == 2 || surface == 25 || surface == 41 || surface == 61)
+                return 1.f - .2f * wet; // Road, dry mud, hedge and cardboard
+            return 1.f - .3f * wet;
+        }
+
+        extern "C" __attribute__((used)) float __fastcall StoriesWetGrip(void* table, const u8* car,
+                                                                        unsigned surface)
+        {
+            const auto* resources = TyreResources(car);
+            if (!resources)
+                return reinterpret_cast<float(__thiscall*)(void*, unsigned)>(GetWetMultiplier)(table, surface);
+            const auto group = SurfaceGroup(table, surface);
+            float grip = WetGrip(surface, group, *reinterpret_cast<const float*>(addr::WetRoads));
+            const auto model = *reinterpret_cast<const uint16_t*>(car + addr::EntityModelOffset);
+            if (group > 2 && StoriesSourceFlags[model] && *reinterpret_cast<const int*>(car + addr::VehicleType) == 0)
+            {
+                // SA applies a further bonus to every loose surface after this call.
+                // VCS 0x15352C/0x153568 only boosts sand and wet groups. LCS
+                // 0x13BEC4 applies spring loading without this bonus.
+                const auto flags = *reinterpret_cast<const u32*>(car + addr::VehicleHandlingFlags);
+                const bool sand = group >= 4 && resources->m_Manifest.m_Story == eStory::VCS;
+                if (flags & 0x200000)
+                    grip *= (sand ? 2.5f : 1.f) / 1.4f;
+                else if (flags & 0x100000)
+                    grip *= (sand ? 1.15f : 1.f) / 1.15f;
+            }
+            return grip;
+        }
+
+        // Preserve SA's thiscall ECX and stack argument. Pass the current
+        // vehicle in EDX, including when different wheels touch different ground.
+        __attribute__((naked)) void CarAdhesion()
+        {
+            __asm__("movl -0x12c(%ebp), %edx\njmp \"@StoriesAdhesion@12\"");
+        }
+        __attribute__((naked)) void CarWetGrip()
+        {
+            __asm__("movl -0x12c(%ebp), %edx\njmp \"@StoriesWetGrip@12\"");
+        }
+        __attribute__((naked)) void ControlAdhesion()
+        {
+            __asm__("movl %esi, %edx\njmp \"@StoriesAdhesion@12\"");
+        }
+        __attribute__((naked)) void BikeWetGrip()
+        {
+            __asm__("movl %esi, %edx\njmp \"@StoriesWetGrip@12\"");
+        }
+
+        using DamageParticles = void(__thiscall*)(u8*);
+        DamageParticles damageParticles;
+
+        void __fastcall AddDamageParticles(u8* car, void*)
+        {
+            using namespace addr;
+            damageParticles(car);
+            auto* fx = *reinterpret_cast<void**>(car + CVehicleFeatures::OverheatParticle);
+            if (!fx || *reinterpret_cast<int*>(car + VehicleSubType) != 0)
+                return;
+            const auto model = *reinterpret_cast<uint16_t*>(car + EntityModelOffset);
+            if (model == StoriesVehicleRoles[model])
+                return;
+            const auto* info = host::ModelInfo(model);
+            const auto* points = *reinterpret_cast<const CVector* const*>(info + CVehicleFeatures::VehicleStructure);
+            const auto* matrix = *reinterpret_cast<const float* const*>(car + PlaceableMatrix);
+            const auto* bounds = *reinterpret_cast<const CVector* const*>(info + 0x14);
+            if (!matrix || !bounds || !points || points[7].x || points[7].y || points[7].z)
+                return; // Keep an explicit SA engine dummy supplied by a mod.
+
+            // SLUS-21590 0x140B28 and SLUS-21423 0x12EB50. The bonnet
+            // displaces the emitter from the right headlight. Only LCS
+            // overrides this position for its rear-engined BF Injection.
+            CVector pos = points[0];
+            if (model == lcsInjection)
+                pos = {.3f, -1.5f, -.1f};
+            else
+            {
+                const auto bonnet = car[AutomobileDoorStatus];
+                if (bonnet < 2)
+                    pos = pos - CVector{.1f, .1f, 0.f};
+                else if (bonnet < 4)
+                    pos = pos - CVector{.5f, .3f, 0.f};
+                const auto& speed = *reinterpret_cast<const CVector*>(car + MoveSpeedOffset);
+                const float forward = speed.x * matrix[4] + speed.y * matrix[5] + speed.z * matrix[6];
+                pos.z += .4f * (bounds[1].z - pos.z) * forward;
+            }
+            // The original adds 0.15 along world Z. SA's emitter is local.
+            pos = pos + CVector{matrix[2], matrix[6], matrix[10]} * .15f;
+            constexpr uintptr_t SetOffsetPos = 0x4AA660;
+            reinterpret_cast<void(__thiscall*)(void*, const CVector&)>(SetOffsetPos)(fx, pos);
+        }
 
         bool __fastcall InitialPoliceLock(const u8* car, void*)
         {
@@ -76,6 +224,26 @@ namespace stories::sa
                 }
             }
             return convert(buffer, model, channel);
+        }
+
+        // The embedded mesh already includes the PS2 front scale. Both axles
+        // read that same scale at render time (SLUS-21590 0x14831C/0x14B504,
+        // SLUS-21423 0x13522C/0x1366B8). Suspension uses its own axle sizes.
+        __attribute__((naked)) void WheelWidth()
+        {
+            __asm__("cmpl $0, 0x594(%esi)\njne 1f\n"
+                    "cmpl $0x3f800000, 0x458(%esi)\njne 1f\n"
+                    "pushl %edx\nmovzwl 0x22(%esi), %edx\n"
+                    "cmpw _StoriesVehicleRoles(,%edx,2), %dx\nje 2f\n"
+                    "cmpb $0, _StoriesSourceFlags(%edx)\npopl %edx\nje 3f\n"
+                    // Skip SA's second width pass. BL identifies a rear wheel.
+                    "movl $0x6aa65e, (%esp)\ntestb %bl, %bl\njz 4f\n"
+                    "movl $0x3f800000, 0x20(%esp)\n"
+                    "testl $0x4000, 0x38c(%esi)\njz 3f\nfmuls _StoriesWideRear\nret\n"
+                    "4: testl $0x200, 0x38c(%esi)\njz 3f\nfmuls 0x858cb0\n"
+                    "3: ret\n"
+                    "2: popl %edx\n"
+                    "1: fmuls 0x858cb0\nfdivrs 0x40(%eax)\nret");
         }
 
         // Preserve the x87 stack, the high word of AX/CX and all other live
@@ -295,11 +463,18 @@ namespace stories::sa
         return true;
     }
 
+    void CVehicleFeatures::SetSourceFlags(uint16_t model, bool enabled)
+    {
+        StoriesSourceFlags[model] = enabled;
+    }
+
     void CVehicleFeatures::Bind(const CModelBindings* bindings)
     {
+        std::ranges::fill(StoriesSourceFlags, false);
         for (unsigned i = 0; i < std::size(StoriesVehicleRoles); ++i)
             StoriesVehicleRoles[i] = uint16_t(i);
         lcsInitialLocks.clear();
+        lcsInjection = -1;
         if (!bindings)
             return;
         const auto* resources = CGameResources::Current();
@@ -308,7 +483,11 @@ namespace stories::sa
         {
             StoriesVehicleRoles[binding.first] = uint16_t(bindings->VehicleRole(binding.first));
             if (lcs)
+            {
                 lcsInitialLocks.emplace(binding.first, StartsLocked(source));
+                if (source == 155) // SLUS-21423 0x12EB50 compares model 0x9B.
+                    lcsInjection = binding.first;
+            }
         }
         host::LogLine("VEHICLE roles=%u", unsigned(bindings->m_VehicleSlots.size()));
     }
@@ -317,10 +496,41 @@ namespace stories::sa
     {
         static_assert(addr::EntityModelOffset == 0x22);
         Bind(nullptr);
+        auto wheelCall = [](uintptr_t site, uintptr_t original, void (*adapter)())
+        {
+            if (!host::DirectsTo(site, original))
+            {
+                host::LogLine("TYRE unexpected call site=%x target=%x expected=%x", site,
+                              site + 5 + *reinterpret_cast<const u32*>(site + 1), original);
+                host::Stop("Unsupported SA wheel contact");
+            }
+            host::Branch(site, uintptr_t(adapter), 0xe8);
+        };
+        static_assert(addr::VehicleHandling == 0x384 && addr::HandlingDriveType == 0x74);
+        StoriesOriginalFront = host::OriginalCall(0x6A4EEF, HasFrontDrive);
+        StoriesOriginalRear = host::OriginalCall(0x6A4F1D, HasRearDrive);
+        StoriesOriginalHeat = host::OriginalCall(0x6A50A4, HasRearDrive);
+        host::Branch(0x6A4EEF, uintptr_t(&CarFrontDrive), 0xe8);
+        host::Branch(0x6A4F1D, uintptr_t(&CarRearDrive), 0xe8);
+        host::Branch(0x6A50A4, uintptr_t(&CarRearHeat), 0xe8);
+        for (auto site : {0x6A54AA, 0x6A5934})
+            wheelCall(site, GetAdhesiveLimit, CarAdhesion);
+        for (auto site : {0x6A54EC, 0x6A5976})
+            wheelCall(site, GetWetMultiplier, CarWetGrip);
+        for (auto site : {0x6B296B, 0x6BAAEF, 0x6BADAE, 0x6BB324, 0x6BB6CA})
+            wheelCall(site, GetAdhesiveLimit, ControlAdhesion);
+        for (auto site : {0x6BAE12, 0x6BB38E, 0x6BB72E})
+            wheelCall(site, GetWetMultiplier, BikeWetGrip);
+        damageParticles = reinterpret_cast<DamageParticles>(host::OriginalCall(DamageParticleCall, 0x6D2A80));
+        host::Branch(DamageParticleCall, uintptr_t(&AddDamageParticles), 0xe8);
         moveComponent = reinterpret_cast<MoveComponent>(host::OriginalCall(0x6B2016, UpdateMovingCollision));
         host::Branch(0x6B2016, uintptr_t(&MoveImplement), 0xe8);
         convert = reinterpret_cast<Convert>(host::OriginalCall(0x40E2C5, 0x40C6B0));
         host::Branch(0x40E2C5, uintptr_t(&ConvertVehicle), 0xe8);
+        static_assert(addr::VehicleHandlingFlags == 0x38C && addr::VehicleSubType == 0x594);
+        if (!host::Matches(0x6AA65E, "\x8b\x44\x24\x1c\xd8\x4c\x24\x1c"))
+            host::Stop("Unsupported SA wheel scale");
+        Dispatch(0x6AA4F2, "\xd8\x0d\xb0\x8c\x85\x00\xd8\x78\x40", WheelWidth);
         Dispatch(0x6AE859, "\x66\x8b\x46\x22\x66\x3d\x34\x02", TankControl);
         for (auto site : {0x6D3E00, 0x6D3F30, 0x6D4125, 0x6D45D5, 0x6D4900})
             Dispatch(site, "\x0f\xbf\x41\x22\x05\x57\xfe\xff\xff", PlaneWeapon);

@@ -7,6 +7,7 @@ namespace stories
     class CWeapon
     {
     public:
+        static void SetCurrent(sa::CScriptEngine& engine, int actor, int type);
         static bool SetActiveClip(int actor, int rounds);
         static bool RemoveInSlot(CModelInfo& models, int actor, int sourceSlot);
         static void FireAtEntity(const CModelInfo& models, int actor, u8* ped, bool vehicle, int target, CVector at);

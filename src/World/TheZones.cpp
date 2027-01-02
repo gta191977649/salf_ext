@@ -110,7 +110,7 @@ namespace stories
         std::memcpy(reinterpret_cast<void*>(GangInfo), m_SavedGangs.data(), sizeof(m_SavedGangs));
         std::memcpy(reinterpret_cast<void*>(GangAttackWithCops), m_SavedCops.data(), sizeof(m_SavedCops));
         if (!m_AreaLabels.empty())
-            reinterpret_cast<void(__cdecl*)(const char*, bool)>(SetZoneName)(nullptr, true);
+            DisplayAreaLabel(false);
     }
 
     int CTheZones::PedType(int requested, int model) const
@@ -173,8 +173,56 @@ namespace stories
 
     void CTheZones::DisplayAreaLabel(bool enabled) const
     {
+        // CHud retains two additional pointers through the fade. Release
+        // them before the title's strings disappear or a hidden fade stalls.
+        if (!enabled || !m_pAreaLabel)
+        {
+            *reinterpret_cast<const char**>(HudZoneToPrint) = nullptr;
+            *reinterpret_cast<const char**>(HudLastZone) = nullptr;
+            *reinterpret_cast<int*>(HudZoneState) = 0;
+        }
         reinterpret_cast<void(__cdecl*)(const char*, bool)>(sa::addr::SetZoneName)(
             enabled ? m_pAreaLabel : nullptr, true);
+    }
+
+    const char* CTheZones::AreaLabelAt(const CWorld& world, CVector pos)
+    {
+        // SA 1.0 US CTheZones::FindSmallestZoneForPosition (0x572360)
+        // compares the horizontal spans of containing navigation boxes.
+        // Keep Stories' floating-point boundaries and local navigation zones.
+        const auto& labels = world.m_CutsceneMgr.m_GameText;
+        const std::string* name = nullptr;
+        float smallest = 0.f;
+        for (const auto& zone : m_Zones)
+        {
+            if (zone.type == 2 || !zone.Contains(pos))
+                continue;
+            const float size = (zone.max.x - zone.min.x) + (zone.max.y - zone.min.y);
+            if (name && size >= smallest)
+                continue;
+            const auto it = labels.find(zone.name);
+            if (it != labels.end() && !it->second.empty())
+            {
+                name = &it->second;
+                smallest = size;
+            }
+        }
+        // Mission text reloads replace the GXT map. SA compares pointers,
+        // so identical names across adjoining boxes must share storage.
+        return name ? m_AreaLabels.insert(*name).first->c_str() : nullptr;
+    }
+
+    void CTheZones::ProcessPlaceName(const CWorld& world, CVector pos)
+    {
+        if (!world.m_Player.m_bSpawned || !world.m_bControlReady || world.m_bHudHidden ||
+            world.m_nHiddenHudOwner || world.m_Hud.m_HiddenBy[CHud::AreaName] ||
+            world.m_CutsceneMgr.m_bPlaying || !world.CanSeeOutside())
+            return;
+        // Give SET_AREA_NAME priority until CHud has seen its explicit label.
+        if (m_pAreaLabel && *reinterpret_cast<const char**>(HudLastZone) != m_pAreaLabel)
+            return;
+        m_pAreaLabel = nullptr;
+        reinterpret_cast<void(__cdecl*)(const char*, bool)>(SetZoneName)(AreaLabelAt(world, pos), false);
     }
 
     void CTheZones::Update(CWorld& world, CVector pos)
@@ -391,21 +439,18 @@ namespace stories
             if (I(1) > 0)
             {
                 auto& labels = world.m_CutsceneMgr.m_Messages;
-                auto key = a[0].val.str;
-                if (!labels.contains(key) && world.m_Player.m_bSpawned)
+                const auto& key = a[0].val.str;
+                if (auto label = labels.find(key); label != labels.end())
+                    name = m_AreaLabels.insert(label->second).first->c_str();
+                else if (world.m_Player.m_bSpawned)
                 {
                     // Leaving an interior supplies an info zone. Its navigation
                     // polygon holds the localized GXT key for the district.
                     auto pos = world.GetPosition(world.m_Player.m_nActor);
                     if (Info(pos).name == key)
-                        for (auto& zone : m_Zones)
-                            if (zone.type == 0 && zone.level && zone.Contains(pos) && labels.contains(zone.name))
-                                key = zone.name;
+                        name = AreaLabelAt(world, pos);
                 }
-                auto label = labels.find(key);
-                if (label != labels.end())
-                    name = m_AreaLabels.emplace(*label).first->second.c_str();
-                else
+                if (!name)
                     world.m_Scripts.m_Log << "AREA missing GXT " << key << "\n";
             }
             m_pAreaLabel = name;
@@ -414,10 +459,10 @@ namespace stories
             break;
         }
         case scm::eOperation::AddMoneySpentOnEmpireDevelopment:
-            m_Stats.empireDevelopment += u32(h);
+            world.m_Player.m_Empire.development += u32(h);
             break;
         case scm::eOperation::AddMoneySpentOnEmpireRepair:
-            m_Stats.empireRepair += u32(h);
+            world.m_Player.m_Empire.repair += u32(h);
             break;
         case scm::eOperation::SetEmpireVisualDamage:
         case scm::eOperation::SetEmpireOwnership:

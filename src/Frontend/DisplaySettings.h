@@ -6,5 +6,8 @@ namespace stories::host::setup
     {
     public:
         static void Install();
+        static bool Option(int direction, int accept);
+        static void Update();
+        static bool HasNativePage();
     };
 } // namespace stories::host::setup

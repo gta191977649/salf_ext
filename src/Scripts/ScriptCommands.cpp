@@ -5,7 +5,7 @@ namespace stories
 {
     bool CWorld::ProcessScriptCommand(scm::CRunningScript& t, const scm::tScriptCommand& d)
     {
-        if (scm::ProcessSharedCommand(m_ScriptEngine, m_bPauseDisabled, t, d))
+        if (scm::ProcessSharedCommand(m_ScriptEngine, m_bPauseDisabled, t, d, Profile().story))
             return true;
         auto& a = d.args;
         auto test = [&](bool b) { t.UpdateCompareFlag(b, d.neg); };

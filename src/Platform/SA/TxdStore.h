@@ -12,7 +12,7 @@ namespace stories::host
     public:
         static void Install();
         static void DiscardQueuedShadows();
-        static void PrepareFxShutdown();
+        static void PrepareShutdown();
         static void BeforeWorldChange();
         static void AfterWorldChange();
         static void ReportUsage();

@@ -4,7 +4,7 @@
 
 **San Andreas Stories** Runtime (SASR) adds a shared SCM runtime to San Andreas Legacy Framework (SALF) for *Grand Theft Auto: Vice City Stories* (VCS) and *Grand Theft Auto: Liberty City Stories* (LCS). Select a game in SALF's New Game menu. The virtual machine executes the original US PS2 `MAIN.SCM` bytecode.
 
-The [LCS installer](docs/lcs-conversion.md) reads the US PS2 ISO from the New Game menu. After verification SALF starts MPACK5 and loads the converted world. Both titles use the same world, scheduler and host command handlers. Script coverage and gameplay fidelity remain incomplete. See [script verification](docs/stories.md) for test modes and limitations.
+The [native installer](docs/installation.md) in `SASR.asi` reads the selected US PS2 ISO, converts the assets and publishes the verified title for SALF. Both new games and save loads use the same installation path. Both titles use the same world, scheduler and host command handlers. Script coverage and gameplay fidelity remain incomplete. See [script verification](docs/stories.md) for test modes and limitations.
 
 ## Build instructions
 
@@ -18,7 +18,7 @@ ninja
 ninja headers
 ```
 
-Ninja writes the shared runtime `SASR.asi`, `vcs.modloader.dll`, `StoriesInstaller.exe`, and `scm.exe` to `build\`.
+Ninja writes the shared runtime `SASR.asi`, `vcs.modloader.dll` and the developer tool `scm.exe` to `build\`. Run `ninja package` to create `build\release\SASR-Full.zip`. The player archive contains no executable or Python runtime.
 
 SASR stores the [graphics settings](docs/post-effects.md) for both games in `scripts\SASR.ini`. SALF keeps its own settings in `scripts\SALF.ini`.
 

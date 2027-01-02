@@ -24,6 +24,9 @@ rule link
   rspfile = $out.rsp
   rspfile_content = $in $libs
   description = LINK $out
+rule windres
+  command = "$bin/i686-w64-mingw32-windres.exe" -i $in -o $out
+  description = RC $in
 rule check_header
   command = cmd /c $cxx $flags -x c++ -Wno-pragma-once-outside-header -MD -MF $out.d -fsyntax-only $in && type nul > $out
   depfile = $out.d
@@ -246,7 +249,44 @@ build build/disc_model_test.exe: link build/obj/tests/Integration/DiscModelTest.
     build/obj/src/Installer/IsoReader.o $
     build/obj/src/Installer/ModelArchive.o $
     build/obj/src/Installer/DiscConversion.o $
+    build/obj/src/Installer/ViceScript.o $
+    build/obj/src/Installer/ViceGeometry.o $
+    build/obj/src/Installer/ViceLevel.o $
+    build/obj/src/Installer/ViceWorld.o $
+    build/obj/src/Installer/PackageTables.o $
+    build/obj/src/Installer/HandlingConverter.o $
+    build/obj/src/Installer/HostConverter.o $
+    build/obj/src/Installer/ImgArchive.o $
+    build/obj/src/Installer/BlockTexture.o $
+    build/obj/src/Installer/CastConverter.o $
+    build/obj/src/Installer/ScriptInventory.o $
+    build/obj/src/Installer/LcsMediaConverter.o $
+    build/obj/src/Installer/LcsModelArchive.o $
+    build/obj/src/Installer/PedSkin.o $
+    build/obj/src/Installer/RwSection.o $
+    build/obj/src/Installer/LcsModelDecoder.o $
+    build/obj/rw/liberty/storiesconv.o $
+    build/obj/rw/liberty/rsl.o $
+    build/obj/rw/liberty/rslconv.o $
     build/obj/src/Installer/PackageLocator.o $
+    build/obj/src/Installer/StoryArchive.o $
+    build/obj/src/Installer/LibertyVehicles.o $
+    build/obj/src/Installer/StorySlots.o $
+    build/obj/src/Installer/ViceBank.o $
+    build/obj/src/Installer/StoryLights.o $
+    build/obj/src/Installer/StoryPackage.o $
+    build/obj/src/Installer/VehicleRig.o $
+    build/obj/src/Installer/ViceSkin.o $
+    build/obj/src/Installer/ViceScenes.o $
+    build/obj/src/Installer/ViceFace.o $
+    build/obj/src/Installer/ViceAnimation.o $
+    build/obj/src/Installer/ViceActors.o $
+    build/obj/src/Installer/LeedsMesh.o $
+    build/obj/src/Installer/LibertyCollision.o $
+    build/obj/src/Installer/LibertyWorld.o $
+    build/obj/src/Installer/LibertyLevel.o $
+    build/obj/src/Installer/StoryNames.o $
+    build/obj/src/Installer/WorldArchive.o $
     build/obj/src/Streaming/ModelBindings.o $
     build/obj/src/Streaming/HandlingDataMgr.o $
     build/obj/src/Core/GameResources.o $
@@ -265,13 +305,16 @@ build build/disc_model_test.exe: link build/obj/tests/Integration/DiscModelTest.
     build/obj/src/Installer/SpeechBank.o $
     build/obj/src/Installer/SoundBank.o $
     build/obj/src/Installer/TextureConverter.o $
+    build/obj/src/Installer/Overrides.o $
     build/obj/src/Installer/BuildingConverter.o $
     build/obj/src/Installer/TimeCycleConverter.o $
     build/obj/src/Installer/VehicleConverter.o $
+    build/obj/vendor/BcnEncode.o $
     build/obj/vendor/puff.o $
     build/obj/src/Audio/Adpcm.o
   libs = -lbcrypt -Wl,--gc-sections
 
+build build/obj/vendor/BcnEncode.o: cc vendor/pillow/BcnEncode.c
 build build/obj/vendor/puff.o: cc vendor/puff/puff.c
 build build/obj/imgui/imgui.o: cxx $gui/imgui.cpp
 build build/obj/imgui/imgui_draw.o: cxx $gui/imgui_draw.cpp
@@ -292,6 +335,31 @@ build build/obj/src/Audio/StoriesDecoder.o: cxx src/Audio/StoriesDecoder.cpp
 build build/obj/src/Audio/ScriptSound.o: cxx src/Audio/ScriptSound.cpp
 build build/obj/src/Core/FileMgr.o: cxx src/Core/FileMgr.cpp
 build build/obj/src/Installer/PackageLocator.o: cxx src/Installer/PackageLocator.cpp
+build build/obj/src/Installer/StoryArchive.o: cxx src/Installer/StoryArchive.cpp
+build build/obj/src/Installer/LibertyVehicles.o: cxx src/Installer/LibertyVehicles.cpp
+build build/obj/src/Installer/StorySlots.o: cxx src/Installer/StorySlots.cpp
+build build/obj/src/Installer/ViceBank.o: cxx src/Installer/ViceBank.cpp
+build build/obj/src/Installer/StoryLights.o: cxx src/Installer/StoryLights.cpp
+build build/obj/src/Installer/StoryPackage.o: cxx src/Installer/StoryPackage.cpp
+build build/obj/src/Installer/VehicleRig.o: cxx src/Installer/VehicleRig.cpp
+build build/obj/src/Installer/ViceSkin.o: cxx src/Installer/ViceSkin.cpp
+build build/obj/src/Installer/ViceScenes.o: cxx src/Installer/ViceScenes.cpp
+build build/obj/src/Installer/ViceFace.o: cxx src/Installer/ViceFace.cpp
+build build/obj/src/Installer/ViceAnimation.o: cxx src/Installer/ViceAnimation.cpp
+build build/obj/src/Installer/ViceActors.o: cxx src/Installer/ViceActors.cpp
+build build/obj/src/Installer/LeedsMesh.o: cxx src/Installer/LeedsMesh.cpp
+build build/obj/src/Installer/LibertyCollision.o: cxx src/Installer/LibertyCollision.cpp
+build build/obj/src/Installer/LibertyWorld.o: cxx src/Installer/LibertyWorld.cpp
+build build/obj/src/Installer/LibertyLevel.o: cxx src/Installer/LibertyLevel.cpp
+rule story_names
+  command = python -B -m tools.Build.story_names $out
+  description = Compile Stories model names and source links
+  restat = 1
+build build/StoryNames.cpp: story_names tools/Build/story_names.py $
+    ../librwgta/tools/storiesconv/hashes.inc ../librwgta/tools/storiesconv/vcs_hashes.inc $
+    ../g3DTZ/source/names/vcsnames.inc ../mta_map_tools/references/librwgta/tools/storiesview/vcs_links.inc
+build build/obj/src/Installer/StoryNames.o: cxx build/StoryNames.cpp
+build build/obj/src/Installer/WorldArchive.o: cxx src/Installer/WorldArchive.cpp
 build build/obj/src/Streaming/ModelBindings.o: cxx src/Streaming/ModelBindings.cpp
 build build/obj/src/Streaming/HandlingDataMgr.o: cxx src/Streaming/HandlingDataMgr.cpp
 build build/obj/src/Core/GameResources.o: cxx src/Core/GameResources.cpp
@@ -319,6 +387,7 @@ build build/obj/src/Entities/Vehicle.o: cxx src/Entities/Vehicle.cpp
 build build/obj/src/Entities/Weapon.o: cxx src/Entities/Weapon.cpp
 build build/obj/src/Frontend/Frontend.o: cxx src/Frontend/Frontend.cpp
 build build/obj/src/Frontend/LoadingScreen.o: cxx src/Frontend/LoadingScreen.cpp
+build build/obj/src/Frontend/StoriesMessageScreen.o: cxx src/Frontend/StoriesMessageScreen.cpp
 build build/obj/src/Frontend/DisplaySettings.o: cxx src/Frontend/DisplaySettings.cpp
 build build/obj/src/Platform/SALF/Settings.o: cxx src/Platform/SALF/Settings.cpp
 build build/obj/src/Frontend/SavePageInput.o: cxx src/Frontend/SavePageInput.cpp
@@ -326,11 +395,48 @@ build build/obj/src/Frontend/SavePages.o: cxx src/Frontend/SavePages.cpp
 build build/obj/src/Installer/CutsceneConverter.o: cxx src/Installer/CutsceneConverter.cpp
 build build/obj/src/Installer/Installer.o: cxx src/Installer/Installer.cpp
 build build/obj/src/Installer/LcsInstaller.o: cxx src/Installer/LcsInstaller.cpp
+build build/obj/src/Installer/LcsWorldBank.o: cxx src/Installer/LcsWorldBank.cpp
+build build/obj/src/Installer/LcsPlayerArchive.o: cxx src/Installer/LcsPlayerArchive.cpp
+build build/obj/src/Installer/LcsHudConverter.o: cxx src/Installer/LcsHudConverter.cpp
+build build/obj/src/Installer/LcsAnimationConverter.o: cxx src/Installer/LcsAnimationConverter.cpp
+build build/obj/src/Installer/AnpBank.o: cxx src/Installer/AnpBank.cpp
+build build/obj/src/Installer/LcsMediaConverter.o: cxx src/Installer/LcsMediaConverter.cpp
+build build/obj/src/Installer/LcsModelArchive.o: cxx src/Installer/LcsModelArchive.cpp
+build build/obj/src/Installer/PedSkin.o: cxx src/Installer/PedSkin.cpp
+build build/obj/src/Installer/RwSection.o: cxx src/Installer/RwSection.cpp
+rule liberty_reader
+  command = python -B tools/Build/stories_library.py $in $out
+  description = Prepare LCS RSL $out
+build build/generated/LibertyReader.h: liberty_reader $rwroot/librwgta/tools/storiesconv/storiesconv.h | tools/Build/stories_library.py
+build build/generated/liberty/storiesconv.cpp: liberty_reader $rwroot/librwgta/tools/storiesconv/storiesconv.cpp | tools/Build/stories_library.py
+build build/obj/rw/liberty/storiesconv.o: rw_cxx build/generated/liberty/storiesconv.cpp | build/generated/LibertyReader.h
+  extra = -UVCS -DLCS -Ibuild/generated
+build build/generated/liberty/rsl.cpp: liberty_reader $rwroot/librwgta/tools/storiesconv/rsl.cpp | tools/Build/stories_library.py
+build build/obj/rw/liberty/rsl.o: rw_cxx build/generated/liberty/rsl.cpp | build/generated/LibertyReader.h
+  extra = -UVCS -DLCS -Ibuild/generated
+build build/generated/liberty/rslconv.cpp: liberty_reader $rwroot/librwgta/tools/storiesconv/rslconv.cpp | tools/Build/stories_library.py
+build build/obj/rw/liberty/rslconv.o: rw_cxx build/generated/liberty/rslconv.cpp | build/generated/LibertyReader.h
+  extra = -UVCS -DLCS -Ibuild/generated
+build build/obj/src/Installer/LcsModelDecoder.o: rw_cxx src/Installer/LcsModelDecoder.cpp | build/generated/LibertyReader.h
+  extra = -UVCS -DLCS -Ibuild/generated -Isrc -DNOMINMAX
+build build/obj/src/Installer/LcsTableConverter.o: cxx src/Installer/LcsTableConverter.cpp
+build build/obj/src/Installer/LcsAudioConverter.o: cxx src/Installer/LcsAudioConverter.cpp
 build build/obj/src/Installer/TrafficConverter.o: cxx src/Installer/TrafficConverter.cpp
 build build/obj/src/World/TrafficData.o: cxx src/World/TrafficData.cpp
 build build/obj/src/Installer/ResourceImage.o: cxx src/Installer/ResourceImage.cpp
 build build/obj/src/Installer/IsoReader.o: cxx src/Installer/IsoReader.cpp
 build build/obj/src/Installer/DiscConversion.o: cxx src/Installer/DiscConversion.cpp
+build build/obj/src/Installer/ViceScript.o: cxx src/Installer/ViceScript.cpp
+build build/obj/src/Installer/ViceGeometry.o: cxx src/Installer/ViceGeometry.cpp
+build build/obj/src/Installer/ViceLevel.o: cxx src/Installer/ViceLevel.cpp
+build build/obj/src/Installer/ViceWorld.o: cxx src/Installer/ViceWorld.cpp
+build build/obj/src/Installer/PackageTables.o: cxx src/Installer/PackageTables.cpp
+build build/obj/src/Installer/HandlingConverter.o: cxx src/Installer/HandlingConverter.cpp
+build build/obj/src/Installer/HostConverter.o: cxx src/Installer/HostConverter.cpp
+build build/obj/src/Installer/ImgArchive.o: cxx src/Installer/ImgArchive.cpp
+build build/obj/src/Installer/BlockTexture.o: cxx src/Installer/BlockTexture.cpp
+build build/obj/src/Installer/CastConverter.o: cxx src/Installer/CastConverter.cpp
+build build/obj/src/Installer/ScriptInventory.o: cxx src/Installer/ScriptInventory.cpp
 build build/obj/src/Installer/ModelArchive.o: cxx src/Installer/ModelArchive.cpp
 build build/obj/src/Installer/AnimationConverter.o: cxx src/Installer/AnimationConverter.cpp
 rule pack_data
@@ -366,6 +472,9 @@ build build/obj/src/Platform/SA/TxdStore.o: cxx src/Platform/SA/TxdStore.cpp
 build build/obj/src/Platform/SA/Clump.o: cxx src/Platform/SA/Clump.cpp
 build build/obj/src/Platform/SA/CutsceneObject.o: cxx src/Platform/SA/CutsceneObject.cpp
 build build/obj/src/Platform/SA/Host.o: cxx src/Platform/SA/Host.cpp
+build build/obj/src/Platform/SA/CrashReport.o: cxx src/Platform/SA/CrashReport.cpp
+build build/obj/src/Platform/SA/CrashDialog.o: windres src/Platform/SA/CrashDialog.rc
+build build/obj/src/Platform/SA/FileDialogCursor.o: cxx src/Platform/SA/FileDialogCursor.cpp
 build build/obj/src/Audio/VehicleAudioEntity.o: cxx src/Audio/VehicleAudioEntity.cpp
 build build/obj/src/Audio/SoundEffects.o: cxx src/Audio/SoundEffects.cpp
 build build/obj/src/Platform/SA/VehicleAudio.o: cxx src/Platform/SA/VehicleAudio.cpp
@@ -526,6 +635,21 @@ build build/obj/tools/Build/Scm.o: cxx tools/Build/Scm.cpp
 
 build build/SASR.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Installer/LcsInstaller.o $
+    build/obj/src/Installer/LcsWorldBank.o $
+    build/obj/src/Installer/LcsPlayerArchive.o $
+    build/obj/src/Installer/LcsHudConverter.o $
+    build/obj/src/Installer/LcsAnimationConverter.o $
+    build/obj/src/Installer/AnpBank.o $
+    build/obj/src/Installer/LcsMediaConverter.o $
+    build/obj/src/Installer/LcsModelArchive.o $
+    build/obj/src/Installer/PedSkin.o $
+    build/obj/src/Installer/RwSection.o $
+    build/obj/src/Installer/LcsModelDecoder.o $
+    build/obj/rw/liberty/storiesconv.o $
+    build/obj/rw/liberty/rsl.o $
+    build/obj/rw/liberty/rslconv.o $
+    build/obj/src/Installer/LcsTableConverter.o $
+    build/obj/src/Installer/LcsAudioConverter.o $
     build/obj/src/Animation/AnimMgr.o $
     build/obj/src/Core/Vector.o $
     build/obj/src/Audio/Adpcm.o $
@@ -561,6 +685,7 @@ build build/SASR.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Entities/Weapon.o $
     build/obj/src/Frontend/Frontend.o $
     build/obj/src/Frontend/LoadingScreen.o $
+    build/obj/src/Frontend/StoriesMessageScreen.o $
     build/obj/src/Frontend/DisplaySettings.o $
     build/obj/src/Platform/SALF/Settings.o $
     build/obj/src/Frontend/SavePageInput.o $
@@ -573,7 +698,36 @@ build build/SASR.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Installer/IsoReader.o $
     build/obj/src/Installer/ModelArchive.o $
     build/obj/src/Installer/DiscConversion.o $
+    build/obj/src/Installer/ViceScript.o $
+    build/obj/src/Installer/ViceGeometry.o $
+    build/obj/src/Installer/ViceLevel.o $
+    build/obj/src/Installer/ViceWorld.o $
+    build/obj/src/Installer/PackageTables.o $
+    build/obj/src/Installer/HandlingConverter.o $
+    build/obj/src/Installer/HostConverter.o $
+    build/obj/src/Installer/ImgArchive.o $
+    build/obj/src/Installer/BlockTexture.o $
+    build/obj/src/Installer/CastConverter.o $
+    build/obj/src/Installer/ScriptInventory.o $
     build/obj/src/Installer/PackageLocator.o $
+    build/obj/src/Installer/StoryArchive.o $
+    build/obj/src/Installer/LibertyVehicles.o $
+    build/obj/src/Installer/StorySlots.o $
+    build/obj/src/Installer/ViceBank.o $
+    build/obj/src/Installer/StoryLights.o $
+    build/obj/src/Installer/StoryPackage.o $
+    build/obj/src/Installer/VehicleRig.o $
+    build/obj/src/Installer/ViceSkin.o $
+    build/obj/src/Installer/ViceScenes.o $
+    build/obj/src/Installer/ViceFace.o $
+    build/obj/src/Installer/ViceAnimation.o $
+    build/obj/src/Installer/ViceActors.o $
+    build/obj/src/Installer/LeedsMesh.o $
+    build/obj/src/Installer/LibertyCollision.o $
+    build/obj/src/Installer/LibertyWorld.o $
+    build/obj/src/Installer/LibertyLevel.o $
+    build/obj/src/Installer/StoryNames.o $
+    build/obj/src/Installer/WorldArchive.o $
     build/obj/src/Streaming/ModelBindings.o $
     build/obj/src/Streaming/HandlingDataMgr.o $
     build/obj/src/Core/GameResources.o $
@@ -603,6 +757,9 @@ build build/SASR.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/src/Platform/SA/Clump.o $
     build/obj/src/Platform/SA/CutsceneObject.o $
     build/obj/src/Platform/SA/Host.o $
+    build/obj/src/Platform/SA/CrashReport.o $
+    build/obj/src/Platform/SA/CrashDialog.o $
+    build/obj/src/Platform/SA/FileDialogCursor.o $
     build/obj/src/Audio/VehicleAudioEntity.o $
     build/obj/src/Audio/SoundEffects.o $
     build/obj/src/Platform/SA/VehicleAudio.o $
@@ -710,8 +867,9 @@ build build/SASR.asi: link build/obj/src/Animation/FacialAnimation.o $
     build/obj/imgui/imgui_tables.o $
     build/obj/imgui/backends/imgui_impl_dx9.o $
     build/obj/vendor/imgui-console/src/imgui_console.o $
+    build/obj/vendor/BcnEncode.o $
     build/obj/vendor/puff.o
-  libs = -shared -lbcrypt -lwinmm -lcomctl32 -ld3d9
+  libs = -shared -lbcrypt -lwinmm -lcomctl32 -lcomdlg32 -ld3d9 -ldbghelp -lshell32
 build stories: phony build/SASR.asi
 
 build build/vcs.modloader.dll: link build/obj/src/ModLoader/ModLoader.o
@@ -719,6 +877,7 @@ build build/vcs.modloader.dll: link build/obj/src/ModLoader/ModLoader.o
 build modloader: phony build/vcs.modloader.dll
 
 build build/scm.exe: link build/obj/tools/Build/Scm.o $
+    build/obj/src/Installer/ScriptInventory.o $
     build/obj/src/Core/FileMgr.o $
     build/obj/src/Core/General.o $
     build/obj/src/Scripts/Script.o $
@@ -755,6 +914,21 @@ build build/check_assets.exe: link build/obj/tests/Integration/InstallerTest.o $
     build/obj/src/Audio/VehicleAudioEntity.o $
     build/obj/src/Audio/SoundEffects.o $
     build/obj/src/Installer/LcsInstaller.o $
+    build/obj/src/Installer/LcsWorldBank.o $
+    build/obj/src/Installer/LcsPlayerArchive.o $
+    build/obj/src/Installer/LcsHudConverter.o $
+    build/obj/src/Installer/LcsAnimationConverter.o $
+    build/obj/src/Installer/AnpBank.o $
+    build/obj/src/Installer/LcsMediaConverter.o $
+    build/obj/src/Installer/LcsModelArchive.o $
+    build/obj/src/Installer/PedSkin.o $
+    build/obj/src/Installer/RwSection.o $
+    build/obj/src/Installer/LcsModelDecoder.o $
+    build/obj/rw/liberty/storiesconv.o $
+    build/obj/rw/liberty/rsl.o $
+    build/obj/rw/liberty/rslconv.o $
+    build/obj/src/Installer/LcsTableConverter.o $
+    build/obj/src/Installer/LcsAudioConverter.o $
     build/obj/src/Cutscenes/CutsceneAssets.o $
     build/obj/src/Cutscenes/CutsceneData.o $
     build/obj/src/Core/FileMgr.o $
@@ -776,8 +950,37 @@ build build/check_assets.exe: link build/obj/tests/Integration/InstallerTest.o $
     build/obj/src/Installer/IsoReader.o $
     build/obj/src/Installer/ModelArchive.o $
     build/obj/src/Installer/DiscConversion.o $
+    build/obj/src/Installer/ViceScript.o $
+    build/obj/src/Installer/ViceGeometry.o $
+    build/obj/src/Installer/ViceLevel.o $
+    build/obj/src/Installer/ViceWorld.o $
+    build/obj/src/Installer/PackageTables.o $
+    build/obj/src/Installer/HandlingConverter.o $
+    build/obj/src/Installer/HostConverter.o $
+    build/obj/src/Installer/ImgArchive.o $
+    build/obj/src/Installer/BlockTexture.o $
+    build/obj/src/Installer/CastConverter.o $
+    build/obj/src/Installer/ScriptInventory.o $
     build/obj/src/Installer/Overrides.o $
     build/obj/src/Installer/PackageLocator.o $
+    build/obj/src/Installer/StoryArchive.o $
+    build/obj/src/Installer/LibertyVehicles.o $
+    build/obj/src/Installer/StorySlots.o $
+    build/obj/src/Installer/ViceBank.o $
+    build/obj/src/Installer/StoryLights.o $
+    build/obj/src/Installer/StoryPackage.o $
+    build/obj/src/Installer/VehicleRig.o $
+    build/obj/src/Installer/ViceSkin.o $
+    build/obj/src/Installer/ViceScenes.o $
+    build/obj/src/Installer/ViceFace.o $
+    build/obj/src/Installer/ViceAnimation.o $
+    build/obj/src/Installer/ViceActors.o $
+    build/obj/src/Installer/LeedsMesh.o $
+    build/obj/src/Installer/LibertyCollision.o $
+    build/obj/src/Installer/LibertyWorld.o $
+    build/obj/src/Installer/LibertyLevel.o $
+    build/obj/src/Installer/StoryNames.o $
+    build/obj/src/Installer/WorldArchive.o $
     build/obj/src/Streaming/ModelBindings.o $
     build/obj/src/Streaming/HandlingDataMgr.o $
     build/obj/src/Core/GameResources.o $
@@ -799,6 +1002,7 @@ build build/check_assets.exe: link build/obj/tests/Integration/InstallerTest.o $
     build/obj/src/Installer/BuildingConverter.o $
     build/obj/src/Installer/TimeCycleConverter.o $
     build/obj/src/Installer/VehicleConverter.o $
+    build/obj/vendor/BcnEncode.o $
     build/obj/vendor/puff.o $
     build/obj/src/Audio/Adpcm.o
   libs = -lbcrypt
@@ -865,6 +1069,24 @@ build build/headers/Audio/StoriesDecoder.h.ok: check_header src/Audio/StoriesDec
 build build/headers/Audio/ScriptSound.h.ok: check_header src/Audio/ScriptSound.h
 build build/headers/Core/FileMgr.h.ok: check_header src/Core/FileMgr.h
 build build/headers/Installer/PackageLocator.h.ok: check_header src/Installer/PackageLocator.h
+build build/headers/Installer/StoryArchive.h.ok: check_header src/Installer/StoryArchive.h
+build build/headers/Installer/LibertyVehicles.h.ok: check_header src/Installer/LibertyVehicles.h
+build build/headers/Installer/StorySlots.h.ok: check_header src/Installer/StorySlots.h
+build build/headers/Installer/ViceBank.h.ok: check_header src/Installer/ViceBank.h
+build build/headers/Installer/StoryLights.h.ok: check_header src/Installer/StoryLights.h
+build build/headers/Installer/StoryPackage.h.ok: check_header src/Installer/StoryPackage.h
+build build/headers/Installer/VehicleRig.h.ok: check_header src/Installer/VehicleRig.h
+build build/headers/Installer/ViceSkin.h.ok: check_header src/Installer/ViceSkin.h
+build build/headers/Installer/ViceScenes.h.ok: check_header src/Installer/ViceScenes.h
+build build/headers/Installer/ViceFace.h.ok: check_header src/Installer/ViceFace.h
+build build/headers/Installer/ViceAnimation.h.ok: check_header src/Installer/ViceAnimation.h
+build build/headers/Installer/ViceActors.h.ok: check_header src/Installer/ViceActors.h
+build build/headers/Installer/LeedsMesh.h.ok: check_header src/Installer/LeedsMesh.h
+build build/headers/Installer/LibertyCollision.h.ok: check_header src/Installer/LibertyCollision.h
+build build/headers/Installer/LibertyWorld.h.ok: check_header src/Installer/LibertyWorld.h
+build build/headers/Installer/LibertyLevel.h.ok: check_header src/Installer/LibertyLevel.h
+build build/headers/Installer/StoryNames.h.ok: check_header src/Installer/StoryNames.h
+build build/headers/Installer/WorldArchive.h.ok: check_header src/Installer/WorldArchive.h
 build build/headers/Streaming/ModelBindings.h.ok: check_header src/Streaming/ModelBindings.h
 build build/headers/Streaming/HandlingDataMgr.h.ok: check_header src/Streaming/HandlingDataMgr.h
 build build/headers/Core/GameResources.h.ok: check_header src/Core/GameResources.h
@@ -891,6 +1113,7 @@ build build/headers/Entities/Vehicle.h.ok: check_header src/Entities/Vehicle.h
 build build/headers/Entities/Weapon.h.ok: check_header src/Entities/Weapon.h
 build build/headers/Frontend/Frontend.h.ok: check_header src/Frontend/Frontend.h
 build build/headers/Frontend/LoadingScreen.h.ok: check_header src/Frontend/LoadingScreen.h
+build build/headers/Frontend/StoriesMessageScreen.h.ok: check_header src/Frontend/StoriesMessageScreen.h
 build build/headers/Frontend/DisplaySettings.h.ok: check_header src/Frontend/DisplaySettings.h
 build build/headers/Platform/SALF/Settings.h.ok: check_header src/Platform/SALF/Settings.h
 build build/headers/Frontend/SavePageInput.h.ok: check_header src/Frontend/SavePageInput.h
@@ -898,11 +1121,34 @@ build build/headers/Frontend/SavePages.h.ok: check_header src/Frontend/SavePages
 build build/headers/Installer/CutsceneConverter.h.ok: check_header src/Installer/CutsceneConverter.h
 build build/headers/Installer/Installer.h.ok: check_header src/Installer/Installer.h
 build build/headers/Installer/LcsInstaller.h.ok: check_header src/Installer/LcsInstaller.h
+build build/headers/Installer/LcsWorldBank.h.ok: check_header src/Installer/LcsWorldBank.h
+build build/headers/Installer/LcsPlayerArchive.h.ok: check_header src/Installer/LcsPlayerArchive.h
+build build/headers/Installer/LcsHudConverter.h.ok: check_header src/Installer/LcsHudConverter.h
+build build/headers/Installer/LcsAnimationConverter.h.ok: check_header src/Installer/LcsAnimationConverter.h
+build build/headers/Installer/AnpBank.h.ok: check_header src/Installer/AnpBank.h
+build build/headers/Installer/LcsMediaConverter.h.ok: check_header src/Installer/LcsMediaConverter.h
+build build/headers/Installer/LcsModelArchive.h.ok: check_header src/Installer/LcsModelArchive.h
+build build/headers/Installer/PedSkin.h.ok: check_header src/Installer/PedSkin.h
+build build/headers/Installer/RwSection.h.ok: check_header src/Installer/RwSection.h
+build build/headers/Installer/LcsModelDecoder.h.ok: check_header src/Installer/LcsModelDecoder.h
+build build/headers/Installer/LcsTableConverter.h.ok: check_header src/Installer/LcsTableConverter.h
+build build/headers/Installer/LcsAudioConverter.h.ok: check_header src/Installer/LcsAudioConverter.h
 build build/headers/Installer/TrafficConverter.h.ok: check_header src/Installer/TrafficConverter.h
 build build/headers/World/TrafficData.h.ok: check_header src/World/TrafficData.h
 build build/headers/Installer/ResourceImage.h.ok: check_header src/Installer/ResourceImage.h
 build build/headers/Installer/IsoReader.h.ok: check_header src/Installer/IsoReader.h
 build build/headers/Installer/DiscConversion.h.ok: check_header src/Installer/DiscConversion.h
+build build/headers/Installer/ViceScript.h.ok: check_header src/Installer/ViceScript.h
+build build/headers/Installer/ViceGeometry.h.ok: check_header src/Installer/ViceGeometry.h
+build build/headers/Installer/ViceLevel.h.ok: check_header src/Installer/ViceLevel.h
+build build/headers/Installer/ViceWorld.h.ok: check_header src/Installer/ViceWorld.h
+build build/headers/Installer/PackageTables.h.ok: check_header src/Installer/PackageTables.h
+build build/headers/Installer/HandlingConverter.h.ok: check_header src/Installer/HandlingConverter.h
+build build/headers/Installer/HostConverter.h.ok: check_header src/Installer/HostConverter.h
+build build/headers/Installer/ImgArchive.h.ok: check_header src/Installer/ImgArchive.h
+build build/headers/Installer/BlockTexture.h.ok: check_header src/Installer/BlockTexture.h
+build build/headers/Installer/CastConverter.h.ok: check_header src/Installer/CastConverter.h
+build build/headers/Installer/ScriptInventory.h.ok: check_header src/Installer/ScriptInventory.h
 build build/headers/Installer/ModelArchive.h.ok: check_header src/Installer/ModelArchive.h
 build build/headers/Installer/AnimationConverter.h.ok: check_header src/Installer/AnimationConverter.h
 build build/headers/Installer/MissionPack.h.ok: check_header src/Installer/MissionPack.h
@@ -926,6 +1172,8 @@ build build/headers/Platform/SA/Callbacks.h.ok: check_header src/Platform/SA/Cal
 build build/headers/Platform/SA/Clump.h.ok: check_header src/Platform/SA/Clump.h
 build build/headers/Platform/SA/CutsceneObject.h.ok: check_header src/Platform/SA/CutsceneObject.h
 build build/headers/Platform/SA/Host.h.ok: check_header src/Platform/SA/Host.h
+build build/headers/Platform/SA/CrashReport.h.ok: check_header src/Platform/SA/CrashReport.h
+build build/headers/Platform/SA/FileDialogCursor.h.ok: check_header src/Platform/SA/FileDialogCursor.h
 build build/headers/Audio/VehicleAudioEntity.h.ok: check_header src/Audio/VehicleAudioEntity.h
 build build/headers/Audio/SoundEffects.h.ok: check_header src/Audio/SoundEffects.h
 build build/headers/Platform/SA/VehicleAudio.h.ok: check_header src/Platform/SA/VehicleAudio.h
@@ -1017,6 +1265,24 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Audio/ScriptSound.h.ok $
     build/headers/Core/FileMgr.h.ok $
     build/headers/Installer/PackageLocator.h.ok $
+    build/headers/Installer/StoryArchive.h.ok $
+    build/headers/Installer/LibertyVehicles.h.ok $
+    build/headers/Installer/StorySlots.h.ok $
+    build/headers/Installer/ViceBank.h.ok $
+    build/headers/Installer/StoryLights.h.ok $
+    build/headers/Installer/StoryPackage.h.ok $
+    build/headers/Installer/VehicleRig.h.ok $
+    build/headers/Installer/ViceSkin.h.ok $
+    build/headers/Installer/ViceScenes.h.ok $
+    build/headers/Installer/ViceFace.h.ok $
+    build/headers/Installer/ViceAnimation.h.ok $
+    build/headers/Installer/ViceActors.h.ok $
+    build/headers/Installer/LeedsMesh.h.ok $
+    build/headers/Installer/LibertyCollision.h.ok $
+    build/headers/Installer/LibertyWorld.h.ok $
+    build/headers/Installer/LibertyLevel.h.ok $
+    build/headers/Installer/StoryNames.h.ok $
+    build/headers/Installer/WorldArchive.h.ok $
     build/headers/Streaming/ModelBindings.h.ok $
     build/headers/Streaming/HandlingDataMgr.h.ok $
     build/headers/Core/GameResources.h.ok $
@@ -1043,6 +1309,7 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Entities/Weapon.h.ok $
     build/headers/Frontend/Frontend.h.ok $
     build/headers/Frontend/LoadingScreen.h.ok $
+    build/headers/Frontend/StoriesMessageScreen.h.ok $
     build/headers/Frontend/DisplaySettings.h.ok $
     build/headers/Platform/SALF/Settings.h.ok $
     build/headers/Frontend/SavePageInput.h.ok $
@@ -1050,12 +1317,35 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Installer/CutsceneConverter.h.ok $
     build/headers/Installer/Installer.h.ok $
     build/headers/Installer/LcsInstaller.h.ok $
+    build/headers/Installer/LcsWorldBank.h.ok $
+    build/headers/Installer/LcsPlayerArchive.h.ok $
+    build/headers/Installer/LcsHudConverter.h.ok $
+    build/headers/Installer/LcsAnimationConverter.h.ok $
+    build/headers/Installer/AnpBank.h.ok $
+    build/headers/Installer/LcsMediaConverter.h.ok $
+    build/headers/Installer/LcsModelArchive.h.ok $
+    build/headers/Installer/PedSkin.h.ok $
+    build/headers/Installer/RwSection.h.ok $
+    build/headers/Installer/LcsModelDecoder.h.ok $
+    build/headers/Installer/LcsTableConverter.h.ok $
+    build/headers/Installer/LcsAudioConverter.h.ok $
     build/headers/Installer/TrafficConverter.h.ok $
     build/headers/World/TrafficData.h.ok $
     build/headers/Installer/ResourceImage.h.ok $
     build/headers/Installer/IsoReader.h.ok $
     build/headers/Installer/ModelArchive.h.ok $
     build/headers/Installer/DiscConversion.h.ok $
+    build/headers/Installer/ViceScript.h.ok $
+    build/headers/Installer/ViceGeometry.h.ok $
+    build/headers/Installer/ViceLevel.h.ok $
+    build/headers/Installer/ViceWorld.h.ok $
+    build/headers/Installer/PackageTables.h.ok $
+    build/headers/Installer/HandlingConverter.h.ok $
+    build/headers/Installer/HostConverter.h.ok $
+    build/headers/Installer/ImgArchive.h.ok $
+    build/headers/Installer/BlockTexture.h.ok $
+    build/headers/Installer/CastConverter.h.ok $
+    build/headers/Installer/ScriptInventory.h.ok $
     build/headers/Installer/AnimationConverter.h.ok $
     build/headers/Installer/MissionPack.h.ok $
     build/headers/Installer/OpcodeCatalog.h.ok $
@@ -1078,6 +1368,8 @@ build headers: phony build/headers/Animation/AnimBlendAssociation.h.ok $
     build/headers/Platform/SA/Clump.h.ok $
     build/headers/Platform/SA/CutsceneObject.h.ok $
     build/headers/Platform/SA/Host.h.ok $
+    build/headers/Platform/SA/CrashReport.h.ok $
+    build/headers/Platform/SA/FileDialogCursor.h.ok $
     build/headers/Audio/VehicleAudioEntity.h.ok $
     build/headers/Audio/SoundEffects.h.ok $
     build/headers/Platform/SA/VehicleAudio.h.ok $
@@ -1170,6 +1462,13 @@ rule compare_ifp
 
 build verify-ifp: compare_ifp
 
+rule compare_native
+  command = python -B -m tools.Validation.check_native_conversion
+  description = Compare native Stories converters with installed resources
+  pool = console
+
+build verify-native: compare_native build/check_assets.exe
+
 rule audit_animations
   command = python -B -m tools.Validation.check_animation_styles
   pool = console
@@ -1206,14 +1505,15 @@ rule track_progress
   pool = console
 build progress: track_progress stories scm build/save_test.exe build/check_assets.exe
 
-rule disc_worker
-  command = python -B -m tools.Build.disc_worker $out
-  description = Bundle Stories disc decoders and SA archive tools
-  depfile = $out.d
-  deps = gcc
-build build/StoriesInstaller.exe: disc_worker tools/Build/disc_worker.py tools/Installer/install_disc.py build/StoriesModel.exe build/StoriesModelLCS.exe build/scm.exe
-build build/StoriesMap.exe: disc_worker tools/Build/disc_worker.py tools/Installer/sa_package.py
-build all: phony stories modloader scm build/StoriesInstaller.exe
+build all: phony stories modloader scm
+rule package_player
+  command = python -B -m tools.Build.package_player $options
+  description = Assemble and verify the SASR player archive
+build build/release/SASR-Full.zip: package_player all SASR.ini docs/installation.md tools/Build/package_player.py
+build package: phony build/release/SASR-Full.zip
+build build/release/SASR-runtime.zip: package_player stories modloader SASR.ini docs/runtime-update.md tools/Build/package_player.py
+  options = --runtime-only
+build runtime-package: phony build/release/SASR-runtime.zip
 build install: verify all
   action = install
 rule check_lcs_assets

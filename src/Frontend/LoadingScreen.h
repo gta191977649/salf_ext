@@ -3,6 +3,7 @@
 #include "Core/GameResources.h"
 #include "Scripts/ScriptImage.h"
 #include "Renderer/TimeCycle.h"
+#include "Frontend/StoriesMessageScreen.h"
 #include <atomic>
 #include <memory>
 namespace stories::host::setup
@@ -14,7 +15,9 @@ namespace stories::host::setup
         Complete,
         Error,
         Cancelled,
-        Results
+        Results,
+        Checking,
+        Prompt
     };
     class CLoadingScreen
     {
@@ -25,6 +28,7 @@ namespace stories::host::setup
         Bytes m_Pixels;
         IDirect3DTexture9* m_pTexture = nullptr;
         void Release();
+        void DiscardCandidate();
         void Shutdown();
         void Backdrop(IDirect3DDevice9* dev, float w, float h);
         std::string m_Label;
@@ -40,6 +44,13 @@ namespace stories::host::setup
         bool m_bDiagnostic = false, m_bAudit = false;
         void RunLcsStartup();
         fs::path m_Root;
+        fs::path m_Source;
+        CStoriesMessageScreen m_Message;
+        bool m_bAcknowledged = false;
+        bool m_bRepair = false;
+        bool ProcessMessage();
+        bool Preflight();
+        void Continue(bool checked);
         std::unique_ptr<CGameResources> m_Candidate;
         void Update(std::string message, int value);
         void Begin(eStory story = eStory::VCS, bool consent = false);

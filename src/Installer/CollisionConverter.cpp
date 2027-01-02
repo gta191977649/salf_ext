@@ -168,6 +168,29 @@ namespace stories::install
         }
     } // namespace
 
+    Bytes ConvertStoriesWorldCollision(View data, u32 offset, const std::string& model, bool lcs)
+    {
+        Require(offset >= 32 && offset <= data.size() && data.size() - offset >= 96,
+                "Invalid Stories world collision");
+        if (!Word(data, offset + 48) && !(Word(data, offset + 52) & 65535))
+            return {};
+        auto result = ConvertCollision(data, offset, model, lcs);
+        // Preserve the intermediate material IDs of the signed-off world bank.
+        // ConvertWorldSurfaces applies the final SA adjustments during publication.
+        MapSurfaces(result,
+                    [](u8 value) -> u8
+                    {
+                        constexpr u8 materials[]{0,  1,  9,  24, 26, 89, 51, 45, 52, 50, 51, 51,
+                                                 52, 53, 52, 56, 55, 67, 33, 39, 42, 44, 43, 58,
+                                                 58, 41, 35, 58, 51, 0,  61, 0,  54, 30, 12};
+                        if (value == 0xab || value == 0xff)
+                            return 0;
+                        Require(value < std::size(materials), "Unknown Stories world material");
+                        return materials[value];
+                    });
+        return result;
+    }
+
     void ConvertWorldSurfaces(Bytes& records)
     {
         MapSurfaces(records, WorldSurface);

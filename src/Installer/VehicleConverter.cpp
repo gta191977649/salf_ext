@@ -161,6 +161,22 @@ namespace stories::install
         Require(bool(out), "Cannot publish LCS wheel table");
     }
 
+    Bytes ConvertTyreLimits(CISOReader& disc, bool lcs)
+    {
+        // The wheelbase uses the rubber row of the symmetric 6x6 GAME.DTZ table.
+        const auto game = disc.GameData();
+        const auto table = Word(game, lcs ? 172 : 176);
+        Require(table && table <= game.size() - 36 * sizeof(float), "Invalid PS2 surface table");
+        for (unsigned i = 0; i < 6; ++i)
+        {
+            const auto bits = Word(game, table + 4 * i);
+            const float grip = std::bit_cast<float>(bits);
+            Require(bits == Word(game, table + 24 * i) && std::isfinite(grip) && grip > 0.f,
+                    "Invalid PS2 tyre adhesion");
+        }
+        return Bytes(game.begin() + table, game.begin() + table + 24);
+    }
+
     Bytes ConvertVehiclePhysics(CISOReader& disc, bool lcs)
     {
         const auto game = disc.GameData();
@@ -316,6 +332,32 @@ namespace stories::install
         installer.Put("data/vehicles.ide", AsBytes(updated.str()));
     }
 
+    static size_t ActiveWeapons(View game)
+    {
+        // SLUS-21590 0x3324F4 installs the pair. 0x407120 uses its second table.
+        const auto pair = Word(game, 0xc0);
+        Require(pair && pair <= game.size() - 8, "bad weapon table pair");
+        const auto active = Word(game, pair + 4);
+        Require(active && active <= game.size() - 40 * 0x70, "bad weapon table");
+        return active;
+    }
+
+    Bytes ConvertViceWeaponFields(CISOReader& disc)
+    {
+        const auto game = disc.GameData();
+        const auto active = ActiveWeapons(game);
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        for (unsigned id = 0; id < 40; ++id)
+        {
+            // VCS puts flags first. Offset 108 is padding, unlike LCS.
+            const auto p = active + id * 0x70;
+            out << id << '\t' << i32(Word(game, p + 96)) << '\t' << i32(Word(game, p + 100))
+                << '\t' << Word(game, p) << '\n';
+        }
+        return AsBytes(out.str());
+    }
+
     static void ExtractConfig(CGameInstaller& installer, View game)
     {
         std::ostringstream weapons, handling, vehicles;
@@ -330,12 +372,7 @@ namespace stories::install
             Require(std::isfinite(value), "invalid VCS configuration value");
             return value;
         };
-        // The US loader at 0x3324F4 uses 0x407110 / 0x407120. The first
-        // pointer is a different weapon balance table.
-        const auto pair = Word(game, 0xc0);
-        Require(pair && pair <= game.size() - 8, "bad weapon table pair");
-        const auto active = Word(game, pair + 4);
-        Require(active && active <= game.size() - 40 * 0x70, "bad weapon table");
+        const auto active = ActiveWeapons(game);
         for (unsigned id = 0; id < 40; ++id)
         {
             const auto p = active + id * 0x70;

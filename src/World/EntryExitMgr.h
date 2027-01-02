@@ -26,7 +26,7 @@ namespace stories
         bool IsEntryExitActive(const Gate& g) const;
         uint64_t m_nScriptEntryUntil = 0, m_nEnteredGateAt = 0;
         const Gate* m_pPendingGate = nullptr;
-        void CheckScriptEntry(CVector target);
+        void CheckScriptEntry(CVector target, bool inside);
         void OnScriptPlacement(CVector p);
         const Gate* m_pLandingGate = nullptr;
         static bool Contains(const Gate& g, CVector p);

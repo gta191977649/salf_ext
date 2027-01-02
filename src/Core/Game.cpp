@@ -1,5 +1,6 @@
 #include "Core/GameResources.h"
 #include "Platform/SA/Addresses.h"
+#include "Platform/SA/Host.h"
 #include "Core/Game.h"
 #include "Debug/Probe.h"
 #include "Platform/SA/PedDamage.h"
@@ -140,6 +141,7 @@ namespace stories
 
     void CGame::InitialiseWorld(scm::eScriptMode mode)
     {
+        Require(host::InstallGunThreatFilter(), "Stories gun threat response");
         const auto* overrides = CGameResources::Active().m_Manifest.Find("DEBUG_DATA");
         m_View.Initialise(m_Image, m_Output, CFileMgr::Build, overrides ? overrides->absolute : "");
         m_Image.m_OnSegment = [this](u32 id, u32 offset, u32 size, const std::string& hash)
@@ -224,10 +226,10 @@ namespace stories
         constexpr const char* clouds[] = {"cloud1", "cloud2", "cloud3", "cloudhilit", "cloudmasked"};
         for (unsigned i = 0; i < std::size(clouds); ++i)
             m_Clouds.m_apRasters[i] = m_WaterRender.ParticleRaster(clouds[i]);
-        // Texture order in the SLUS-21590 particle table at 0x487780.
+        // SLUS-21590 at 0x487780 and SLUS-21423 at 0x392D80 spell the last entry "streek".
         constexpr const char* coronas[] = {
             "coronastar",          "corona",    "coronamoon",   "coronareflect",
-            "coronaheadlightline", "coronahex", "coronacircle", "coronaringa"};
+            "coronaheadlightline", "coronahex", "coronacircle", "coronaringa", "streek"};
         static_assert(std::size(coronas) == std::tuple_size_v<decltype(m_pWorld->m_apCoronaTextures)>);
         for (size_t i = 0; i < std::size(coronas); ++i)
             m_pWorld->m_apCoronaTextures[i] = m_WaterRender.ParticleTexture(coronas[i]);
@@ -310,7 +312,7 @@ namespace stories
         {
             if (!m_pScripts)
             {
-                Require(GetModuleHandleA("SALF.asi") != nullptr, "missing SALF");
+                Require(host::SupportsExtendedModels(), "incompatible engine layout");
                 auto opt = strstr(GetCommandLineA(), " -stories-office=");
                 if (opt && strstr(GetCommandLineA(), " -stories-probe"))
                 {

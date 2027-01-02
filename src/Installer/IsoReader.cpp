@@ -1,4 +1,5 @@
 #include "Installer/IsoReader.h"
+#include "Installer/Installer.h"
 #include "Scripts/ScriptImage.h"
 extern "C"
 {
@@ -84,25 +85,56 @@ namespace stories::install
     CISOReader::CISOReader(const fs::path& path, eStory story) : m_File(path, std::ios::binary), m_Story(story)
     {
         static_assert(sizeof(std::streamoff) >= 8);
-        Require(bool(m_File), "Cannot open ISO\n" + path.filename().string());
+        Require(bool(m_File), "Cannot open ISO");
         m_Length = fs::file_size(path);
         auto header = Read({16 * 2048, 2048});
         Require(NameAt(header, 0, 7) == "\1CD001\1" && header[128] == 0 && header[129] == 8,
                 "Expected ISO9660 PS2 disc");
         m_Root = ReadExtent(header, 156);
         auto cnf = Read(Find("SYSTEM.CNF"));
+        const auto config = NameAt(cnf, 0, cnf.size());
+        std::istringstream lines(config);
+        std::string version, boot;
+        for (std::string line; std::getline(lines, line);)
+        {
+            std::istringstream row(line);
+            std::string key, equals, value;
+            if (!(row >> key >> equals >> value) || equals != "=")
+                continue;
+            if (key == "VER")
+                version = value;
+            if (key == "BOOT2")
+                boot = value;
+        }
+        const bool liberty = story == eStory::LCS;
+        Require(version == (liberty ? "1.01" : "1.00") &&
+                    boot == (liberty ? "cdrom0:\\SLUS_214.23;1" : "cdrom0:\\SLUS_215.90;1"),
+                "Unsupported Stories PS2 disc revision");
         if (story == eStory::LCS)
         {
-            Require(m_Length == 4010016768ULL &&
-                        NameAt(cnf, 0, cnf.size()).find("SLUS_214.23") != std::string::npos,
-                    "Expected SLUS-21423 USA");
+            Require(m_Length == 4010016768ULL, "Expected SLUS-21423 USA");
             Require(Hash256(Read(Find("SLUS_214.23"))) ==
                         "65bc2ec3d8a1b9f8482fb7e69427f2539e7e7b49d9dd262bf31aa8aa54ec53b2",
                     "Unsupported SLUS-21423 version");
             return;
         }
-        Require(NameAt(cnf, 0, cnf.size()).find("SLUS_215.90") != std::string::npos, "Expected SLUS-21590 USA");
+        Require(m_Length == 4149182464ULL, "Expected SLUS-21590 USA");
         Require(Hash256(Read(Find("SLUS_215.90"))) == exeHash, "Unsupported SLUS-21590 version");
+    }
+
+    void CISOReader::VerifyImage(std::string_view hash, const std::function<void()>& poll)
+    {
+        Bytes chunk(2 * 1024 * 1024);
+        CDigest digest;
+        for (Size offset = 0; offset < m_Length;)
+        {
+            poll();
+            const auto bytes = static_cast<u32>(std::min<Size>(chunk.size(), m_Length - offset));
+            Fetch(offset, chunk.data(), bytes);
+            digest.Add(chunk.data(), bytes);
+            offset += bytes;
+        }
+        Require(digest.Finish() == hash, "Wrong or damaged Stories disc");
     }
 
     void CISOReader::Fetch(Size offset, u8* data, u32 bytes)
@@ -121,6 +153,44 @@ namespace stories::install
     }
 
     tDiscExtent CISOReader::Find(const std::string& path)
+    {
+        return Locate(path, false);
+    }
+
+    std::vector<std::pair<std::string, tDiscExtent>> CISOReader::Members(const std::string& folder)
+    {
+        const auto dir = Locate(folder, true);
+        Require(dir.size && dir.size <= 1024 * 1024, "Invalid ISO directory size");
+        const auto block = Read(dir);
+        std::vector<std::pair<std::string, tDiscExtent>> files;
+        for (size_t p = 0; p < block.size();)
+        {
+            const auto size = block[p];
+            if (!size)
+            {
+                p = (p / 2048 + 1) * 2048;
+                continue;
+            }
+            Require(size >= 34 && size <= block.size() - p && 33 + block[p + 32] <= size,
+                    "Bad ISO directory entry");
+            if (!(block[p + 25] & 2))
+            {
+                auto name = NameAt(block, p + 33, block[p + 32]);
+                name = name.substr(0, name.find(';'));
+                const auto ext = ReadExtent(block, p);
+                Require(!(block[p + 25] & 128) && !name.empty() && name.find("..") == std::string::npos &&
+                            name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") ==
+                                std::string::npos &&
+                            ext.at <= m_Length && ext.size <= m_Length - ext.at,
+                        "Bad ISO member");
+                files.emplace_back(name, ext);
+            }
+            p += size;
+        }
+        return files;
+    }
+
+    tDiscExtent CISOReader::Locate(const std::string& path, bool directory)
     {
         auto ext = m_Root;
         size_t start = 0;
@@ -142,7 +212,8 @@ namespace stories::install
                 auto name = NameAt(block, i + 33, block[i + 32]);
                 if (name.substr(0, name.find(';')) == part)
                 {
-                    Require(bool(block[i + 25] & 2) == (stop != std::string::npos) && !(block[i + 25] & 128),
+                    Require(bool(block[i + 25] & 2) == (directory || stop != std::string::npos) &&
+                                !(block[i + 25] & 128),
                             "unexpected ISO record");
                     ext = ReadExtent(block, i);
                     Require(ext.at <= m_Length && ext.size <= m_Length - ext.at, "bad ISO file range");
@@ -178,10 +249,10 @@ namespace stories::install
         return out;
     }
 
-    Bytes MissionDigests(View src)
+    Bytes MissionDigests(View src, eStory story)
     {
         // Preserve the eight-byte header. Offsets in the table are relative to the payload.
-        const auto& profile = GetStoryProfile(eStory::VCS);
+        const auto& profile = GetStoryProfile(story);
         Require(src.size() == profile.size, "truncated SCM");
         auto layout = scm::ReadLayout(src, profile);
         auto code = src.subspan(8);
@@ -264,12 +335,26 @@ namespace stories::install
             main[k] = v;
         if (lengths)
             lengths->clear();
-        const Text keys = {{"VEEE", "F / ENTER"},  {"VEACC", "W"},     {"VEBRK", "S"},    {"SWIMD", "W A S D"},
-                           {"PEDSPRINT", "SPACE"}, {"VECRS", "[ / ]"}, {"VEHB", "S"},     {"VELL", "Q"},
-                           {"VELR", "E"},          {"VEWEP", "LMB"},   {"VEWEI", "W / S"},
-                           {"FLUP", "NUM 8 / DEL"}, {"FLDN", "NUM 2 / END"},
-                           {"AMMOV", "LEFT / RIGHT"}, {"AMBUY", "SPACE"}, {"AMEXI", "ENTER"}, {"ANS", "TAB"},
-                           {"TGSUB", "2 / NUM +"}, {"VEHN", "H / CAPS LOCK"}, {"VEWEA", "MOUSE"}};
+        const Text keys = {{"VEEE", "F / ENTER"},
+                           {"VEACC", "W"},
+                           {"VEBRK", "S"},
+                           {"SWIMD", "W A S D"},
+                           {"PEDSPRINT", "SPACE"},
+                           {"VECRS", "[ / ]"},
+                           {"VEHB", "S"},
+                           {"VELL", "Q"},
+                           {"VELR", "E"},
+                           {"VEWEP", "LMB"},
+                           {"VEWEI", "W / S"},
+                           {"FLUP", "NUM 8 / DEL"},
+                           {"FLDN", "NUM 2 / END"},
+                           {"AMMOV", "LEFT / RIGHT"},
+                           {"AMBUY", "SPACE"},
+                           {"AMEXI", "ENTER"},
+                           {"ANS", "TAB"},
+                           {"TGSUB", "2 / NUM +"},
+                           {"VEHN", "H / CAPS LOCK"},
+                           {"VEWEA", "MOUSE"}};
         std::string out;
         for (auto& [k, v] : main)
         {

@@ -7,6 +7,21 @@ namespace stories
         return m_Cars.Contains(h) && sa.ExecuteCommand(sa::COMMAND_DOES_VEHICLE_EXIST, h);
     }
 
+    int CVehicle::GetPassenger(int handle, int seat)
+    {
+        using namespace sa::addr;
+        // SA US 1.0 0432 passes even an empty slot to the ped pool at 0x489EEB.
+        // VCS 029A returns -1 before requesting a reference for an empty seat.
+        constexpr unsigned seats = (VehiclePassengerCount - VehiclePassengers) / sizeof(void*);
+        if (unsigned(seat) >= seats)
+            return -1;
+        const auto* car = reinterpret_cast<const u8*(__cdecl*)(int)>(GetVehicle)(handle);
+        if (!car)
+            return -1;
+        const auto* ped = reinterpret_cast<const u8* const*>(car + VehiclePassengers)[seat];
+        return ped ? reinterpret_cast<int(__cdecl*)(const void*)>(GetPedReference)(ped) : -1;
+    }
+
     int CVehicle::ConsumeDamageVehicle(sa::CScriptEngine& engine, int handle) const
     {
         using namespace sa::addr;

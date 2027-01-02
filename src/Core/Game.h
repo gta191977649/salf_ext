@@ -79,6 +79,7 @@ namespace stories
         std::map<int, CVector> m_TestContacts;
         uint64_t m_nNextContact = 0;
         int m_nCutsceneSkips = 0;
+        unsigned m_nTestSkipFrame = 180;
         int m_nTestVehicle = -1;
         bool m_bEnterTestVehicle = false;
         bool m_bTestHose = false, m_bTestAirFire = false;

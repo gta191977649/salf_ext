@@ -1,0 +1,14 @@
+#include <windows.h>
+
+101 DIALOGEX 0, 0, 378, 255
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOPMOST
+CAPTION "SASR - Game crash"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "The game cannot continue. Copy the report before closing the game.", -1, 10, 9, 358, 12
+    EDITTEXT 1001, 10, 25, 358, 194, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL
+    DEFPUSHBUTTON "&Copy Report", 1002, 10, 227, 80, 19
+    PUSHBUTTON "&Open Folder", 1003, 96, 227, 80, 19
+    PUSHBUTTON "Close &Game", IDCANCEL, 288, 227, 80, 19
+END

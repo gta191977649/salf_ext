@@ -523,7 +523,7 @@ namespace stories
                                               sa::tScriptOutput{0}, sa::tScriptOutput{1}, sa::tScriptOutput{2});
                 if (m_ScriptEngine.GetResult() == type && m_ModelInfo.WeaponSource(m_Player.m_nActor, type, slot) == a[1].AsInt())
                 {
-                    m_ScriptEngine.ExecuteCommand(sa::COMMAND_SET_CURRENT_CHAR_WEAPON, m_Player.m_nActor, type);
+                    CWeapon::SetCurrent(m_ScriptEngine, m_Player.m_nActor, type);
                     break;
                 }
             }

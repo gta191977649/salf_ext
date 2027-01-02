@@ -64,9 +64,11 @@ SLUS-21423 initializes the Trails setting at `0x3D0E50` to 1 and restores it fro
 
 On the observed SLUS-21423 gameplay path, the camera raster for `0x192F78` was null. `0x1941B8` instead reaches `0x194178` and `0x1D17D8`. The latter reverses the earlier tint inversion at `0x1B930C` before the additive draw. At `0x3D0E60` the emulator reported displacement 0.188 and strength 64. The three white samples use FIX 32. The final tinted sample uses FIX 128.
 
-SLUS-21423 sets a 640 by 448 viewport in `0x100120`. The exponent at `0x3D0E68` is 9, so `0x1D17D8` draws the camera copy into a 512 by 512 texture. The scene and final composite retain the host resolution. With the LCS timecycle, the PC shader averages a grid of bilinear samples per copy texel before GS modulation when the source exceeds 640 columns or 512 rows. This reduces shimmer from skipped thin lines in the tint pass.
+SLUS-21423 sets a 640 by 448 viewport in `0x100120`. The exponent at `0x3D0E68` is 9, so `0x1D17D8` draws the camera copy into a 512 by 512 texture. Native-resolution LCS and all VCS sessions keep this copy.
 
-When playing LCS above 640 columns or 448 rows, Blur reads all three displaced samples directly from the full-resolution scene before tinting. The standard LCS offset stays at 0.188 output pixels per axis. The shader retains the white sprite modulation and blend weights. Native-resolution LCS and all VCS sessions keep sampling the camera copy for Blur. The GPU test checks one-pixel lines on both axes and the independent Trails and Blur controls at 1280 by 720 and 1920 by 1080.
+When playing LCS above 640 columns or 448 rows, the renderer skips the 512 by 512 pass. The PS2 tint uses the original scene pixel at the output resolution, with the same GS white sprite modulation and byte rounding. Blur takes its three displaced samples from the same unmodified scene. The standard LCS offset stays at 0.188 output pixels per axis. Trails still blends full-resolution frame history separately.
+
+The GPU test checks 720p, 1080p, 1440p and 2160p after device resets. With Blur off and a red tint byte of 64, a one-pixel grey line at RGB 128 must produce RGB (159, 128, 128) and leave adjacent black pixels black. The test covers horizontal and vertical lines, the independent Trails and Blur controls, and the one-pixel limit on Blur displacement.
 
 SLUS-21423 calls the camera filter at `0x1941D8` and the display-buffer blend at `0x1941F8` before testing Trails at `0x194218`. The blend at `0x272348` reads the display buffer through `0x2D9A90` and halves the alpha byte. Assigning this blend to Trails and disabling softening by default in LCS are PC control choices.
 

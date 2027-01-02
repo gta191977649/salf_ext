@@ -17,9 +17,11 @@ namespace stories
         }
     } // namespace
 
-    bool CPedLighting::Prepare(tLights& lights, std::size_t extraCount)
+    bool CPedLighting::Prepare(tLights& lights, std::size_t extraCount, eStory story, float contact,
+                               const Colour& brightness)
     {
-        if (extraCount > lights.m_Extra.size() || !IsValidColour(lights.m_Ambient) ||
+        if (!std::isfinite(contact) || contact < 0.f || !IsValidColour(brightness) ||
+            extraCount > lights.m_Extra.size() || !IsValidColour(lights.m_Ambient) ||
             !IsValidColour(lights.m_Directional))
             return false;
 
@@ -43,15 +45,18 @@ namespace stories
                 lights.m_Extra[i][c] = rank < 3 ? LightByte(lights.m_Extra[i][c] * .5f) / 256.f : 0.f;
         }
 
-        // SkyGfx-VCS ObjectLighting: truncate before the 1.6 object ambient gain.
-        // Fold material/510 and GS texture/128 into the native normalized light.
-        // SA already applies 255/256 to its frame directional light.
+        // SA scales the frame lights by surface brightness before adding the
+        // display offset. Keep the independent shadow and local light terms.
+        const float surface = .95f * contact + .05f;
         for (int c = 0; c < 3; ++c)
         {
-            const int ambient = LightByte(lights.m_Ambient[c]);
-            lights.m_Ambient[c] = std::min(255, ambient * 8 / 5) / 256.f;
+            // SLUS-21423 0x184E68 and SLUS-21590 0x1A70B0 truncate before gain.
+            const int ambient = LightByte((lights.m_Ambient[c] - brightness[c]) / surface);
+            const int scaled = story == eStory::LCS ? ambient * 2 : ambient * 8 / 5;
+            lights.m_Ambient[c] = std::min(255, scaled) / 256.f + brightness[c];
+            // SA already applies 255/256 to its frame directional light.
             lights.m_Directional[c] =
-                std::min(255, int(std::clamp(lights.m_Directional[c], 0.f, 1.f) * 256.f)) / 256.f;
+                std::min(255, int(std::clamp(lights.m_Directional[c] / surface, 0.f, 1.f) * 256.f)) / 256.f;
         }
         return true;
     }

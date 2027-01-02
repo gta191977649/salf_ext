@@ -4,16 +4,27 @@
 namespace stories
 {
     // SA 1.0 US x86 association fields used by the hierarchy playback API.
+    struct tAnimBlendNode
+    {
+        float theta, invSinTheta;
+        std::int16_t current, previous;
+        float remaining;
+        void* sequence;
+        void* association;
+    };
+    static_assert(sizeof(tAnimBlendNode) == 0x18 && offsetof(tAnimBlendNode, sequence) == 0x10);
+
     struct tAssociationState
     {
-        std::byte header[0xe];
+        std::byte header[0xc];
+        std::uint16_t nodeCount;
         std::int16_t group;
-        std::byte nodes[4];
+        tAnimBlendNode* nodes;
         void* hierarchy;
         float amount, delta, time, speed, step;
         std::uint16_t id, flags;
     };
-    static_assert(offsetof(tAssociationState, hierarchy) == 0x14);
+    static_assert(offsetof(tAssociationState, nodes) == 0x10 && offsetof(tAssociationState, hierarchy) == 0x14);
     static_assert(offsetof(tAssociationState, delta) == 0x1c);
     static_assert(offsetof(tAssociationState, flags) == 0x2e);
 

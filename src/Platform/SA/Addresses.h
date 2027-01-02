@@ -65,6 +65,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t OpenThisGarage = 0x447D50, CloseThisGarage = 0x447D70;
     inline constexpr std::uintptr_t AddMessageQueue = 0x69F0B0, ClearThisPrint = 0x69EA30;
     inline constexpr std::uintptr_t ChangeGarageType = 0x4476D0;
+    inline constexpr std::uintptr_t ChangeGarageTypeUS = 0x1561690;
     inline constexpr std::uintptr_t StoreGarageCars = 0x449900;
     inline constexpr std::uintptr_t StoreOnSave = 0x44A1EA;
     inline constexpr std::uintptr_t StoreOnClose = 0x44BE44;
@@ -166,7 +167,8 @@ namespace stories::sa::addr
     inline constexpr unsigned WeaponTotalAmmo = 12, DetonatorSlot = 12;
     inline constexpr int WeaponDetonator = 40;
     inline constexpr unsigned PoolFlags = 4, PoolCapacity = 8;
-    inline constexpr unsigned PedWeaponModel = 0x740;
+    inline constexpr int ModelCellphone = 330;
+    inline constexpr unsigned PedWeaponObject = 0x4F4, PedWeaponModel = 0x740;
     inline constexpr unsigned PedWeapons = 0x5A0, PedSavedWeapon = 0x70C, PedActiveWeaponSlot = 0x718;
     inline constexpr std::uintptr_t SetPedPositionInCar = 0x5DF910;
     // US 1.0 CVehicle and CAutomobile member offsets.
@@ -174,6 +176,7 @@ namespace stories::sa::addr
     inline constexpr unsigned VehicleType = 0x590;
     inline constexpr unsigned VehicleHandling = 0x384, HandlingMass = 4, HandlingTurnMass = 12;
     inline constexpr unsigned DamageManager = 0x5A0;
+    inline constexpr unsigned AutomobileDoorStatus = DamageManager + 9;
     inline constexpr std::uintptr_t GetPlaneGunsPosition = 0x6D4290, FirePlaneGuns = 0x6D4D30;
     inline constexpr std::uintptr_t ApplyVehicleDamage = 0x6C24B0;
     inline constexpr std::uintptr_t PopBootUsingPhysics = 0x6A44D0;
@@ -195,7 +198,7 @@ namespace stories::sa::addr
     inline constexpr unsigned HandlingSuspension = 0xAC;
     inline constexpr std::uintptr_t CarsGeneratedAroundCamera = 0x9690C1;
     inline constexpr unsigned HandlingMonetaryValue = 0xD8;
-    inline constexpr unsigned VehiclePassengerCount = 0x484;
+    inline constexpr unsigned VehiclePassengers = 0x464, VehiclePassengerCount = 0x484;
     inline constexpr std::uintptr_t ApplyMoveForce = 0x5429F0, ApplyTurnForce = 0x542A50;
     inline constexpr unsigned BoatFlags = 0x5AC, BoatHandling = 0x5F8, BoatFxBuoyancyForce = 0x630;
     inline constexpr unsigned HandlingCentre = 0x14, HandlingSubmerged = 0x20, HandlingBuoyancy = 0x24;
@@ -207,6 +210,8 @@ namespace stories::sa::addr
     inline constexpr unsigned AutomobileFrontHeight = 0x898, AutomobileRearHeight = 0x89C;
     inline constexpr unsigned AutomobileWheelRotation = 0x828;
     inline constexpr unsigned AutomobileWheelStates = 0x968;
+    inline constexpr unsigned AutomobileWheelTimers = 0x7F4, AutomobileContactCount = 0x960;
+    inline constexpr uintptr_t ProcessCarWheelPair = 0x6A4EC0;
     inline constexpr std::uintptr_t GetVehicle = 0x54FFF0;
     inline constexpr std::uintptr_t GetBoundCentre = 0x534290;
     inline constexpr std::uintptr_t EnsureCollisionInMemory = 0x410AD0, SetCollisionRequired = 0x4104E0;
@@ -241,6 +246,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t SwitchToNewScreen = 0x573680;
     inline constexpr std::uintptr_t ProcessMenuOptions = 0x576FE0;
     inline constexpr std::uintptr_t FrontEndStartCall = 0x577273;
+    inline constexpr std::uintptr_t MenuHeadingText = 0x579688, MenuEntryText = 0x579D73;
     inline constexpr std::uintptr_t DrawStandardMenus = 0x5794A0;
     inline constexpr std::uintptr_t ProcessMenu = 0x57B440;
     inline constexpr std::uintptr_t ProcessUserInput = 0x57B480;
@@ -280,6 +286,8 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t FontDetails = 0xC71A60;
     inline constexpr unsigned FontDetailsSize = 0x40;
     inline constexpr std::uintptr_t SetCentreSize = 0x7194E0, GetCharacterSize = 0x719750;
+    inline constexpr std::uintptr_t SetDropShadowPosition = 0x719570, GetStringWidth = 0x71A0E0;
+    inline constexpr unsigned MouseSprite = 0xF8 + 23 * 4;
     inline constexpr std::uintptr_t SetFontScale = 0x719380;
     inline constexpr std::uintptr_t SetFontColor = 0x719430;
     inline constexpr std::uintptr_t SetFontStyle = 0x719490;
@@ -339,6 +347,9 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t MissionTotal = 0xB79000 + (148 - 120) * 4, ProgressTotal = 0xB79380 + 4;
     inline constexpr std::uintptr_t StatMessageCount = 0xB794D0;
     inline constexpr std::uintptr_t MaximumWantedLevel = 0x8CDEE4, MaximumChaosLevel = 0x8CDEE8;
+    inline constexpr std::uintptr_t FindPlayerWanted = 0x56E230, LawEnforcerCars = 0x969098;
+    inline constexpr unsigned WantedPursuit = 0x18, WantedRoadBlockChance = 0x1C, WantedFlags = 0x1E, WantedLevel = 0x2C;
+    inline constexpr unsigned WantedCops = 0x1F4, WantedCopCapacity = 10;
     inline constexpr std::uintptr_t ScriptParams = 0xA43C78, CommandsExecuted = 0xA447F4;
     inline constexpr std::uintptr_t TakeCameraControl = 0x50C7C0;
     inline constexpr std::uintptr_t CameraProcess = 0x52B730, GameCameraCall = 0x53C104;
@@ -437,6 +448,7 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t SaveDates = 0xC16138;
     inline constexpr std::uintptr_t SaveNames = 0xC16368;
     inline constexpr std::uintptr_t SlotStates = 0xC16EBC;
+    inline constexpr std::uintptr_t PlatformGlobals = 0xC17054; // RsGlobal.ps, SA 1.0 US
     inline constexpr std::uintptr_t ScreenWidth = 0xC17044;
     inline constexpr std::uintptr_t ScreenHeight = 0xC17048;
     inline constexpr std::uintptr_t TheText = 0xC1B340;
@@ -513,6 +525,9 @@ namespace stories::sa::addr
     inline constexpr std::uintptr_t GangInfo = 0xC091F0;
     inline constexpr std::uintptr_t GangAttackWithCops = 0xC091E0;
     inline constexpr std::uintptr_t SetZoneName = 0x588BB0;
+    inline constexpr std::uintptr_t ProcessPlaceNameCall = 0x5720A5, ProcessPlaceName = 0x571F20;
+    inline constexpr std::uintptr_t FindPlayerCoors = 0x56E010;
+    inline constexpr std::uintptr_t HudZoneState = 0xBAA930, HudZoneToPrint = 0xBAB1D0, HudLastZone = 0xBAB1D4;
     inline constexpr std::uintptr_t AmbientPlaneStatus = 0xC1CADC, GeneratedHelis = 0xC1C964;
     inline constexpr std::uintptr_t PedTypes = 0xC0BBE8;
     inline constexpr unsigned PedAnimGroup = 0x4D4, PedHate = 0x4F0;
@@ -558,6 +573,10 @@ namespace stories::sa::addr
     inline constexpr unsigned PhysicalMass = 0x8C, PhysicalTurnMass = 0x90, PhysicalAirResistance = 0x98;
     inline constexpr unsigned PedIntelligence = 0x47C, IntelligenceStuckState = 0x272;
     inline constexpr unsigned IntelligenceTaskManager = 0x04;
+    inline constexpr unsigned IntelligenceEventGroup = 0x68, GunAimedAtSize = 0x18;
+    inline constexpr std::uintptr_t ConstructGunAimedAt = 0x4B0700, DestroyGunAimedAt = 0x4B07B0;
+    inline constexpr std::uintptr_t GunAimedAtAffectsPed = 0x4B4EE0, AddPedEvent = 0x4AB420;
+    inline constexpr std::uintptr_t HasScriptCommandOfTaskType = 0x4AB840;
     inline constexpr unsigned TaskPrimaryNonTemp = 2, TaskPrimaryMain = 3;
     inline constexpr std::uintptr_t FindActiveTaskByType = 0x681740;
     inline constexpr int TaskEnterCarAsDriver = 701;
@@ -574,6 +593,7 @@ namespace stories::sa::addr
     inline constexpr int TaskGoToPoint = 900, TaskGoToPointFine = 926;
     inline constexpr unsigned GoToTargetPoint = 0xC;
     inline constexpr int TaskKillPedOnFoot = 1000, TaskGangDriveBy = 1022;
+    inline constexpr int TaskDestroyCar = 1003, TaskGunControl = 1020;
     inline constexpr unsigned DriveByNextCommand = 0xF;
     inline constexpr unsigned DriveByLastCommand = 0x10, DriveByShots = 0x11, DriveByTimer = 0x16;
     inline constexpr unsigned DriveByAnimId = 0x24, DriveByAnim = 0x2C, DriveByTarget = 0x34;

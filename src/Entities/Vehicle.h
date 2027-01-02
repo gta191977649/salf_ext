@@ -42,6 +42,7 @@ namespace stories
         std::map<int, int> m_LastCollision;
         std::map<int, int> m_HealthLimits;
         bool IsValid(sa::CScriptEngine& sa, int h) const;
+        static int GetPassenger(int handle, int seat);
         int ConsumeDamageVehicle(sa::CScriptEngine& engine, int handle) const;
         bool StartCruise(CWorld& world, int handle);
         void Process(CWorld& world, unsigned dt);

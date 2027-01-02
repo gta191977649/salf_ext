@@ -1,6 +1,14 @@
 #include "Installer/LcsInstaller.h"
-#include "Installer/BuildingConverter.h"
-#include "Installer/DiscConversion.h"
+#include "Installer/LcsModelArchive.h"
+#include "Installer/LcsWorldBank.h"
+#include "Installer/LcsHudConverter.h"
+#include "Installer/HostConverter.h"
+#include "Installer/LcsPlayerArchive.h"
+#include "Installer/LcsAnimationConverter.h"
+#include "Installer/LcsMediaConverter.h"
+#include "Installer/LcsAudioConverter.h"
+#include "Installer/LcsTableConverter.h"
+#include "Installer/LibertyWorld.h"
 #include "Installer/RuntimeFiles.h"
 #include "Installer/VehicleConverter.h"
 #include "Installer/SoundBank.h"
@@ -28,20 +36,36 @@ namespace stories::install
             const bool runtime14 = digest == "85c8e3f62a9fa5abc6f3aceab5b75d25c8e93f7be105539b7cfe345765399551";
             const bool runtime15 = digest == "2629f579408f0b4bff9a832bc101c314920255eeee0035b6ae3dca73e50bf656";
             const bool runtime16 = digest == "0438d606fd5b935f415502f37ffc23a5f8d41d148025fa48f54d60d7232c2cec";
-            const bool current = digest == "a4e9363a20f6022c2af13bea749f39f3cc49439845a4c5d0209dbf58a663ddb4";
-            Require(current || (allowPrevious &&
-                                (runtime11 || runtime12 || runtime13 || runtime14 || runtime15 || runtime16)),
+            const bool previous = digest == "a4e9363a20f6022c2af13bea749f39f3cc49439845a4c5d0209dbf58a663ddb4";
+            const bool current = digest == "9772201c903a597c4e53a0126360ca09a7c525cc39d088df9924a51b6b03e7bb";
+            Require(current || (allowPrevious && (runtime11 || runtime12 || runtime13 || runtime14 || runtime15 ||
+                                                  runtime16 || previous)),
                     "LCS inventory does not match this converter: " + digest);
             std::istringstream input(std::string(bytes.begin(), bytes.end()));
             std::string line;
             Require(std::getline(input, line) && line == LcsRevision, "Outdated LCS installation");
             std::vector<tOutput> files;
             std::set<std::string> found;
-            const std::set<std::string> groups{
-                "tables", "models2", "world", "animation", "textures", "audio",
-                runtime11 ? "runtime11" : runtime12 ? "runtime12" : runtime13 ? "runtime13" :
-                    runtime14 ? "runtime14" : runtime15 ? "runtime15" : runtime16 ? "runtime16" : "runtime17",
-                current ? "host11" : runtime16 ? "host10" : runtime15 ? "host9" : "host8", "pcm", "particles", "radar"};
+            const std::set<std::string> groups{"tables",
+                                               "models2",
+                                               "world",
+                                               "animation",
+                                               "textures",
+                                               "audio",
+                                               runtime11   ? "runtime11"
+                                               : runtime12 ? "runtime12"
+                                               : runtime13 ? "runtime13"
+                                               : runtime14 ? "runtime14"
+                                               : runtime15 ? "runtime15"
+                                               : runtime16 ? "runtime16"
+                                                           : "runtime17",
+                                               (current || previous) ? "host11"
+                                               : runtime16           ? "host10"
+                                               : runtime15           ? "host9"
+                                                                     : "host8",
+                                               "pcm",
+                                               "particles",
+                                               "radar"};
             while (std::getline(input, line))
             {
                 std::istringstream row(line);
@@ -67,21 +91,23 @@ namespace stories::install
                     name = HandlingConfig;
                 files.push_back(std::move(entry));
             }
-            for (auto file : {"data/main.scm",      "data/script/missions.sha256",
-                              "data/object.dat",   "data/city.dat",      "models/gta3.img",
-                              "models/gta3.dir",    "data/maps/city.col",
-                              "anim/blocks.tsv",    "anim/cuts.img",
-                              "audio/streams.tsv",  "text/english.gxt",
-                              "txd/fonts.txd",      "data/timecyc.dat",
-                              "data/water.dat",     "data/paths/roads.dat",
-                              "data/paths/ped.dat", "data/paths/pedgrp.dat", "audio/sfx/pcm.tsv", "audio/sfx/speech.tsv",
-                              "data/map.zon",       "data/info.zon",
-                              "data/radar.tsv",     "models/radar.img",
-                              "data/lcsicons.tsv",  "models/lcsicons.txd",
-                              "data/lcworld.dat",   "data/maps/lcworld.ide",
-                              "models/lcworld.img", "models/lcparticle.txd",
-                              "txd/loadsc0.txd",    "txd/loadsc1.txd",
-                              "txd/loadsc2.txd",    "txd/loadsc3.txd"})
+            for (auto file : {"data/main.scm",         "data/script/missions.sha256",
+                              "data/object.dat",       "data/city.dat",
+                              "models/gta3.img",       "models/gta3.dir",
+                              "data/maps/city.col",    "anim/blocks.tsv",
+                              "anim/cuts.img",         "audio/streams.tsv",
+                              "text/english.gxt",      "txd/fonts.txd",
+                              "data/timecyc.dat",      "data/water.dat",
+                              "data/paths/roads.dat",  "data/paths/ped.dat",
+                              "data/paths/pedgrp.dat", "audio/sfx/pcm.tsv",
+                              "audio/sfx/speech.tsv",  "data/map.zon",
+                              "data/info.zon",         "data/radar.tsv",
+                              "models/radar.img",      "data/lcsicons.tsv",
+                              "models/lcsicons.txd",   "data/lcworld.dat",
+                              "data/maps/lcworld.ide", "models/lcworld.img",
+                              "models/lcparticle.txd", "txd/loadsc0.txd",
+                              "txd/loadsc1.txd",       "txd/loadsc2.txd",
+                              "txd/loadsc3.txd"})
                 Require(found.contains(file), std::string("Missing LCS asset ") + file);
             return files;
         }
@@ -221,6 +247,11 @@ namespace stories::install
         fs::last_write_time(root / Receipt, fs::file_time_type::clock::now(), error);
     }
 
+    bool LcsReady(CGameInstaller& installer)
+    {
+        return Installed(installer);
+    }
+
     void InstallLcs(CGameInstaller& task, bool verifyOnly)
     {
         const auto root = fs::absolute(task.m_Root);
@@ -244,76 +275,114 @@ namespace stories::install
         Safe(source);
         Require(fs::is_regular_file(source), std::string("Place this ISO in update\\gtalcs\n") + LcsDiscName);
         CISOReader disc(source, eStory::LCS);
+        disc.VerifyImage(LibertyImageHash, [&] { task.Report("Checking LCS US PS2 ISO"); });
         disc.GameData();
         const auto& profile = GetStoryProfile(eStory::LCS);
         Require(Hash256(disc.Read(disc.Find(profile.script))) == profile.digest, "Unexpected LCS MAIN.SCM");
-        const auto tool = host / "scripts/StoriesInstaller.exe";
         task.m_Work = root / ".install" / LcsRevision;
         auto decoder = task.m_Work / "decoder";
         Directories(root.parent_path(), decoder.lexically_relative(root.parent_path()));
         for (const auto& entry : fs::recursive_directory_iterator(decoder))
             Safe(entry.path());
-        fs::remove(decoder / "status");
-        task.m_Total = 100;
+        // Put counts bytes. Keep a byte budget until the region decoder reports percentages.
+        constexpr Size MiB = 1ULL << 20;
+        task.m_Total = 1024 * MiB;
         task.m_Done = 0;
         task.Report("Reading the Liberty City Stories disc");
-        {
-            const auto pairs = ExtractLibertyLods(disc);
-            std::ofstream output(decoder / "lod-pairs.txt", std::ios::binary);
-            output.write(reinterpret_cast<const char*>(pairs.data()), pairs.size());
-            output.close();
-            Require(output.good() && !pairs.empty(), "Cannot prepare LCS sector LODs");
-        }
-        auto args = L"\"" + tool.wstring() + L"\" --lcs-assets \"" + source.wstring() + L"\" \"" +
-                    decoder.wstring() + L"\"";
-        RunDiscWorker(tool, decoder, args,
-                      [&]
-                      {
-                          // The worker publishes a complete sample with an atomic rename.
-                          // Allow replacement even while this handle is open on Windows.
-                          const auto sample = CreateFileW((decoder / "status").c_str(), GENERIC_READ,
-                                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-                          if (sample == INVALID_HANDLE_VALUE)
-                              return;
-                          char bytes[128];
-                          DWORD size = 0;
-                          const bool ok = ReadFile(sample, bytes, sizeof bytes, &size, nullptr);
-                          CloseHandle(sample);
-                          if (!ok || !size || size == sizeof bytes)
-                              return;
-                          std::istringstream status(std::string(bytes, size));
-                          unsigned percent;
-                          std::string label;
-                          if (status >> percent && percent <= 78 && std::getline(status >> std::ws, label) &&
-                              label.size() < 80)
-                          {
-                              task.m_Done = percent;
-                              task.Report(label);
-                              if (percent >= 4)
-                                  ShowSplash(task, decoder / "textures");
-                          }
-                          else
-                              task.Report("Reading LCS resources");
-                      });
-
+        CLcsMediaConverter media(disc, decoder, [&] { task.Report("Converting LCS textures"); });
+        media.Textures();
         ShowSplash(task, decoder / "textures");
-        // Reserve the interval from 78% through 80% for the native PCM conversion.
-        task.m_Total = 50ULL * 256 * 1024 * 1024;
+        Directories(decoder, "models2");
+        task.m_Done = 2 * task.m_Total / 100;
+        auto pose =
+            CLcsModelArchive::Convert(disc, decoder / "models2", [&] { task.Report("Converting LCS models"); });
+        task.m_Done = 18 * task.m_Total / 100;
+        const auto animation = CLcsAnimationConverter(disc, task, std::move(pose)).Convert();
+        CLcsHudConverter hud(disc, [&] { task.Report("Converting LCS radar and effects"); });
+        const auto mediaRows = hud.Convert(task);
+        task.Report("Converting LCS collision banks and entities");
+        CLcsWorldBank(disc, decoder / "physics").Convert();
+        task.m_Total = 100;
+        task.m_Done = 30;
+        ConvertLibertyWorld(disc, decoder, decoder / "models2",
+                            [&](unsigned percent, const std::string& label)
+                            {
+                                task.m_Done = percent;
+                                task.Report(label);
+                            });
+        // Reserve 10% for staging the native audio, PCM and table banks.
+        task.m_Total = 12800 * MiB;
         task.m_Done = task.m_Total * 78 / 100;
-        auto receipt = SmallFile(decoder / "files.lst");
+        // Inventory order follows the original installation receipt, independently
+        // of the order in which the converter stages run.
+        const auto output = decoder / "host11";
+        Directories(decoder, "host11");
+        task.Report("Building LCS streaming directories");
+        CHostConverter(host, output).Liberty(decoder / "runtime17/data/lcworld.dat");
+        CLcsPlayerArchive::Convert(host, decoder / "models2", output,
+                                   [&] { task.Report("Binding LCS pedestrians"); });
+        auto groups = mediaRows;
+        for (const std::string group : {"host11", "models2", "textures", "world", "runtime17"})
+        {
+            const auto base = decoder / group;
+            for (const auto& file : fs::recursive_directory_iterator(base))
+            {
+                Safe(file.path());
+                if (file.is_directory())
+                    continue;
+                const auto name = file.path().lexically_relative(base).generic_string();
+                // Earlier interrupted installs can contain the private PS2 radar bank.
+                if (group == "world" && (name == "models/radar.img" || name == "data/radar.tsv"))
+                    continue;
+                if (group == "models2" && name == "player.dff")
+                    continue; // Old staging directories may still have the private bind mesh.
+                const auto size = file.file_size();
+                Require(size && size <= UINT32_MAX && file.is_regular_file() &&
+                            fs::hard_link_count(file.path()) == 1,
+                        "Invalid LCS converter output");
+                std::ifstream stream(file.path(), std::ios::binary);
+                CDigest digest;
+                for (Size offset = 0; offset < size;)
+                {
+                    task.Report("Checking LCS " + group);
+                    const u32 count = std::min<Size>(size - offset, task.m_Buffer.size());
+                    Require(bool(stream.read(reinterpret_cast<char*>(task.m_Buffer.data()), count)),
+                            "Short LCS resource");
+                    digest.Add(task.m_Buffer.data(), count);
+                    offset += count;
+                }
+                groups[group].emplace(name, group + " " + digest.Finish() + " " + std::to_string(size) + " " +
+                                                name + "\n");
+            }
+        }
+        const auto collect = [&](const std::string& group)
+        {
+            std::string rows;
+            for (const auto& [name, row] : groups.at(group))
+                rows += row;
+            return rows;
+        };
+        const auto tables = CLcsTableConverter(disc, task).Convert();
+        const auto audio = CLcsAudioConverter(disc, task).Convert();
         const auto pcm = ConvertLcsSoundBanks(disc, &task);
-        receipt.insert(receipt.end(), pcm.begin(), pcm.end());
+        const auto receipt =
+            AsBytes(std::string(LcsRevision) + "\n" + tables + collect("models2") + collect("world") +
+                    collect("radar") + animation + collect("textures") + collect("particles") + audio +
+                    collect("runtime17") + collect("host11") + std::string(pcm.begin(), pcm.end()));
+        const auto audit = decoder / "candidate.lst";
+        Safe(audit);
+        std::ofstream(audit, std::ios::binary)
+            .write(reinterpret_cast<const char*>(receipt.data()), receipt.size());
         const auto files = ReadInventory(receipt);
         task.m_Total = receipt.size();
         for (const auto& file : files)
-            if (file.group != "pcm")
+            if (!task.m_Expected.contains(file.name))
                 task.m_Total += file.size;
-        task.m_Done = task.m_Total * 4;
+        task.m_Done = task.m_Total * 88 / 12;
         task.m_Total += task.m_Done;
         for (const auto& file : files)
         {
-            if (file.group == "pcm")
+            if (task.m_Expected.contains(file.name))
                 continue;
             const auto path =
                 decoder / file.group / (file.name == HandlingConfig ? "data/handling.tsv" : file.name);

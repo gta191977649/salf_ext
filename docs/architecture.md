@@ -8,7 +8,7 @@ Run commands in PowerShell from `D:\dev\salf_ext`. The launcher checks this path
 
 | Input | Configured location or requirement |
 |---|---|
-| Ninja and Python | Ninja 1.10 or later and Python 3 on PATH. Asset conversion also uses NumPy, Pillow, and FFmpeg. |
+| Ninja and Python | Ninja 1.10 or later and Python 3 on PATH. Offline reference checks can also use NumPy, Pillow, and FFmpeg. |
 | LLVM-MinGW | Set `bin` in [build.ninja](../build.ninja) to the directory containing the i686 Clang drivers. The development machine uses `D:\Game\vcs_recomp\build\build-tools\llvm-mingw-20261020-ucrt-x86_64\bin`. |
 | Dear ImGui | `gui` points to `D:\dev\roadwars_godot\platform\godot\third_party\imgui`. Keep the license path in [tasks.py](../tools/Build/tasks.py) in sync when changing it. |
 | Console | [imgui-console](../vendor/imgui-console) is based on upstream commit `7840945b5a20ea9f4e83f98d1ad3d9379aede3ed` and retains its MIT license. |
@@ -52,7 +52,9 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | plugin/main.cpp | [Main.cpp](../src/Main.cpp), [Game.cpp](../src/Core/Game.cpp) | Host entry points. CGame manages scripts, the world, and debug state for one session. |
 | Game identity | [Story.h](../src/Core/Story.h), [Game/VCS](../src/Game/VCS), [Game/LCS](../src/Game/LCS) | Each game owns its release profile, source opcode enum and format bindings. |
 | Shared dispatch | [ScriptFormat.cpp](../src/Scripts/ScriptFormat.cpp), [CommandsShared.cpp](../src/Scripts/CommandsShared.cpp) | Resolve source commands before reading operands. Route verified operations to one implementation across games. |
-| LCS installation | [LcsInstaller.cpp](../src/Installer/LcsInstaller.cpp), [lcs_package.py](../tools/Installer/lcs_package.py) | The ASI reads the disc, runs the packaged converter, decodes PCM banks and publishes verified files. Subsequent starts share the VCS directory watch and installation stamp checks. |
+| LCS installation | [LcsInstaller.cpp](../src/Installer/LcsInstaller.cpp), [LcsWorldBank.cpp](../src/Installer/LcsWorldBank.cpp), [LcsAnimationConverter.cpp](../src/Installer/LcsAnimationConverter.cpp), [LcsHudConverter.cpp](../src/Installer/LcsHudConverter.cpp) | The ASI verifies the disc and builds tables, collision records, entity matrices, models, skins, texture dictionaries, radar, motion banks and audio. [LibertyWorld.cpp](../src/Installer/LibertyWorld.cpp) builds the regional meshes and SA streaming cells. |
+| VCS installation | [DiscConversion.cpp](../src/Installer/DiscConversion.cpp), [CastConverter.cpp](../src/Installer/CastConverter.cpp), [ScriptInventory.cpp](../src/Installer/ScriptInventory.cpp) | The ASI inventories original SCM instructions and converts the cutscene models and texture dictionaries. [ViceActors.cpp](../src/Installer/ViceActors.cpp) binds models to SA skeletons, retargets motion and facial tracks and assembles the world and scene archives. |
+| SA publication | [HostConverter.cpp](../src/Installer/HostConverter.cpp), [PackageTables.cpp](../src/Installer/PackageTables.cpp), [PackageLocator.cpp](../src/Installer/PackageLocator.cpp) | The ASI builds the host directories, title load lists, handling and radio files. [StoryPackage.cpp](../src/Installer/StoryPackage.cpp) resolves world aliases and [StorySlots.cpp](../src/Installer/StorySlots.cpp) allocates model slots. [WorldArchive.cpp](../src/Installer/WorldArchive.cpp) streams the final world archive, combines VCS collision blocks, updates weapon keys and copies LCS held-weapon clumps. The ASI applies final vehicle adjustments, hashes the resulting files and verifies the published package. |
 | SA player rules | [PlayerRules.cpp](../src/Platform/SA/PlayerRules.cpp) | After the SA MPACK bootstrap terminates, suppress scheduled native SCM threads and CJ's hunger, training and stat UI for both Stories games. Preserve the individual SA opcode bridge, health, stamina use, breath, NPC skill settings and original title callbacks. |
 | Story startup | [CGame](../src/Core/Game.cpp), [CWorld](../src/World/World.cpp) | SALF activates MPACK4 or MPACK5 after verification. Both titles create one world and run the original resident script through the same scheduler. [ScriptDiagnostic.cpp](../src/Frontend/ScriptDiagnostic.cpp) owns the isolated frontend test. |
 | World services | [PathFind.cpp](../src/World/PathFind.cpp), [TheZones.cpp](../src/World/TheZones.cpp), [Building.cpp](../src/World/Building.cpp) | Import each title's path tables into a common graph. Apply zone, road and visibility commands against world state. Indexed LCS overlays use the same building pool as other placements. |
@@ -65,7 +67,7 @@ The layout follows the local `D:\dev\VCSPC\VCS PC` reference. Use `C` for classe
 | bridge/radio.hpp, climate.hpp | [RadioTrackManager.cpp](../src/Audio/RadioTrackManager.cpp), [Audio.cpp](../src/Audio/Audio.cpp), [Weather.cpp](../src/Renderer/Weather.cpp) | [SA radio integration](radio.md), dialogue, and CTimeCycle weather sampling. |
 | VCS world rendering | [CustomBuildingRenderer.cpp](../src/Renderer/CustomBuildingRenderer.cpp), [CarFXRenderer.cpp](../src/Renderer/CarFXRenderer.cpp), [shaders](../src/Shader) | [Buildings, vehicles, water, player lighting and map coronas](world-rendering.md) |
 | VCS post effects | [PostEffects.cpp](../src/Renderer/PostEffects.cpp), [PostEffects.hlsl](../src/Shader/PostEffects.hlsl) | [GS radiosity, colour, trails and GPU tests](post-effects.md) |
-| plugin/setup.hpp, slot_pages.inl | [Frontend.cpp](../src/Frontend/Frontend.cpp), [SavePages.cpp](../src/Frontend/SavePages.cpp), [LoadingScreen.cpp](../src/Frontend/LoadingScreen.cpp) | Menus, CMenuManager save pages, and installation progress. SALF draws the slots. |
+| plugin/setup.hpp, slot_pages.inl | [Frontend.cpp](../src/Frontend/Frontend.cpp), [SavePages.cpp](../src/Frontend/SavePages.cpp), [LoadingScreen.cpp](../src/Frontend/LoadingScreen.cpp) | Menus, CMenuManager save pages, and installation progress. SALF draws the slots. [StoriesMessageScreen.cpp](../src/Frontend/StoriesMessageScreen.cpp) handles missing or invalid discs and the per-process acknowledgement before loading. |
 | save.hpp, plugin/save_game.inl | [PcSave.cpp](../src/SaveGame/PcSave.cpp), [GenericGameStorage.cpp](../src/SaveGame/GenericGameStorage.cpp), [GameStorage.cpp](../src/SaveGame/GameStorage.cpp) | Save encoding, file transactions, and player restoration. |
 | install/*.hpp | [Installer.cpp](../src/Installer/Installer.cpp), [IsoReader.cpp](../src/Installer/IsoReader.cpp), [Overrides.cpp](../src/Installer/Overrides.cpp) | CGameInstaller handles installation, verification, and recovery. CISOReader reads the disc. Overrides resolve separately. |
 | plugin/live.hpp, console.hpp | [DebugMenu.cpp](../src/Debug/DebugMenu.cpp), [Console.cpp](../src/Debug/Console.cpp) | F10 and T share one imgui-console registry and completion logic. F10 also hosts SCM Opcodes and the [SCM Debugger](scm-debugger.md). [ScriptDebugger.cpp](../src/Debug/ScriptDebugger.cpp) observes decoded instructions, actual engine calls and handle ownership. [ScriptDebuggerView.cpp](../src/Debug/ScriptDebuggerView.cpp) presents the selected thread, history and watches. [FrameCounter.cpp](../src/Debug/FrameCounter.cpp) draws coordinates, FPS, weather and interior ID. |
@@ -83,6 +85,26 @@ See [Stories element bindings](elements.md) for source identities, extended mode
 3. [Addresses.h](../src/Platform/SA/Addresses.h) and [Offsets.h](../src/Platform/SALF/Offsets.h) centralize SA addresses and SALF save page offsets. Platform adapters validate individual call sites.
 4. Scripts register vehicles, pedestrians, objects, markers, spheres, and fires under an owner. Restarting a mission allocates a new owner. Nested workers inherit the mission owner. Cleanup releases only that owner's handles. Mission numbers identify traces and tests and do not control handler availability.
 
+## World and device lifetime
+
+`EndStorySession` handles script restarts, confirmed world changes and process exit.
+Cancellation discards the staged candidate without unmounting the current world.
+World destruction runs before removing the active manifest and vehicle bindings.
+A script restart retains its IPLs. A full switch snapshots outgoing TXDs after the
+world releases its references and retires unused dictionaries after the new pool starts.
+Exit joins the loader before world destruction and releases borrowed PCM storage
+after native audio shutdown.
+
+In SA 1.0 US, `D3DResourceSystem::Init` at `0x730830` creates a mixed texture
+buffer at slot zero during RenderWare startup. `CGame::Shutdown` calls
+`D3DResourceSystem::Shutdown` at `0x53CAEC`. It releases cached objects and
+clears the slot count while leaving the arrays allocated. SALF reloads the
+world on the same device. With a zero count, small textures can enter slot zero
+before the next typed buffer setup at `0x730C3F` overwrites its array.
+`CTxdStore` preserves the initialized slot count across the native clear for
+Stories transitions. RenderWare's `CancelBuffering` at `0x730900` retains
+ownership of the final array deletion.
+
 ## Traffic and population
 
 [TrafficConverter](../src/Installer/TrafficConverter.cpp) resolves the original US resource image
@@ -94,6 +116,18 @@ to read the installed node lists, edges, pedestrian groups and native lane recor
 [CTraffic](../src/Platform/SA/Traffic.cpp) mounts them in ThePaths and configures SA population
 groups. SA handles ambient entities, steering and pedestrian tasks. See [Traffic validation](traffic.md) for the table layout, test modes
 and outstanding differences from the PS2 simulation.
+
+## District names
+
+During a Stories session, the place-name call in SA's `CUserDisplay::Process`
+uses the current player or vehicle position and the active title's navigation
+boxes. [CTheZones](../src/World/TheZones.cpp) reads these from VCS `INFO_ZONE`
+or LCS `NAV_ZONE`. It excludes population records and follows the SA 1.0 US
+selection rule at `0x572360` by minimizing width plus depth among containing
+boxes. Equal GXT names share stable storage across mission text reloads.
+SA's `CHud::SetZoneName` and `CHud::DrawAreaName` handle the lower-right
+label, its fade and its priority relative to vehicle names. Explicit VCS
+`SET_AREA_NAME` labels take precedence over automatic exterior updates.
 
 ## VCS vehicle and weapon configuration
 
@@ -165,9 +199,9 @@ evidence. Preserve its original record number even when omitting it from PCM.
 | --- | --- |
 | 0 | Common effects, weapons, impact materials, driving loops and weather |
 | 2 | Ped speech, including the LCS mission keys in SLUS-21423 at file offset `0x28F418` |
-| 3 and 61–66 | Menu and footsteps in `.install/source/surfaces-v3.dat` |
-| 4–35 | Vehicle banks, including unused entries and title-specific aircraft |
-| 40–60 | Building and club recordings. Directory presence alone does not establish world emitter playback. |
+| 3 and 61Ã¢â‚¬â€œ66 | Menu and footsteps in `.install/source/surfaces-v3.dat` |
+| 4Ã¢â‚¬â€œ35 | Vehicle banks, including unused entries and title-specific aircraft |
+| 40Ã¢â‚¬â€œ60 | Building and club recordings. Directory presence alone does not establish world emitter playback. |
 | 67 | VCS mission recordings keyed by `AUDIO/M_LOOKUP.BIN` |
 
 [SoundEffects.cpp](../src/Audio/SoundEffects.cpp) translates US SA events.
@@ -183,10 +217,10 @@ sample without inheriting its loop point.
 For vehicle contacts, SA US `0x506EB0` supplies a mass-normalized impulse.
 The adapter reconstructs contact mass from the body and contact normal.
 SLUS-21590 `0x3127E0` and SLUS-21423 `0x2B46D0` scale car impacts over
-6–50 impulse units. Below a ratio of 0.6 the panel family replaces the
+6Ã¢â‚¬â€œ50 impulse units. Below a ratio of 0.6 the panel family replaces the
 body family. Start the PS2 transient at frame zero. Scrapes use the larger
 of the squared relative linear and angular speeds. The two dispatchers
-above use different hard-surface ranges (10–20 kHz in VCS and 10–13 kHz
+above use different hard-surface ranges (10Ã¢â‚¬â€œ20 kHz in VCS and 10Ã¢â‚¬â€œ13 kHz
 in LCS). SA still owns spatial mixing, pair tracking and voice release.
 `STORIES_CONTACT_TEST=1` exercises the collision entry point in the title
 switch probe. Use `STORIES_SFX_AUDIT=1` to compare the requested rates
@@ -228,7 +262,7 @@ at `0x50781E`, leaving the stop state machine and actual weapon events active.
 SA weather also requests city and wind beds at `0x50539E`, `0x505482`
 and `0x505509`. Skip these three requests independently of rain and thunder.
 The mounted `AUDIO` directory supplies `CITY`, `WATER` and `SAWMILL` from
-`CDSTREAM.IRX` entries 9–11 for VCS and 10–12 for LCS. Area selection and
+`CDSTREAM.IRX` entries 9Ã¢â‚¬â€œ11 for VCS and 10Ã¢â‚¬â€œ12 for LCS. Area selection and
 volume come from SLUS-21590 `0x18A248`/`0x18A538` and SLUS-21423
 `0x168C70`/`0x168F48`. Water visibility is approximated with SA's camera
 distance and the 90-unit radius in reLCS `cMusicManager::SetUpCorrectAmbienceTrack`.
@@ -266,11 +300,10 @@ uses streamed disc assets and resident data to build `models/gta3.img` and
 and two exclusions in `.install/roster.tsv`. Missing index files are regenerated
 from the ISO. The legacy attachment repair path is restricted to isolated tests.
 
-The [disc worker](../tools/Installer/install_disc.py) builds the map and scene
-archives in the installation workspace. [Model bindings](../tools/Installer/models.py)
-retain the SA vehicle and weapon lookup names while selecting the converted PS2
-DFF and TXD entries. The host IMG indices exclude replaced models. The worker
-uses the player mesh from the current conversion to resolve scene skeletons.
+[ViceWorld.cpp](../src/Installer/ViceWorld.cpp) and [ViceScenes.cpp](../src/Installer/ViceScenes.cpp)
+build the map and scene archives in a private workspace. The actor converter uses the
+current player mesh for scene skeletons. Publication resolves SA and Stories model
+registrations together before activating the title manifest.
 
 See [Disc conversion and verification](iso-conversion.md) for the player path, sandbox
 commands and remaining dependencies. `ninja verify-first-install` checks the complete
@@ -284,8 +317,8 @@ Use `ninja verify-ifp` or `python -B -m tools.Validation.check_ifp --iso "path-t
 | Asset | Conversion and playback | Recorded coverage |
 |---|---|---|
 | `anim/ped.ifp` | [roster.py](../tools/Assets/roster.py) exports ANP3 and replaces matching names. DLCManager redirects animation reads while VCS is active. | All 294 SA slots keep their order. 24 match fresh PS2 conversions. The remaining 270 retain SA data, including vehicle entry, exit, and weapon actions. |
-| `models/baxter.img` â†’ `vcposes.ifp` | [cast.py](../tools/Assets/cast.py) extracts mission poses with group, ID, and flags. [CommandsAudio.cpp](../src/Scripts/CommandsAudio.cpp) checks the block and calls SA's `BlendAnimation`. | All 12 bindings were checked. `jaw_test` uses only jaw tag 8. |
-| `models/baxter.img` â†’ `vcoffice.ifp` | [sandbox.py](../tools/Build/sandbox.py) selects tracks for JERA1 from the cast cache and DFF skeletons. CCutsceneMgr synchronizes SA playback to audio. | Three 32-bone sets cover `csplr`, `csjerry`, and `cs_swivchair`. Scene transforms and FAC1 facial weights load separately. |
+| `models/baxter.img` ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ `vcposes.ifp` | [cast.py](../tools/Assets/cast.py) extracts mission poses with group, ID, and flags. [CommandsAudio.cpp](../src/Scripts/CommandsAudio.cpp) checks the block and calls SA's `BlendAnimation`. | All 12 bindings were checked. `jaw_test` uses only jaw tag 8. |
+| `models/baxter.img` ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ `vcoffice.ifp` | [sandbox.py](../tools/Build/sandbox.py) selects tracks for JERA1 from the cast cache and DFF skeletons. CCutsceneMgr synchronizes SA playback to audio. | Three 32-bone sets cover `csplr`, `csjerry`, and `cs_swivchair`. Scene transforms and FAC1 facial weights load separately. |
 | `anim/cuts.img` | [CutsceneData.cpp](../src/Cutscenes/CutsceneData.cpp) checks camera samples, subtitles, and clip names. | JERA1 has seven objects, 8,413 camera samples, and 34 subtitle cues. Only a subset of objects uses skeletal animation. |
 
 Of 28 converted movement clips, `jog_maleb`, `skate_skate_idle`, `skate_skate_run`, and `skate_skate_sprint` have no matching SA slot. File checks alone cannot establish pose, speech, or gameplay fidelity.

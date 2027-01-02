@@ -58,9 +58,9 @@ namespace stories::host
             texture = original;
         }
 
-        extern "C" __attribute__((used, regparm(1))) void StoriesReflectionSprite(
-            const u8* fade, CVector pos, float width, float height, u8 red, u8 green, u8 blue, int16_t intensity,
-            float reciprocal, u8 alpha)
+        extern "C" __attribute__((used, regparm(1))) void
+        StoriesReflectionSprite(const u8* fade, CVector pos, float width, float height, u8 red, u8 green, u8 blue,
+                                int16_t intensity, float reciprocal, u8 alpha)
         {
             // SLUS-21423 multiplies RGB by faded intensity / 255 and submits 255. Apply
             // that factor to the sprite intensity to preserve SA's existing distance terms.
@@ -99,8 +99,8 @@ namespace stories::host
                 return processLights(entity);
 
             const auto& time = game->m_pWorld->m_Weather.m_Current;
-            tLightPass pass{time[28], time[29], game->m_pWorld->m_apCoronaTextures[0],
-                            game->m_pWorld->m_pExplosionShadow, {}};
+            tLightPass pass{
+                time[28], time[29], game->m_pWorld->m_apCoronaTextures[0], game->m_pWorld->m_pExplosionShadow, {}};
             const auto item = static_cast<const u8*>(entity);
             if (game->m_pWorld->IsVcs() && game->m_pWorld->m_nArea && item[sa::addr::EntityAreaOffset])
                 pass.room = item;
@@ -141,7 +141,8 @@ namespace stories::host
                     p = *reinterpret_cast<const CVector*>(item + SimplePosition) +
                         CVector{c * p.x - s * p.y, s * p.x + c * p.y, p.z};
                 }
-                effect.coronaSize = std::min(effect.coronaSize, .04f * (p - CCoronas::CameraPosition()).GetLength());
+                effect.coronaSize =
+                    std::min(effect.coronaSize, .04f * (p - CCoronas::CameraPosition()).GetLength());
             }
             if (lcsSelected)
             {
@@ -192,6 +193,19 @@ namespace stories::host
                     green = CEntityLights::ShadowChannel(effect.green, effect.shadowStrength);
                     blue = CEntityLights::ShadowChannel(effect.blue, effect.shadowStrength);
                 }
+            }
+            // SA and both Stories archives reference shad_exp for additive
+            // light projections. After a world change the DFF may be read
+            // before the particle TXD. Prefer any resolved mod texture.
+            if (!texture && type == 2)
+            {
+                const auto& game = Current();
+                if ((selected || lcsSelected) && game && game->m_pWorld)
+                    texture = game->m_pWorld->m_pExplosionShadow;
+                if (!texture)
+                    texture = *reinterpret_cast<void**>(0xC403F4); // gpShadowExplosionTex
+                if (!texture)
+                    return false;
             }
             return storeShadow(id, type, texture, position, frontX, frontY, sideX, sideY, intensity, red, green,
                                blue, zDistance, scale, distance, temporary, up);

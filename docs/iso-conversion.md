@@ -2,18 +2,26 @@
 
 ## Installation boundary
 
-Place the US PS2 image (SLUS-21590) at
-`update\gtavcs\Grand Theft Auto - Vice City Stories (USA).iso` under the game root.
-Keep the original filename. Select **Vice City Stories** in SALF. The ASI opens this
-file read-only. If it is missing, the menu shows the folder and filename on separate
-lines. All package paths below are relative to `update\gtavcs`. The current SA
-adapter runs only in the development sandbox.
+Select **Vice City Stories** in the game. SASR checks installed resources first.
+For a clean installation, put the US PS2 ISO v1.00 (SLUS-21590) in
+`update\gtavcs` or use **[ Browse ]**. The selection triggers verification
+immediately and is discarded when the request ends. The ASI reads the original
+disc in place. All package paths below are relative to `update\gtavcs`.
 
-SASR starts the packaged decoder at `scripts\StoriesInstaller.exe` when it
-needs to generate runtime files. Players need the image, a supported SA
-installation, the plugin and its decoder. The decoder includes its own Python
-runtime, the Win32 model converter, the script scanner and the symbol tables.
-It uses a private staging directory and does not require an existing VCS pack.
+All conversion and publication runs inside `SASR.asi` on an installation thread.
+The C++ classes under `src/Installer` read the original script inventory, PS2 world,
+model archives, skeletons and motion banks. The build embeds the upstream name
+and resource link tables. Players need no Python installation, unpacked game
+assets or separate converter.
+
+`CStoryPackage` resolves names and stages the title manifest. `CStorySlots`
+reserves the host model IDs and relocates conflicts together with their IDE, IPL
+and script binding references. `CWorldArchive` streams the final IMG files.
+The installer finalizes collision surfaces and wheel dimensions before hashing
+the staged files. Verified installations can be reused without the ISO.
+
+Build the player archive with `ninja package`. See [installation](installation.md)
+for supported discs, host versions and repair instructions.
 
 | Input | Native output and reader |
 | --- | --- |
@@ -26,7 +34,7 @@ It uses a private staging directory and does not require an existing VCS pack.
 | Traffic and population | [`data/paths/traffic.dat`](traffic.md) holds the graph, lane metadata, zone distributions, model profiles and limits. The installer keeps the existing text exports for compatibility. |
 | Water level table | `data/water.dat` uses SA processed quads. The converter joins adjacent cells and extends the sea to the SA boundary only when all source edges agree. |
 | Weapon and vehicle sounds | `audio/sfx/VCS` contains 369 mono PCM samples in an SA sound bank. `data/vehaudio.dat` binds the 111 vehicle records to their engine, horn and siren settings. |
-| Scene and sound banks | `anim/cuts.img`, `anim/cuts.dir`, dialogue WAVs, stream files and audio indices. The worker builds 48 actor sets and retargets motion to the generated skeletons. |
+| Scene and sound banks | `anim/cuts.img`, `anim/cuts.dir`, dialogue WAVs, stream files and audio indices. The native converter builds 48 actor sets and retargets motion to the generated skeletons. |
 | Island and interior LVZ/IMG pairs | `models/city.img`, `data/maps` and `data/object.dat` contain streamable meshes, collision, placements, swap tables and store furniture. |
 | PS2 entity, marker and script tables | The scanner reads the unmodified resident code. Shop registrations select the matching swap state and door marker. `data/maps/enex.tsv` contains paired entrances. |
 | Scripted and scene objects | `models/baxter.img`, `models/story.img`, `data/objects.tsv`, `data/cutscenes.tsv`, `.install/retarget` and `text/lines.tsv` bind actors, poses, props and dialogue. |
@@ -40,7 +48,7 @@ records. The index covers 654 streamed models, 102 extras, 823 texture dictionar
 16 collision banks and 87 animation blocks. The 23 sectors at 23064 lack a directory
 binding. The installer records their digest without assigning a model ID.
 
-The worker checks pool occupancy and model references against g3DTZ's PS2
+The native converter checks pool occupancy and model references against g3DTZ's PS2
 `Pools.h`, `Entities.h` and `extractIPLs.cpp`. The build also uses local
 `mta_map_tools` and `MTA-VCS/tools` decoder modules for streams, skeletal
 conversion and PC output. Only code and symbol tables from these trees are
@@ -85,12 +93,32 @@ external directory. Active model overlays have their own list under `.mods/`.
 These checks establish structural consistency. The world, skeletons, material bindings
 and actual gameplay require separate validation.
 
+## Shared converter checks
+
+Run `ninja verify-native` on a prepared sandbox with both US images and installed
+reference files. The check builds fresh outputs under a temporary directory in
+`build/sandbox`. It decodes VCS models and cast resources before converting
+LCS in the same process. It also decodes the VCS cast in a separate process
+and compares all 69 mesh and texture pairs. Each VCS actor and LCS model
+gets a private RW_NULL texture dictionary so earlier names and masks cannot
+affect the result.
+
+The check compares 101 LCS files against the signed-off inventory,
+counts the seven wheel assets and compares seven VCS host files and five
+package tables. The table references include VCS boat profiles and radio
+directories that older sandbox installs can lack. This check does not run
+the in-game installer or verify animation playback.
+
+The LCS installer checks the candidate receipt against the release digest
+before publication. On failure, compare `decoder/candidate.lst` under the
+private LCS staging directory to the verified `.install/lcs.lst`. A matching
+file count alone is insufficient. Compare the group, relative path, size,
+digest and ordering of each row. The native converter accepts the previous verified inventory for unchanged installations.
+
 ## Reproducible checks
 
 Run these commands from the project root. The sandbox and the LLVM-MinGW
-toolchain must already be configured. The worker build uses 64-bit Python
-3.14 with PyInstaller, NumPy and Pillow. `tools/Build/disc_worker.py` lists
-the source and dictionary paths. Allow 5 GiB of scratch space in addition
+toolchain must already be configured. Ninja generates the model dictionaries from the upstream symbol lists. Allow 5 GiB of scratch space in addition
 to the disc and staged game files.
 
 ```powershell

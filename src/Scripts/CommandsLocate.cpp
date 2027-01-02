@@ -131,8 +131,8 @@ namespace stories
                          ? m_ScriptEngine.ExecuteCommand(command->native, h, F(1), F(2), F(3), F(4), F(5), F(6), 0)
                          : m_ScriptEngine.ExecuteCommand(command->native, h, F(1), F(2), F(3), F(4), 0);
             CVector center{F(1), F(2), spatial ? F(3) : -1000.f};
-            if (inside && h == m_Player.m_nActor && d.operation == scm::eOperation::LocateCharOnFoot3d)
-                m_EntryExitMgr.CheckScriptEntry(center);
+            if (h == m_Player.m_nActor && d.operation == scm::eOperation::LocateCharOnFoot3d)
+                m_EntryExitMgr.CheckScriptEntry(center, inside);
             if (highlight)
             {
                 CVector extent{F(spatial ? 4 : 3), F(spatial ? 5 : 4), spatial ? F(6) : -1000.f};

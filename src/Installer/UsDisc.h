@@ -2,6 +2,8 @@
 namespace stories::install
 {
     inline constexpr char DiscFileName[] = "Grand Theft Auto - Vice City Stories (USA).iso";
+    inline constexpr char LibertyImageHash[] = "9e45271f8835f6b77213c8a7ff3bd1e4307fffa9c3f4434cf8498a5a7b59c4fe";
+    inline constexpr char ViceImageHash[] = "fe912fa878e0a3179088a83f4f114b3d463520a60f78dfd0366c9f4ff25a689a";
     inline constexpr char mainHash[] = "3cd356b27e6abedbcc59422840d96d31685f9de6911f9b968e544d5ce1ffdb32";
     inline constexpr char exeHash[] = "3b43be57d60a29df35e41504d67bbf728d5ce2fc5aab6bbf928cbbc5963fe547";
     inline constexpr char gxtHash[] = "57dab4df58c59b222a1c4cb3bdce074e3a12cc0cee643bc30f7c5ff2f9ac38af";

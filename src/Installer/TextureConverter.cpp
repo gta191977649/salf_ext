@@ -1,8 +1,39 @@
 #include "Installer/TextureConverter.h"
+#include "Installer/RwSection.h"
 #include "Installer/ResourceImage.h"
 
 namespace stories::install
 {
+    void NormalizeTextureAlpha(Bytes& txd)
+    {
+        // D3DFMT_X8R8G8B8 leaves the high byte undefined. Canonicalize every mip.
+        for (const auto& entry : tRwSection::Read(tRwSection::Find(txd, 22)))
+        {
+            if (entry.type != 21)
+                continue;
+            const auto image = tRwSection::Find(entry.body, 1);
+            const auto format = Word(image, 76), dimensions = Word(image, 80);
+            Require(Word(image, 0) == 9 && (format == 21 || format == 22) && (Word(image, 84) & 255) == 32,
+                    "Invalid native texture");
+            unsigned width = dimensions & 65535, height = dimensions >> 16, at = 88;
+            for (unsigned level = 0; level < image[85]; ++level)
+            {
+                const auto n = Word(image, at);
+                at += 4;
+                Require(n == 4ull * width * height && n <= image.size() - at, "Invalid mip");
+                if (format == 22)
+                {
+                    const auto offset = image.data() - txd.data() + at;
+                    for (unsigned k = 3; k < n; k += 4)
+                        txd[offset + k] = 255;
+                }
+                at += n;
+                width = std::max(1u, width / 2);
+                height = std::max(1u, height / 2);
+            }
+        }
+    }
+
     Bytes Raster(View data, size_t header, unsigned expected, unsigned height)
     {
         auto fmt = Word(data, header + 4), pos = Word(data, header + 8), flags = Word(data, header + 12);

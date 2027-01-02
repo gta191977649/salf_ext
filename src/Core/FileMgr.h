@@ -1,7 +1,7 @@
 #pragma once
 namespace stories
 {
-// Runtime paths intentionally remain confined to the single-player lab.
+// Sandbox defaults. The verified player host resolves its own installation at attachment.
 #define VCS_LAB_ROOT "D:\\dev\\salf_ext\\build\\sandbox"
     class CFileMgr
     {

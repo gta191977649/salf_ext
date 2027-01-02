@@ -14,6 +14,93 @@ namespace stories::host::setup
 
         constexpr int firstStoryRow = -10;
         constexpr int storyCount = int(eGraphicsRow::Count);
+        constexpr int options = 33;
+        struct tMenuPage
+        {
+            char title[8];
+            u8 previous, parentRow;
+            tSaveMenuEntry entries[12];
+        };
+        static_assert(sizeof(tMenuPage) == 226);
+        auto& page = reinterpret_cast<tMenuPage*>(sa::addr::MenuScreens)[options];
+        tMenuPage saved{};
+        int nativeRow = -1;
+        bool opened = false;
+        bool nativeSlots = false;
+        eStory profileTitle = eStory::VCS;
+        char captions[storyCount + 1][96]{};
+        using tLookup = const char*(__thiscall*)(void*, const char*);
+        tLookup heading, entry;
+
+        const char* __fastcall MenuText(void* self, void*, const char* key)
+        {
+            if (!strcmp(key, "SASROPT"))
+                return "STORIES SETTINGS";
+            if (opened && !strncmp(key, "SASROW", 6) && key[6] >= '0' && key[6] <= '0' + storyCount)
+            {
+                const int index = key[6] - '0';
+                if (!index)
+                    return profileTitle == eStory::VCS ? "GAME   VICE CITY STORIES"
+                                                       : "GAME   LIBERTY CITY STORIES";
+                const auto& profile = salf::Graphics(profileTitle);
+                const auto option = eGraphicsRow(index - 1);
+                snprintf(captions[index], sizeof captions[index], "%s    %s", profile.Label(option),
+                         profile.Value(option));
+                return captions[index];
+            }
+            return entry(self, key);
+        }
+
+        const char* __fastcall Heading(void* self, void*, const char* key)
+        {
+            if (opened && screen == options)
+                return "STORIES SETTINGS";
+            if (nativeSlots && (screen == 9 || screen == 10 || screen == 16))
+            {
+                const char* title = Slots().m_nPage ? (Slots().m_Story == eStory::LCS ? "LCS" : "VCS") : "SA";
+                static char label[96];
+                snprintf(label, sizeof label, "%s  %s", heading(self, key), title);
+                return label;
+            }
+            return heading(self, key);
+        }
+
+        void InstallNative()
+        {
+            if (!Matches(sa::addr::MenuHeadingText, "\xe8") || !Matches(sa::addr::MenuEntryText, "\xe8") ||
+                memcmp(page.title, "FET_OPT", 8))
+            {
+                LogLine("DISPLAY options page=%.8s heading=%x entry=%x", page.title,
+                        *reinterpret_cast<u8*>(sa::addr::MenuHeadingText),
+                        *reinterpret_cast<u8*>(sa::addr::MenuEntryText));
+                return;
+            }
+            entry = reinterpret_cast<tLookup>(OriginalCall(sa::addr::MenuEntryText, sa::addr::GetText));
+            for (int i = 1; i < 11; ++i)
+            {
+                auto& item = page.entries[i];
+                if (item.action != 2 || page.entries[i + 1].action)
+                    continue;
+                page.entries[i + 1] = item;
+                item = page.entries[0];
+                item.x = item.y = 0;
+                item.target = options;
+                memcpy(item.key, "SASROPT", 8);
+                nativeRow = i;
+                Branch(sa::addr::MenuEntryText, uintptr_t(&MenuText), 0xe8);
+                LogLine("DISPLAY STORIES SETTINGS row=%d", i);
+                return;
+            }
+        }
+
+        void CloseSettings()
+        {
+            page = saved;
+            opened = false;
+            salf::SaveGraphics();
+            if (screen == options)
+                row = nativeRow;
+        }
         constexpr const char* help[] = {"Set all effects at once or recall your last Custom mix.",
                                         "Choose the lighting for buildings and other world geometry.",
                                         "Choose vehicle shading and reflections.",
@@ -111,17 +198,81 @@ namespace stories::host::setup
         }
     } // namespace
 
+    bool CDisplaySettings::HasNativePage()
+    {
+        return nativeRow >= 0;
+    }
+
+    void CDisplaySettings::Update()
+    {
+        if (opened && (screen != options || !menu[0x5c]))
+            CloseSettings();
+    }
+
+    bool CDisplaySettings::Option(int direction, int accept)
+    {
+        if (screen != options || !HasNativePage())
+            return false;
+        if (!opened)
+        {
+            if (row != nativeRow)
+                return false;
+            if (direction || !accept)
+                return true;
+            saved = page;
+            profileTitle = ActiveStory();
+            page = {};
+            memcpy(page.title, "SASROPT", 8);
+            page.previous = saved.previous;
+            page.parentRow = u8(nativeRow);
+            for (int i = 0; i <= storyCount; ++i)
+            {
+                auto& item = page.entries[i];
+                item = saved.entries[0];
+                item.x = 320;
+                item.y = short(108 + 27 * i);
+                item.target = options;
+                snprintf(item.key, sizeof item.key, "SASROW%d", i);
+            }
+            page.entries[storyCount + 1] = saved.entries[nativeRow + 1];
+            row = 0;
+            opened = true;
+            return true;
+        }
+        if (direction || accept)
+        {
+            if (!row)
+                profileTitle = profileTitle == eStory::VCS ? eStory::LCS : eStory::VCS;
+            else if (row > 0 && row <= storyCount)
+            {
+                if (salf::CycleGraphics(profileTitle, eGraphicsRow(row - 1), direction < 0 ? -1 : 1))
+                    salf::SaveGraphics();
+            }
+            else if (accept)
+                CloseSettings();
+        }
+        return true;
+    }
+
     void CDisplaySettings::Install()
     {
         using namespace salf::offset;
-        if (!salf::BindSettings(salfBase) ||
+        nativeSlots = !salfBase || !salf::Enabled("SavePages");
+        if (nativeSlots || !salfBase || !salf::Enabled("SettingsMenu"))
+        {
+            heading = reinterpret_cast<tLookup>(OriginalCall(sa::addr::MenuHeadingText, sa::addr::GetText));
+            Branch(sa::addr::MenuHeadingText, uintptr_t(&Heading), 0xe8);
+        }
+        if (!salf::BindSettings(salfBase) || !salf::Enabled("SettingsMenu") ||
             !DirectsTo(salfBase + DrawSettingsRowsCall, salfBase + BuildSettings) ||
             !DirectsTo(salfBase + InputSettingsRowsCall, salfBase + BuildSettings) ||
             !DirectsTo(salfBase + SettingsHelpCall, salfBase + SettingsHelp) ||
             !DirectsTo(salfBase + CycleSettingCall, salfBase + CycleSetting) ||
             !DirectsTo(salfBase + SettingValueCall, salfBase + SettingValue))
         {
-            LogLine("DISPLAY unsupported SALF settings interface");
+            InstallNative();
+            if (!HasNativePage())
+                LogLine("DISPLAY no compatible settings menu");
             return;
         }
         Branch(salfBase + DrawSettingsRowsCall, uintptr_t(&BuildRows), 0xe8);

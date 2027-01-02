@@ -1,4 +1,5 @@
 #include "Core/GameResources.h"
+#include "Installer/VehicleConverter.h"
 namespace stories
 {
     static std::unique_ptr<CGameResources> session;
@@ -8,6 +9,14 @@ namespace stories
     {
         m_Bindings.Load(m_Manifest);
         m_Handling = CHandlingDataMgr::Load(m_Manifest.Get("HANDLING").absolute, game, root);
+        if (fs::is_regular_file(root / install::TyreLimits))
+        {
+            std::ifstream in(root / install::TyreLimits, std::ios::binary);
+            Require(in.read(reinterpret_cast<char*>(m_TyreLimits.data()), sizeof(m_TyreLimits)) &&
+                        in.peek() == EOF &&
+                        std::ranges::all_of(m_TyreLimits, [](float g) { return g > 0.f && std::isfinite(g); }),
+                    "Invalid Stories tyre limits");
+        }
     }
     void CGameResources::Activate(std::unique_ptr<CGameResources> next)
     {

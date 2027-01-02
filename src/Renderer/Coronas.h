@@ -52,8 +52,10 @@ namespace stories
         CCoronas& operator=(const CCoronas&) = delete;
         ~CCoronas();
         bool Begin(unsigned texture, bool depthTest, void* raster = nullptr, bool alphaBlend = false);
+        bool BeginLines();
 
     private:
+        bool Bind(void* raster, bool depthTest, bool alphaBlend);
         uintptr_t m_aPrevious[7]{};
         bool m_bActive = false;
     };

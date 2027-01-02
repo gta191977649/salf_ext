@@ -71,24 +71,15 @@ namespace stories::sa
 
         void __fastcall SetVolume(void* self, void*, int handle, int channel, float volume, int flags)
         {
-            if (radio && radio->m_pPlayback && volume > -100.f)
+            if (radio && radio->m_pPlayback)
             {
                 auto& source = *radio->m_pPlayback;
                 source.hostDb = volume;
-                if (radio->m_bForced)
-                {
-                    // US 1.0 UpdateRadioVolumes uses -4 dB normally and -16
-                    // for widescreen. Replace only the base level with the
-                    // Stories scripted mix (1/4), retaining additional ducking.
-                    const bool wide = *reinterpret_cast<const u8*>(0xB6F065) && volume <= -16.f;
-                    volume += 20.f * std::log10(0.25f) - (wide ? -16.f : -4.f);
-                }
-                else
-                {
-                    const auto gain = (448.f / 1024.f) * (radio->m_bPlayingZone ? radio->m_fZoneGain : 1.f);
-                    volume += 20.f * std::log10(std::max(gain, 0.00001f));
-                }
-                source.mixDb = volume = std::max(-100.f, volume);
+                // SA already applies radio ducking here and the music master in
+                // RescaleChannelVolumes. Only positional broadcasts need a distance gain.
+                if (radio->m_bPlayingZone && volume > -100.f)
+                    volume = std::max(-100.f, volume + 20.f * std::log10(std::max(radio->m_fZoneGain, 0.00001f)));
+                source.mixDb = volume;
             }
             reinterpret_cast<void(__thiscall*)(void*, int, int, float, int)>(0x4D8870)(self, handle, channel,
                                                                                        volume, flags);

@@ -57,9 +57,10 @@ endpoint. The LCS timetable drives six two-car sets. SA owns each CTrain,
 interpolates its position and manages the passenger seats. Use the normal
 enter/exit control beside a stopped carriage. Boarding and leaving use
 instant SA seat transitions. Teardown releases the vehicles and restores
-the original track arrays and random train switch. Police roadblocks use
-through-road nodes from the mounted graph. The SA roadblock list contains
-indices into a different map and must be restored when the title unloads.
+the original track arrays and random train switch. VCS roadblocks use the
+marked two-link nodes in the original graph. LCS has no marked nodes in
+the mounted road table, so the adapter samples open through roads, excluding
+water and dead ends. Unloading restores the host list and activation state.
 
 SA has no ferry class. The LCS CFerry controller follows the responsibilities
 of [reLCS CFerry](https://github.com/stingziz0u/reLCS-PS3/blob/d464382/src/vehicles/Ferry.cpp).
@@ -288,6 +289,39 @@ and reports the count in `repeats`. Check `AIR TEST` for each leg, the active mo
 element bindings, motion when enabled, suspension when requested by SCM,
 and the absence of a second helicopter after the next dispatch interval.
 This exercise does not establish visual parity or mission completion.
+
+## Wanted response
+
+SA 1.0 US owns crime reporting, pursuit limits, police backoff, roadblock
+probability and driving tasks. The dedicated response in
+`CCarCtrl::GenerateOneRandomCar` prefers a patrol car for blocking and
+ramming. Motorcycle patrols remain eligible for ambient traffic and as a
+fallback while the sedan loads. A second pursuit task for the same officer
+reuses its existing `CWanted` entry. SA's original registration at
+`0x563060` otherwise consumes another slot and removal frees only one.
+When the level rises above one star, a pursuing ambient officer still
+holding a nightstick can select an available shotgun or pistol. The
+adapter leaves other weapons and script-created officers alone.
+
+Regional defaults do not cover the hard-coded service models in
+`CStreaming::StreamVehiclesAndPeds`, `CCarCtrl::ChoosePoliceCarModel`,
+`CRoadBlocks`, `CCopPed` and `CHeli`. Traffic mount binds their model IDs
+and streaming checks to the same title slots, including the police aircraft
+from the flight profile. Unmount restores the original SA or SALF instructions.
+
+For an assisted response check, set `STORIES_WANTED_TEST=1` and
+`STORIES_EXIT_TEST=1` and run `.\run.ps1 -Build -SwitchTest LCS -BackgroundTest`.
+The probe skips intros, protects the player, supplies a locked test car,
+raises the star limit, requests levels 1 through 6 and moves across road
+nodes. If no one-star officer draws a nightstick, the probe selects a
+pursuer's existing nightstick once and logs the assisted setup. It leaves
+weapon reselection, the 90 m crossing test, random draws and dispatch to SA.
+Check `WANTED TEST` and `WANTED end` in the host log. Shots count observed
+clip decreases, contacts count samples with a police vehicle as damage
+source, and blocks count distinct vehicles awaiting roadblock officers.
+These counts depend on the route and RNG. A repeated star request can
+reflect a mission clearing the wanted level. This test does not verify
+natural crime escalation or mission completion.
 
 ## Reproduction
 

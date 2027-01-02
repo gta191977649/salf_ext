@@ -7,7 +7,9 @@ namespace stories::salf
     bool CycleGraphics(eStory game, eGraphicsRow row, int delta);
     void SaveGraphics();
     bool BindSettings(uintptr_t base);
+    bool Enabled(const char* key);
     bool TrailsEnabled();
     bool SetTrails(bool enabled);
+    int CurrentGame();
     bool IsSanAndreas();
 } // namespace stories::salf

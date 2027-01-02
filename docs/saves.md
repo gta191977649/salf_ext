@@ -23,6 +23,8 @@ The VCS writer adds the optional `ACT1` block before the SCM variable count when
 
 The records include service levels and totals, six empire job counters, stunt distances, scores, finishing positions and course times. The game restores the limits before applying current health and armour. The resident script remains responsible for unlocking and applying other rewards.
 
+VCS stores nonzero Empire development and repair spending in an optional `EMP1` block after any `ACT1` and `BLP1` blocks, before the SCM variable count. Both totals default to zero in earlier saves. Older builds cannot read saves containing `EMP1`. Site ownership and mission progress remain under SCM control.
+
 VCS `036A` invokes SA `0595` to count a completed odd job, transfer pending kills to the legitimate total and update the mission timestamp. It leaves the last story key intact. Both VCS `036A` and `01EB` cancel a pending restart override through SA `01F6`. After restoring the story key, loading restores both kill counters separately, following the two fields saved by SLUS-21590 at `0x28F1B8` and `0x28F1D4`. The `ODDJOB passed` trace records a script request. It does not certify a strict mission pass.
 
 ### LCS activity records
