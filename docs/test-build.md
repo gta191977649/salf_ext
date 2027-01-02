@@ -37,7 +37,7 @@ Set-Location -LiteralPath 'D:\dev\salf_ext'
 .\run.ps1 -AutoVCS
 ```
 
-Startup logo cards and movies are skipped by default. The story still runs. Use `-ShowLogos` to restore the hardware splash cards for one launch. Press F10 for the Console and SCM Opcodes tabs. Both follow the game window's DPI and fit the available viewport.
+Startup logo cards and movies are skipped by default. The story still runs. Use `-ShowLogos` to restore the hardware splash cards for one launch. Enable **SALF SETTINGS → DEBUG MODE** and press F10 for the Console and SCM Opcodes tabs. Both follow the game window's DPI and fit the available viewport.
 
 Close the sandbox before rebuilding. Use `.\run.ps1 -Build -Test -NoLaunch` to build with Ninja, install the plugin to the sandbox, and run offline tests.
 
@@ -327,7 +327,11 @@ are logged as `ASSIST debug` and disqualify a session from strict mission verifi
 
 Use `kill enemy` while controlling the player. Type `ki`, press Tab, then press Tab again to complete the target. The command considers live characters owned by active mission scripts. It targets visible red character blips and unmarked characters explicitly tasked to attack the player on foot or in a drive-by. The player, direct followers, non-red targets and hidden-only markers are excluded. The count reports requests submitted to SA. Later spawns require another invocation. The original script checks deaths and handles mission progress. Objectives requiring a particular weapon, killer or vehicle destruction can remain open. Each request logs `ASSIST kill enemy` and excludes the session from strict mission evidence.
 
-Both titles share the T console and live message feed. `-DebugConsole` enables both the feed and the FPS display. Direct VCS launches (`-AutoVCS` or `-stories-auto`), LCS test launches and `-ConsoleTest` enable the feed even without the debug launcher. The regular menu launcher starts with the overlay hidden.
+Both titles share the T console and live message feed. The regular menu launcher reads `[General]` → `DebugMode` in `scripts\SASR.ini` and defaults to Off. SALF 1.0.0 builds its home page with a negative category, four category rows and a final Back row. SASR inserts a value row before Back for both drawing and input. Left, right or confirm toggle the setting. Leaving the menu saves it independently of the graphics presets.
+
+`-DebugConsole` enables the feed and FPS display for one launch. Direct VCS launches (`-AutoVCS` or `-stories-auto`), LCS test launches and `-ConsoleTest` enable the feed even without the debug launcher. These launch options do not change the saved preference. Disabling debug mode closes quick input and F10, stops active trainer controls and clears breakpoints. It leaves script diagnostics and file logging active.
+
+Run the settings probe in an isolated sandbox with `-stories-probe -stories-background-test -stories-menu-test -stories-trace-only -stories-settings-test`. Start with DebugMode off and no debug launch override. The probe changes the actual pause menu setting once per run. Repeat to check persistence and restore the starting value. Check `TEST debug initial` and `TEST debug final` in each session's `host.log` and require `pass=1`. Frames 660006–660010 show the initial game, the selected row before and after switching, the resumed game and the F10 result. Keep each run's frames separate.
 
 Use `feed on` to show new messages during gameplay. Use `feed off` to clear the feed and hide subsequent automatic messages. This choice survives title switches until the process exits. T shows the current session's recent SCM actions, warnings, errors and command responses even after live lines fade. It retains up to 128 entries. Page Up and Page Down browse earlier messages. Closing T returns to the live display. F10 retains the Console and SCM Opcodes tabs.
 

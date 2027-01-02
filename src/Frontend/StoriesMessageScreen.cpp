@@ -188,10 +188,9 @@ namespace stories::host::setup
             "differences in engine implementation, gameplay may not always",
             "accurately reproduce the original games' behaviour.",
             nullptr,
-            "SASR and San Andreas Legacy Framework (SALF) are two separate",
-            "projects developed by different authors. If you encounter any",
-            "issues with SASR, please report them directly to me instead of",
-            "contacting the SALF author: (nurupo)."};
+            "SASR and San Andreas Legacy Framework (SALF) are separate",
+            "projects by different authors. For any SASR issues, please",
+            "contact me (nurupo) directly."};
         if (m_Message == eStoriesMessage::Disclaimer)
             Render("Disclaimer", disclaimer, int(std::size(disclaimer)), m_nChoice, true);
         else

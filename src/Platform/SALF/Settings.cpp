@@ -32,19 +32,20 @@ namespace stories::salf
         }
         int(__cdecl* getTrails)();
         void(__thiscall* cleanup)(void*);
-        std::string GraphicsPath()
+        std::string SettingsPath()
         {
             if (CFileMgr::MultiInstance)
                 return std::string(CFileMgr::Profile) + "\\SASR.ini";
             return std::string(CFileMgr::Lab) + "\\scripts\\SASR.ini";
         }
         CGraphicsSettings liberty(eStory::LCS), vice(eStory::VCS);
+        bool debugMode = false;
         bool dirty = false;
 
         void __fastcall AfterSave(void* config, void*)
         {
             cleanup(config);
-            SaveGraphics();
+            SaveSettings();
         }
     } // namespace
 
@@ -62,20 +63,31 @@ namespace stories::salf
         return true;
     }
 
-    void SaveGraphics()
+    bool DebugMode()
+    {
+        return debugMode;
+    }
+
+    void SetDebugMode(bool enabled)
+    {
+        debugMode = enabled;
+        dirty = true;
+    }
+
+    void SaveSettings()
     {
         if (!dirty)
             return;
-        const auto graphicsPath = GraphicsPath();
-        const auto stagingPath = graphicsPath + ".tmp";
+        const auto path = SettingsPath();
+        const auto stagingPath = path + ".tmp";
         std::ofstream file(stagingPath);
-        file << "; San Andreas Stories Runtime\n";
+        file << "; San Andreas Stories Runtime\n[General]\nDebugMode = " << (debugMode ? "On" : "Off") << "\n\n";
         liberty.Write(file);
         vice.Write(file);
         file.close();
-        if (!file || !MoveFileExA(stagingPath.c_str(), graphicsPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!file || !MoveFileExA(stagingPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         {
-            host::LogLine("GRAPHICS failed to save %s", graphicsPath.c_str());
+            host::LogLine("SETTINGS failed to save %s", path.c_str());
             return;
         }
         dirty = false;
@@ -97,15 +109,18 @@ namespace stories::salf
 
     bool BindSettings(uintptr_t base)
     {
-        if (!CFileMgr::MultiInstance)
+        auto config = SettingsPath();
+        if (GetFileAttributesA(config.c_str()) == INVALID_FILE_ATTRIBUTES)
         {
-            const auto config = GraphicsPath();
-            if (GetFileAttributesA(config.c_str()) == INVALID_FILE_ATTRIBUTES)
+            if (CFileMgr::MultiInstance)
+                config = std::string(CFileMgr::Lab) + "\\scripts\\SASR.ini";
+            else
                 CopyFileA((config + ".default").c_str(), config.c_str(), TRUE);
         }
-        std::ifstream profiles(GraphicsPath());
-        if (!profiles && CFileMgr::MultiInstance)
-            profiles.open(std::string(CFileMgr::Lab) + "\\scripts\\SASR.ini");
+        char mode[16]{};
+        GetPrivateProfileStringA("General", "DebugMode", "Off", mode, sizeof(mode), config.c_str());
+        debugMode = !_stricmp(mode, "On");
+        std::ifstream profiles(config);
         liberty.Read(profiles);
         profiles.clear();
         profiles.seekg(0);
@@ -118,7 +133,7 @@ namespace stories::salf
         if (!api)
             return false;
         getTrails = reinterpret_cast<decltype(getTrails)>(base + offset::GetTrails);
-        // Flush SASR profiles when SALF saves its own settings.
+        // Flush SASR settings when SALF saves its own settings.
         if (host::DirectsTo(base + offset::SaveConfigCleanupCall, base + offset::ConfigCleanup))
         {
             cleanup = reinterpret_cast<decltype(cleanup)>(base + offset::ConfigCleanup);

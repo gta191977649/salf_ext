@@ -31,6 +31,10 @@ The game opens the ISO read-only. It does not copy an external image into the ga
 
 ## Settings and saves
 
+Open **OPTIONS → SALF SETTINGS → DEBUG MODE** above **BACK**. The switch defaults to **OFF**. When set to **ON**, Stories shows FPS, coordinates, weather, the interior ID and live messages. Press F10 to open or close the console, T for quick input and F8 to export opcode counts. Turning it off closes the console and disables debug shortcuts. Error reports remain available.
+
+Leave SALF Settings to save the shared choice for VCS and LCS. If the SALF menu is disabled, close the game and set `DebugMode = On` or `DebugMode = Off` under `[General]` in `scripts\SASR.ini`. Older files without this entry default to **OFF**.
+
 Use the SALF graphics page while playing a Stories title. If SettingsMenu is disabled in SALF.ini, open OPTIONS and select STORIES SETTINGS. Both menus use scripts/SASR.ini. Use left and right on the load and delete pages to switch games. Tab returns from a Stories list. Each title has separate slots in the native user directory. Keep MPACK4 and MPACK5 free for the Stories bootstraps.
 
 ## Release candidate scope

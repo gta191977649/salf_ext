@@ -4,6 +4,7 @@
 #include <utility>
 #include "Debug/DebugLog.h"
 #include "Core/FileMgr.h"
+#include "Platform/SALF/Settings.h"
 namespace stories::debug
 {
     namespace
@@ -12,12 +13,15 @@ namespace stories::debug
         // input, handles, opcode rows and messages belong to one running VM.
         struct tDebugSettings
         {
-            bool showFps = CFileMgr::HasArgument(" -stories-debug");
+            const bool debugLaunch = CFileMgr::HasArgument(" -stories-debug");
+            bool showFps = debugLaunch || salf::DebugMode();
             // Direct Stories launches can bypass the debug launcher. Only seed
             // the preference once so that "feed off" survives a title switch.
             bool feed = showFps || CFileMgr::HasArgument(" -stories-auto") ||
                         CFileMgr::HasArgument(" -stories-lcs-story") || CFileMgr::HasArgument(" -stories-lcs-test") ||
                         CFileMgr::HasArgument(" -stories-console-test");
+            bool enabled = feed || CFileMgr::HasArgument(" -stories-smoke") ||
+                           CFileMgr::HasArgument(" -stories-scm-test");
             CFrameCounter fps;
         };
 
@@ -28,6 +32,54 @@ namespace stories::debug
         }
     } // namespace
 
+    bool CDebugMenu::Enabled()
+    {
+        return Settings().enabled;
+    }
+
+    void CDebugMenu::SetEnabled(bool enabled, CDebugMenu* session)
+    {
+        salf::SetDebugMode(enabled);
+        auto& display = Settings();
+        display.enabled = display.showFps = display.feed = enabled;
+        display.fps = {};
+        if (!session)
+            return;
+        auto& view = *session;
+        view.m_bFeed = enabled;
+        CDebugLog::Enable(enabled);
+        if (enabled)
+        {
+            view.m_Feed.Add("Debug mode on. Press F10 for the console.", eFeedTone::Success, GetTickCount64());
+            return;
+        }
+
+        view.CloseQuick();
+        view.m_bConsole = view.m_bLmb = view.m_bRmb = false;
+        view.m_fScroll = 0;
+        view.m_Feed = {};
+        view.m_Pending.clear();
+        view.m_nWatchOp = view.m_nWatchStatus = -1;
+        view.Freeze(false);
+        view.m_TextBox.clear();
+        view.m_Inspection.clear();
+        view.m_nSelectRadio = -1;
+        view.m_bSkipRequested = false;
+        view.m_Trainer.Shutdown();
+        view.m_Debugger.Resume(CScriptDebugger::eRun::Live);
+        view.m_Debugger.m_Breakpoints.clear();
+        view.m_Debugger.Record(false);
+        if (view.m_pCtx)
+        {
+            auto previous = ImGui::GetCurrentContext();
+            ImGui::SetCurrentContext(view.m_pCtx);
+            auto& io = ImGui::GetIO();
+            io.ClearEventsQueue();
+            io.ClearInputKeys();
+            ImGui::SetCurrentContext(previous);
+        }
+    }
+
     bool CDebugMenu::FeedEnabled()
     {
         return Settings().feed;
@@ -36,7 +88,7 @@ namespace stories::debug
     void CDebugMenu::DrawFrame(IDirect3DDevice9* device, CDebugMenu* session)
     {
         auto& display = Settings();
-        if (device && display.showFps)
+        if (device && display.showFps && (session || display.debugLaunch))
         {
             tFrameInfo info{};
             const bool live = session && session->m_pWorld && session->m_bHasPosition &&
@@ -103,7 +155,7 @@ namespace stories::debug
                 m_Commands.emplace(name, id);
         m_bConsole = false;
         m_bFeed = FeedEnabled();
-        CDebugLog::Enable(true);
+        CDebugLog::Enable(Enabled());
         m_Feed = {};
         m_Pending.clear();
         m_nWatchOp = m_nWatchStatus = -1;
@@ -153,6 +205,8 @@ namespace stories::debug
         row.thread = t.m_Name;
         row.mission = t.m_nMissionId;
         row.neg = d.neg;
+        if (!Enabled())
+            return;
         m_Feed.Observe(d.operation, m_Debugger);
         if (status >= scm::eOpcodeStatus::Missing ||
             (!m_bConsole && (int(d.op) == m_nWatchOp || int(status) == m_nWatchStatus)))
@@ -997,6 +1051,8 @@ namespace stories::debug
 
     bool CDebugMenu::ProcessKey(unsigned k)
     {
+        if (!Enabled())
+            return false;
         if (m_Debugger.m_Run == CScriptDebugger::eRun::Held &&
             (k == VK_F5 || k == VK_F10 || k == VK_ESCAPE || k == VK_F9))
         {
@@ -1179,8 +1235,8 @@ namespace stories::debug
                 {
                     if (msg.message != WM_KEYUP && !(msg.lParam & (1 << 30)))
                     {
-                        if (fatal && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE))
-                            m_bPopupShown = true;
+                        if (fatal && !Enabled() && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE))
+                            m_bExitRequested = true;
                         ProcessKey(unsigned(msg.wParam));
                     }
                     TranslateMessage(&msg);
@@ -1431,6 +1487,9 @@ namespace stories::debug
 
     void CDebugMenu::Draw(IDirect3DDevice9* dev)
     {
+        // A stopped script still needs its error and exit path with debug mode off.
+        if (!Enabled() && !m_bConsole)
+            return;
         const auto now = GetTickCount64();
         FlushFeed(now);
         // Keep the native centre title readable. Preserve the event history
@@ -1440,8 +1499,7 @@ namespace stories::debug
             return;
         if (!dev || (!m_bConsole && !m_bQuick && m_Feed.Lines().empty()))
             return;
-        if (!m_bConsole && (*reinterpret_cast<bool*>(sa::addr::MenuActive) ||
-                            (!m_bQuick && m_Feed.Lines().empty())))
+        if (*reinterpret_cast<bool*>(sa::addr::MenuActive) && m_Error.empty() && m_Assertion.empty())
             return;
         if (dev->TestCooperativeLevel() != D3D_OK)
             return;
@@ -1485,7 +1543,7 @@ namespace stories::debug
             Inputs(io);
             ImGui_ImplDX9_NewFrame();
             ImGui::NewFrame();
-            if (!m_Error.empty())
+            if (Enabled() && !m_Error.empty())
             {
                 m_Ui->Line(csys::ERROR, m_Error);
                 m_Error.clear();
@@ -1499,11 +1557,18 @@ namespace stories::debug
             }
             if (m_Debugger.m_Run == CScriptDebugger::eRun::Held)
                 ImGui::SetNextWindowCollapsed(false);
-            if (m_bConsole)
+            if (!m_bConsole)
+                DrawFeed(w, h, now);
+            else if (Enabled())
                 m_Ui->Tabs(m_bShowOpcodes, m_bShowDebugger, m_bSelectTab, [this]() { Table(); },
                            [this]() { m_Debugger.Draw(); });
-            else
-                DrawFeed(w, h, now);
+            else if (m_Assertion.empty())
+            {
+                ImGui::Begin("Stories error", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+                ImGui::TextWrapped("%s", m_Error.c_str());
+                ImGui::TextUnformatted("Press Alt+F4 to exit the game.");
+                ImGui::End();
+            }
             if (!m_Assertion.empty())
             {
                 constexpr auto title = "SCM assertion";
@@ -1516,12 +1581,16 @@ namespace stories::debug
                 {
                     ImGui::PushTextWrapPos(std::min(w * .75f, 650.f * m_fUiScale));
                     ImGui::TextUnformatted(m_Assertion.c_str());
-                    ImGui::TextUnformatted("Game frozen. F8 exports opcodes. Trace saved in build/assertion.txt.");
+                    ImGui::TextUnformatted(Enabled() ? "Game frozen. F8 exports opcodes."
+                                                     : "Game frozen. Press Enter or Esc to exit.");
                     ImGui::PopTextWrapPos();
-                    if (ImGui::Button("Inspect in F10") || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
-                        ImGui::IsKeyPressed(ImGuiKey_Escape))
-                        ImGui::CloseCurrentPopup();
-                    ImGui::SameLine();
+                    if (Enabled())
+                    {
+                        if (ImGui::Button("Inspect in F10") || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+                            ImGui::IsKeyPressed(ImGuiKey_Escape))
+                            ImGui::CloseCurrentPopup();
+                        ImGui::SameLine();
+                    }
                     if (ImGui::Button("Exit game"))
                         m_bExitRequested = true;
                     ImGui::EndPopup();

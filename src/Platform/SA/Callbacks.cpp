@@ -815,6 +815,8 @@ namespace stories
     }
     extern "C" bool VcsInput(unsigned m, unsigned k)
     {
+        if (!debug::CDebugMenu::Enabled())
+            return false;
         auto& v = GetGame().m_View;
         if (!v.m_bConsole && !v.m_bQuick)
             return (m == WM_KEYDOWN || m == WM_KEYUP) && v.m_Feed.HasHistory() && (k == VK_PRIOR || k == VK_NEXT);

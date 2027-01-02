@@ -518,7 +518,7 @@ namespace stories::host
             !*reinterpret_cast<bool*>(sa::addr::MenuActive))
         {
             VcsKey(unsigned(key));
-            if (key == VK_F10)
+            if (key == VK_F10 && debug::CDebugMenu::Enabled())
                 return 0;
         }
         if ((message == WM_CHAR || message == WM_KEYDOWN || message == WM_KEYUP || message == WM_MOUSEWHEEL) &&

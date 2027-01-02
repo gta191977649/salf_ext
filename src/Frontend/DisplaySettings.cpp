@@ -12,7 +12,7 @@ namespace stories::host::setup
         using namespace salf::offset;
         constexpr int graphics = 1, trails = 4;
 
-        constexpr int firstStoryRow = -10;
+        constexpr int debugRow = -2, firstStoryRow = -10;
         constexpr int storyCount = int(eGraphicsRow::Count);
         constexpr int options = 33;
         struct tMenuPage
@@ -97,7 +97,7 @@ namespace stories::host::setup
         {
             page = saved;
             opened = false;
-            salf::SaveGraphics();
+            salf::SaveSettings();
             if (screen == options)
                 row = nativeRow;
         }
@@ -142,6 +142,22 @@ namespace stories::host::setup
         int __cdecl BuildRows(tSettingRow* rows, int* ids)
         {
             const int count = reinterpret_cast<decltype(&BuildRows)>(salfBase + BuildSettings)(rows, ids);
+            // SALF 1.0.0 uses a negative category for the root. Action 0 cycles a
+            // value, 1 opens a category and 2 goes back. Both paths use this list.
+            if (*reinterpret_cast<const int*>(salfBase + SettingsCategory) < 0 && count >= 3 && count < 16 &&
+                ids[count - 1] == -1 && rows[count - 1].action == 2)
+            {
+                rows[count] = rows[count - 1];
+                ids[count] = -1;
+                auto& toggle = rows[count - 1];
+                toggle = rows[count - 2];
+                toggle.y += rows[1].y - rows[0].y;
+                toggle.action = 0;
+                toggle.label = "DEBUG MODE";
+                toggle.value = debug::CDebugMenu::Enabled() ? "ON" : "OFF";
+                ids[count - 1] = debugRow;
+                return count + 1;
+            }
             if ((!selected && !lcsSelected) || !IsGraphicsPage() || count < 3 || count + storyCount - 1 > 16 ||
                 ids[count - 1] != -1 || ids[count - 2] != trails)
                 return count;
@@ -174,6 +190,8 @@ namespace stories::host::setup
         const char* __cdecl Help(const int* ids, int count)
         {
             const int selected = *reinterpret_cast<const int*>(salfBase + SettingsSelection);
+            if (selected >= 0 && selected < count && ids[selected] == debugRow)
+                return "Show FPS and debug messages in Stories and enable the F10 console.";
             if (IsGraphicsPage() && selected >= 0 && selected < count)
             {
                 const int id = ids[selected];
@@ -191,6 +209,12 @@ namespace stories::host::setup
 
         bool __cdecl Cycle(int id, int delta)
         {
+            if (id == debugRow)
+            {
+                const auto& game = Current();
+                debug::CDebugMenu::SetEnabled(!debug::CDebugMenu::Enabled(), game ? &game->m_View : nullptr);
+                return true;
+            }
             if ((selected || lcsSelected) && IsGraphicsPage() && id <= firstStoryRow &&
                 id > firstStoryRow - storyCount)
                 return salf::CycleGraphics(ActiveStory(), eGraphicsRow(firstStoryRow - id), delta);
@@ -246,7 +270,7 @@ namespace stories::host::setup
             else if (row > 0 && row <= storyCount)
             {
                 if (salf::CycleGraphics(profileTitle, eGraphicsRow(row - 1), direction < 0 ? -1 : 1))
-                    salf::SaveGraphics();
+                    salf::SaveSettings();
             }
             else if (accept)
                 CloseSettings();

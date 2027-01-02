@@ -26,6 +26,8 @@ namespace stories::debug
         std::map<Key, Row> m_Rows;
         CDebugFeed m_Feed;
         static void DrawFrame(IDirect3DDevice9* device, CDebugMenu* session);
+        static bool Enabled();
+        static void SetEnabled(bool enabled, CDebugMenu* session);
         static bool FeedEnabled();
         ~CDebugMenu();
         uint64_t m_nLastUiMs = 0;
